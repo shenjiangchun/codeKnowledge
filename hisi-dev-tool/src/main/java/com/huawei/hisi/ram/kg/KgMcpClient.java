@@ -6,6 +6,7 @@ import com.huawei.hisi.ram.kg.dto.CallTreeNode;
 import com.huawei.hisi.ram.kg.dto.Entry;
 import com.huawei.hisi.ram.kg.dto.Impl;
 import com.huawei.hisi.ram.kg.dto.MethodBodyInfo;
+import com.huawei.hisi.ram.kg.dto.RemoteDep;
 import com.huawei.hisi.ram.kg.dto.Seed;
 import com.huawei.hisi.ram.kg.dto.SqlMapping;
 
@@ -92,6 +93,35 @@ public interface KgMcpClient {
 
     /** Multi-project overload: trace root entry ancestors across all given project paths. */
     List<Entry> rootEntryAncestors(List<String> nodeIds, List<String> projectPaths, int maxDepth);
+
+    // ─────────────────────── 跨服务（CALLS_REMOTE 弱依赖边） ───────────────────────
+
+    /**
+     * 调用链能到达这个类（任一方法）的入口点。{@code crossService} 为 true 时沿 CALLS 与 CALLS_REMOTE，
+     * 别的微服务隔着 Feign / Dubbo / HTTP / MQ 调进来的入口也算，不限定在 {@code projectPaths} 里；
+     * 返回的 Entry 带所属项目 / 服务、HTTP 动词与路径模板。
+     */
+    default List<Entry> entriesAffectingClass(String className, List<String> projectPaths, boolean crossService) {
+        return List.of();
+    }
+
+    /** 某方法的上游（谁会调到我）：CALLS 与 CALLS_REMOTE 的并集，跨服务时别的微服务的调用方也在里面。 */
+    default List<Entry> upstream(String nodeId, int maxDepth) {
+        return List.of();
+    }
+
+    /**
+     * 调用了某个类（任一方法）的上游方法。{@code crossService} 为 true 时沿 CALLS 与 CALLS_REMOTE，
+     * 别的微服务里隔着机机接口依赖到这个类的方法也算。
+     */
+    default List<Entry> callersOfClass(String className, String projectPath, int maxDepth, boolean crossService) {
+        return affecting(className, "*", projectPath, maxDepth);
+    }
+
+    /** 某方法的跨服务依赖：它调出去的（OUT）与调进来的（IN），带协议与置信度。 */
+    default List<RemoteDep> crossServiceDeps(String nodeId) {
+        return List.of();
+    }
 
     /**
      * Resolve LLM-provided path hints (file paths or class names) into actual

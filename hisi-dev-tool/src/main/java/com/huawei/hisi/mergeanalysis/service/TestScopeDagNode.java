@@ -6,6 +6,7 @@ import com.huawei.hisi.mergeanalysis.model.ImpactResult;
 import com.huawei.hisi.mergeanalysis.model.TestScopeResult;
 import com.huawei.hisi.workflow.ClarifyRequiredException;
 import com.huawei.hisi.workflow.DagNode;
+import com.huawei.hisi.workflow.NodeEventSink;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 
@@ -37,6 +38,16 @@ public class TestScopeDagNode implements DagNode {
 
     @Override
     public Map<String, Object> execute(Map<String, Object> input) throws ClarifyRequiredException {
+        return run(input, null);
+    }
+
+    /** 带过程消息：测试范围是分批生成的，每一批的开始 / 完成各推一条，前端显示「第 N/M 批」。 */
+    @Override
+    public Map<String, Object> execute(Map<String, Object> input, NodeEventSink sink) throws ClarifyRequiredException {
+        return run(input, sink);
+    }
+
+    private Map<String, Object> run(Map<String, Object> input, NodeEventSink sink) throws ClarifyRequiredException {
         ImpactResult impactResult = extractImpactResult(input);
         DiffResult diffResult = extractDiffResult(input);
 
@@ -47,7 +58,8 @@ public class TestScopeDagNode implements DagNode {
 
         log.info("[TestScopeDagNode] entryPoints={}", impactResult.getAffectedEntryPoints() != null
                 ? impactResult.getAffectedEntryPoints().size() : 0);
-        TestScopeResult testScopeResult = testScopeService.generateTestScope(impactResult, diffResult);
+        TestScopeResult testScopeResult = testScopeService.generateTestScope(impactResult, diffResult,
+                sink == null ? null : sink::emit);
 
         Map<String, Object> output = new LinkedHashMap<>(input);
         output.put("testScopeResult", testScopeResult);

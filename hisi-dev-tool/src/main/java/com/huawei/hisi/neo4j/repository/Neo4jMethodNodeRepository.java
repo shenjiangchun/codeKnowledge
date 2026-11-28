@@ -237,6 +237,32 @@ public interface Neo4jMethodNodeRepository extends Neo4jRepository<MethodNode, S
     );
 
     /**
+     * 跨服务版：路径走 CALLS 与 CALLS_REMOTE 的并集——别的微服务隔着 Feign / Dubbo / HTTP / MQ
+     * 依赖到这个类的调用方也算上游，不限定在 projectPath 里。
+     */
+    @Query("""
+        MATCH (target:Method)
+        WHERE (target.className = $className OR target.className STARTS WITH $className + '$')
+          AND target.projectPath = $projectPath
+        MATCH path = (caller:Method)-[:CALLS|CALLS_REMOTE*1..10]->(target)
+        WHERE length(path) <= $maxDepth
+        RETURN DISTINCT caller
+        """)
+    List<MethodNode> findCallersUpToDepthByClassNameCrossService(
+        @Param("projectPath") String projectPath,
+        @Param("className") String className,
+        @Param("maxDepth") int maxDepth
+    );
+
+    /** 某方法的上游调用者（跨服务）：CALLS 与 CALLS_REMOTE 的并集。 */
+    @Query("""
+        MATCH path = (caller:Method)-[:CALLS|CALLS_REMOTE*1..10]->(callee:Method {nodeId: $nodeId})
+        WHERE length(path) <= $depth
+        RETURN DISTINCT caller
+        """)
+    List<MethodNode> findCallersUpToDepthCrossService(@Param("nodeId") String nodeId, @Param("depth") int depth);
+
+    /**
      * 查询调用链 - 向下追溯N层
      * 注意：Neo4j 不允许在变长关系长度中使用参数（包括 SpEL 转出的参数），
      *       因此固定上限为 10，再用 WHERE length(path) <= $depth 过滤实际深度。
@@ -1045,7 +1071,8 @@ public interface Neo4jMethodNodeRepository extends Neo4jRepository<MethodNode, S
         String entryType,
         String entryKey,
         String projectPath,
-        String serviceName
+        String serviceName,
+        String methodNodeId
     ) {}
 
     /**
@@ -1891,7 +1918,7 @@ public interface Neo4jMethodNodeRepository extends Neo4jRepository<MethodNode, S
         MATCH (ep:EntryPoint)
         WHERE ep.methodNodeId IN ancestors OR ep.methodNodeId = $nodeId
         RETURN DISTINCT ep.entryId AS entryId, ep.entryType AS entryType, ep.entryKey AS entryKey,
-               ep.projectPath AS projectPath, ep.microService AS serviceName
+               ep.projectPath AS projectPath, ep.microService AS serviceName, ep.methodNodeId AS methodNodeId
         """)
     List<CrossServiceEntryPointInfo> findEntryPointsCallingMethodCrossService(@Param("nodeId") String nodeId);
 

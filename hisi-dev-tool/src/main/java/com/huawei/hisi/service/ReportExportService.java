@@ -39,6 +39,8 @@ public class ReportExportService {
     private final AgentEventRepository agentEventRepository;
 
     private static final DateTimeFormatter TIME_FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
+    /** 合入分析报告「事件历史」里每条事件 payload 的最大预览长度 */
+    private static final int MAX_EVENT_PAYLOAD_PREVIEW = 300;
 
     /**
      * 将日志分析报告导出为 Markdown 格式
@@ -286,10 +288,170 @@ public class ReportExportService {
                 // 报告节点：提取最终报告
                 formatReportOutput(sb, output);
                 break;
+            case "impact_analysis":
+                // 合入分析-影响面：受影响入口按服务全部列出（不省略），跨服务的标出来
+                formatMergeImpactOutput(sb, output);
+                break;
+            case "test_scope":
+                // 合入分析-测试范围：每个测试组和用例全部列出，并给出覆盖对账
+                formatMergeTestScopeOutput(sb, output);
+                break;
             default:
                 // 默认：提取主要字段
                 formatGenericOutput(sb, output);
         }
+    }
+
+    /** 合入分析-影响面。受影响入口可能有几百个，这里一个都不省略：报告要能直接当回归清单用。 */
+    @SuppressWarnings("unchecked")
+    private void formatMergeImpactOutput(StringBuilder sb, Map<String, Object> output) {
+        Map<String, Object> impact = (Map<String, Object>) output.get("impactResult");
+        if (impact == null) {
+            sb.append("暂无影响面结果\n\n");
+            return;
+        }
+        sb.append("**风险等级:** ").append(str(impact.get("riskLevel"), "-")).append("\n\n");
+        String summary = str(impact.get("businessImpactSummary"), null);
+        if (summary != null) {
+            sb.append("**业务影响:**\n").append(summary).append("\n\n");
+        }
+        List<Map<String, Object>> entries = (List<Map<String, Object>>) impact.get("affectedEntryPoints");
+        if (entries == null || entries.isEmpty()) {
+            sb.append("**受影响入口点:** 无\n\n");
+            return;
+        }
+        int cross = toInt(impact.get("crossServiceEntryCount"));
+        sb.append("**受影响入口点（共 ").append(entries.size()).append(" 个")
+                .append(cross > 0 ? "，其中 " + cross + " 个来自别的微服务" : "").append("）:**\n\n");
+        Map<String, List<Map<String, Object>>> byService = new java.util.LinkedHashMap<>();
+        for (Map<String, Object> e : entries) {
+            byService.computeIfAbsent(str(e.get("serviceName"), "-"), k -> new java.util.ArrayList<>()).add(e);
+        }
+        for (Map.Entry<String, List<Map<String, Object>>> svc : byService.entrySet()) {
+            sb.append("- 服务 **").append(svc.getKey()).append("**（").append(svc.getValue().size()).append(" 个）\n");
+            for (Map<String, Object> e : svc.getValue()) {
+                sb.append("  - [").append(str(e.get("entryType"), "-")).append("] ")
+                        .append(str(e.get("className"), "-")).append('.').append(str(e.get("methodName"), "-"));
+                String url = str(e.get("urlPattern"), null);
+                if (url != null) {
+                    sb.append(" `").append(str(e.get("httpMethod"), "")).append(' ').append(url).append('`');
+                }
+                if (Boolean.TRUE.equals(e.get("crossService"))) {
+                    sb.append(" （跨服务）");
+                }
+                sb.append('\n');
+            }
+        }
+        sb.append('\n');
+        Object edges = impact.get("callChainEdges");
+        if (edges instanceof List<?> edgeList && !edgeList.isEmpty()) {
+            long crossEdges = edgeList.stream().filter(e -> e instanceof Map<?, ?> m && "CROSS_SERVICE".equals(m.get("callType"))).count();
+            sb.append("**调用链上游:** 会调到变更类的方法共 ").append(edgeList.size()).append(" 个")
+                    .append(crossEdges > 0 ? "，其中 " + crossEdges + " 个来自别的微服务" : "").append("\n\n");
+        }
+    }
+
+    /** 合入分析-测试范围。先给覆盖对账，再逐组列出用例；兜底生成的组标「冒烟兜底」。 */
+    @SuppressWarnings("unchecked")
+    private void formatMergeTestScopeOutput(StringBuilder sb, Map<String, Object> output) {
+        Map<String, Object> scope = (Map<String, Object>) output.get("testScopeResult");
+        if (scope == null) {
+            sb.append("暂无测试范围结果\n\n");
+            return;
+        }
+        int total = toInt(scope.get("totalEntryCount"));
+        int covered = toInt(scope.get("coveredEntryCount"));
+        int batches = toInt(scope.get("batchCount"));
+        int degraded = toInt(scope.get("degradedEntryCount"));
+        sb.append("**覆盖对账:** 受影响入口 ").append(total).append(" 个，测试范围覆盖 ").append(covered).append(" 个");
+        if (batches > 0) {
+            sb.append("，分 ").append(batches).append(" 批生成");
+        }
+        if (degraded > 0) {
+            sb.append("，其中 ").append(degraded).append(" 个入口按冒烟用例兜底");
+        }
+        sb.append(covered >= total && total > 0 ? "（全覆盖）" : "").append("\n\n");
+
+        // nodeId → 入口标签：测试组里的 coveredEntryIds 要还原成人能读的入口
+        Map<String, String> labels = new java.util.HashMap<>();
+        Map<String, Object> impact = (Map<String, Object>) output.get("impactResult");
+        if (impact != null && impact.get("affectedEntryPoints") instanceof List<?> entryList) {
+            for (Object o : entryList) {
+                if (o instanceof Map<?, ?> e) {
+                    String label = str(e.get("className"), "-") + "." + str(e.get("methodName"), "-");
+                    String url = str(e.get("urlPattern"), null);
+                    if (url != null) label += " " + str(e.get("httpMethod"), "") + " " + url;
+                    labels.put(str(e.get("nodeId"), ""), label);
+                }
+            }
+        }
+
+        List<Map<String, Object>> groups = (List<Map<String, Object>>) scope.get("groups");
+        if (groups == null || groups.isEmpty()) {
+            sb.append("**测试组:** 无\n\n");
+        } else {
+            sb.append("**测试组（共 ").append(groups.size()).append(" 组）:**\n\n");
+            int no = 0;
+            for (Map<String, Object> g : groups) {
+                no++;
+                String name = str(g.get("entryPointName"), null);
+                String urlRoot = str(g.get("urlRoot"), null);
+                boolean degradedGroup = Boolean.TRUE.equals(g.get("degraded"));
+                sb.append("#### ").append(no).append(". ").append(name != null ? name : (urlRoot != null ? urlRoot : "测试组"))
+                        .append(degradedGroup ? "（冒烟兜底）" : "").append('\n');
+                sb.append("- 服务: ").append(str(g.get("serviceName"), "-"))
+                        .append(" | 风险: ").append(str(g.get("riskLevel"), "-"))
+                        .append(" | 覆盖入口: ").append(toInt(g.get("coveredEntryCount"))).append(" 个\n");
+                if (g.get("coveredEntryIds") instanceof List<?> ids && !ids.isEmpty()) {
+                    sb.append("- 覆盖入口: ").append(ids.stream()
+                            .map(id -> labels.getOrDefault(String.valueOf(id), String.valueOf(id)))
+                            .collect(java.util.stream.Collectors.joining("；"))).append('\n');
+                }
+                String methods = str(g.get("coveredMethods"), null);
+                if (methods != null && !methods.isBlank()) {
+                    sb.append("- 覆盖方法: ").append(methods).append('\n');
+                }
+                if (g.get("testCases") instanceof List<?> cases) {
+                    int c = 0;
+                    for (Object o : cases) {
+                        if (!(o instanceof Map<?, ?> tc)) continue;
+                        c++;
+                        sb.append("  ").append(c).append(". [").append(str(tc.get("riskLevel"), "-")).append("] ")
+                                .append(str(tc.get("description"), "")).append('\n');
+                        String reason = str(tc.get("reason"), null);
+                        if (reason != null && !reason.isBlank()) {
+                            sb.append("     - 原因: ").append(reason).append('\n');
+                        }
+                    }
+                }
+                sb.append('\n');
+            }
+        }
+        if (scope.get("regressionSuggestions") instanceof List<?> suggestions && !suggestions.isEmpty()) {
+            sb.append("**回归建议:**\n");
+            for (Object s : suggestions) {
+                sb.append("- ").append(String.valueOf(s)).append('\n');
+            }
+            sb.append('\n');
+        }
+    }
+
+    private static String str(Object value, String fallback) {
+        if (value == null) return fallback;
+        String s = String.valueOf(value).trim();
+        return s.isEmpty() || "null".equals(s) ? fallback : s;
+    }
+
+    private static int toInt(Object value) {
+        if (value instanceof Number n) return n.intValue();
+        if (value instanceof String s) {
+            try {
+                return Integer.parseInt(s.trim());
+            } catch (NumberFormatException ignored) {
+                return 0;
+            }
+        }
+        return 0;
     }
 
     private void formatClarifyOutput(StringBuilder sb, Map<String, Object> output) {
@@ -622,13 +784,16 @@ public class ReportExportService {
             sb.append("暂无\n\n");
         }
 
-        // 事件历史 - 列出所有事件类型与 payload 摘要
+        // 事件历史 - 列出所有事件类型与 payload 摘要。
+        // 合入分析的 CHECKPOINT output 是整份结果 JSON（几百个入口时几百 KB），完整内容在下面「分析过程」里按节点格式化，这里只留摘要
         sb.append("## 事件历史\n\n");
         for (AgentEvent event : events) {
             sb.append("- **").append(event.getType()).append("**");
             String payload = event.getPayload();
             if (payload != null && !payload.isBlank()) {
-                sb.append(": `").append(payload).append("`");
+                sb.append(": `").append(payload.length() > MAX_EVENT_PAYLOAD_PREVIEW
+                        ? payload.substring(0, MAX_EVENT_PAYLOAD_PREVIEW) + "…（已截断，完整结果见下方「分析过程」）" : payload)
+                        .append("`");
             }
             sb.append("\n");
         }

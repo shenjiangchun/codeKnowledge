@@ -7,7 +7,12 @@ import lombok.NoArgsConstructor;
 
 import java.util.List;
 
-/** 需要能被 Jackson 反序列化（节点重跑时从事件表读回），原因见 {@link DiffResult}。 */
+/**
+ * 测试范围。需要能被 Jackson 反序列化（节点重跑时从事件表读回），原因见 {@link DiffResult}。
+ *
+ * <p>覆盖对账字段：{@code totalEntryCount} 是受影响入口总数，{@code coveredEntryCount} 是出现在至少一个测试组里的入口数，
+ * 两者必须相等——生成流程按入口逐个校验，缺的补一轮，仍缺的按「每入口一条冒烟用例」兜底，不丢入口。
+ */
 @Data
 @Builder
 @NoArgsConstructor
@@ -15,6 +20,13 @@ import java.util.List;
 public class TestScopeResult {
     private List<TestCaseGroup> groups;
     private List<String> regressionSuggestions;
+    private int totalEntryCount;
+    private int coveredEntryCount;
+    private int batchCount;
+    /** 受影响入口里属于别的微服务的个数 */
+    private int crossServiceEntryCount;
+    /** 模型没覆盖、按冒烟用例兜底的入口数 */
+    private int degradedEntryCount;
 
     @Data
     @Builder
@@ -24,8 +36,14 @@ public class TestScopeResult {
         private String entryPointName;
         private String urlPattern;
         private String urlRoot;
+        /** 这一组所属的微服务（跨服务时不同服务的入口不混在一组） */
+        private String serviceName;
         private int coveredEntryCount;
         private String coveredMethods;
+        /** 这一组覆盖的入口：nodeId 列表（与受影响入口逐个对应，导出与核对用） */
+        private List<String> coveredEntryIds;
+        /** 模型没覆盖、按冒烟用例兜底生成的组 */
+        private boolean degraded;
         private String riskLevel;
         private List<TestCase> testCases;
     }

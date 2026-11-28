@@ -132,6 +132,23 @@ public class CrossServiceFactReader {
         return toList(neo4jClient.query(cypher).bind(projectPath).to("project").fetch().all());
     }
 
+    /** 跨服务边明细（带两端方法信息）：这些项目作为调用方或被调方的边；projectPaths 为空 = 全部。 */
+    public List<Map<String, Object>> remoteEdgeList(List<String> projectPaths) {
+        String cypher = """
+                MATCH (a:Method)-[r:CALLS_REMOTE]->(b:Method)
+                WHERE $projectPaths = [] OR a.projectPath IN $projectPaths OR b.projectPath IN $projectPaths
+                RETURN a.nodeId AS callerId, a.className AS callerClassName, a.methodName AS callerMethodName,
+                       a.projectPath AS callerProject, a.filePath AS callerFilePath, a.startLine AS callerStartLine,
+                       b.nodeId AS calleeId, b.className AS calleeClassName, b.methodName AS calleeMethodName,
+                       b.projectPath AS calleeProject, b.filePath AS calleeFilePath, b.startLine AS calleeStartLine,
+                       b.language AS calleeLanguage,
+                       r.protocol AS protocol, r.confidence AS confidence, r.targetService AS targetService,
+                       r.targetEndpoint AS targetEndpoint, r.callLine AS callLine, r.evidence AS evidence
+                ORDER BY callerProject, callerClassName, callLine
+                """;
+        return toList(neo4jClient.query(cypher).bind(projectPaths).to("projectPaths").fetch().all());
+    }
+
     /**
      * 与这些项目相关的跨服务边（它们发出的 + 指向它们的），按 调用方项目 × 目标项目 × 协议 × 置信度 聚合。
      * 服务拓扑用。{@code projectPaths} 为空 = 全部。

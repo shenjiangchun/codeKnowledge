@@ -346,6 +346,17 @@ xservice:
     # 每天凌晨 0 点全局重算一次（兜底：任何原因丢的边、新接入的项目都在这一轮补齐）
     cron: "0 0 0 * * ?"
 
+# 合入影响分析
+merge-analysis:
+  cross-service:
+    # 影响面沿 CALLS_REMOTE 弱依赖边查：别的微服务隔着 Feign / Dubbo / HTTP / MQ 调进来的入口也算受影响
+    enabled: true
+  test-scope:
+    # 测试范围逐入口全覆盖：按「服务」分批，每批最多这么多入口、一次 LLM 调用；按入口编号对账，缺的补一轮，仍缺的按冒烟用例兜底
+    batch-size: 25
+    # 批次并发数（与 piagent.max-concurrent-processes 对齐）
+    max-concurrency: 4
+
 # ==================== pi agent 基建 ====================
 # 统一 agent 运行时：所有 agent 流的 LLM 层经 pi 执行，每个流启动时注册自己的工具清单。
 piagent:

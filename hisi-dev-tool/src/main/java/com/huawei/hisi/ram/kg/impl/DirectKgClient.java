@@ -1,5 +1,6 @@
 package com.huawei.hisi.ram.kg.impl;
 
+import com.huawei.hisi.knowledgegraph.link.CrossServiceFactReader;
 import com.huawei.hisi.knowledgegraph.model.BridgeStats;
 import com.huawei.hisi.neo4j.model.EntryPointNode;
 import com.huawei.hisi.neo4j.model.MethodNode;
@@ -15,6 +16,7 @@ import com.huawei.hisi.ram.kg.dto.CallTreeNode;
 import com.huawei.hisi.ram.kg.dto.Entry;
 import com.huawei.hisi.ram.kg.dto.Impl;
 import com.huawei.hisi.ram.kg.dto.MethodBodyInfo;
+import com.huawei.hisi.ram.kg.dto.RemoteDep;
 import com.huawei.hisi.ram.kg.dto.Seed;
 import com.huawei.hisi.ram.kg.dto.SqlMapping;
 import com.huawei.hisi.utils.PathUtils;
@@ -51,15 +53,19 @@ public class DirectKgClient implements KgMcpClient {
     private final Neo4jMethodNodeRepository methodNodeRepository;
     private final Neo4jEntryPointNodeRepository entryPointRepository;
     private final Neo4jSqlNodeRepository sqlNodeRepository;
+    /** 跨服务事实：CALLS_REMOTE 出入边与服务身份 */
+    private final CrossServiceFactReader crossServiceFactReader;
 
     public DirectKgClient(HybridSearchService hybridSearchService,
                           Neo4jMethodNodeRepository methodNodeRepository,
                           Neo4jEntryPointNodeRepository entryPointRepository,
-                          Neo4jSqlNodeRepository sqlNodeRepository) {
+                          Neo4jSqlNodeRepository sqlNodeRepository,
+                          CrossServiceFactReader crossServiceFactReader) {
         this.hybridSearchService = hybridSearchService;
         this.methodNodeRepository = methodNodeRepository;
         this.entryPointRepository = entryPointRepository;
         this.sqlNodeRepository = sqlNodeRepository;
+        this.crossServiceFactReader = crossServiceFactReader;
         log.info("DirectKgClient initialised — using embedded Neo4j services");
     }
 
@@ -598,6 +604,88 @@ public class DirectKgClient implements KgMcpClient {
         }
     }
 
+    // ─────────────────────── 跨服务（CALLS_REMOTE） ───────────────────────
+
+    @Override
+    public List<Entry> entriesAffectingClass(String className, List<String> projectPaths, boolean crossService) {
+        List<String> normPaths = normalizePaths(projectPaths);
+        if (normPaths.isEmpty()) return Collections.emptyList();
+        try {
+            List<Entry> all = new ArrayList<>();
+            for (String p : normPaths) {
+                List<EntryPointNode> eps = crossService
+                        ? entryPointRepository.findEntryPointsAffectingClassCrossService(p, className, 10)
+                        : entryPointRepository.findEntryPointsAffectingClass(p, className, 10);
+                eps.forEach(ep -> all.add(toEntry(ep)));
+            }
+            return dedupEntries(all);
+        } catch (Exception e) {
+            log.warn("entriesAffectingClass failed for className='{}' crossService={}: {}", className, crossService, e.getMessage());
+            return Collections.emptyList();
+        }
+    }
+
+    @Override
+    public List<Entry> upstream(String nodeId, int maxDepth) {
+        try {
+            List<MethodNode> callers = methodNodeRepository.findCallersUpToDepthCrossService(nodeId, maxDepth);
+            return dedupMethodNodes(callers);
+        } catch (Exception e) {
+            log.warn("upstream failed for nodeId='{}': {}", nodeId, e.getMessage());
+            return Collections.emptyList();
+        }
+    }
+
+    @Override
+    public List<Entry> callersOfClass(String className, String projectPath, int maxDepth, boolean crossService) {
+        String normPath = PathUtils.normalize(projectPath);
+        if (normPath == null || normPath.isBlank()) return Collections.emptyList();
+        try {
+            List<MethodNode> callers = crossService
+                    ? methodNodeRepository.findCallersUpToDepthByClassNameCrossService(normPath, className, maxDepth)
+                    : methodNodeRepository.findCallersUpToDepthByClassName(normPath, className, maxDepth);
+            return dedupMethodNodes(callers);
+        } catch (Exception e) {
+            log.warn("callersOfClass failed for className='{}' crossService={}: {}", className, crossService, e.getMessage());
+            return Collections.emptyList();
+        }
+    }
+
+    @Override
+    public List<RemoteDep> crossServiceDeps(String nodeId) {
+        try {
+            Map<String, String> serviceOf = new HashMap<>();
+            crossServiceFactReader.serviceNames().forEach(
+                r -> serviceOf.put(String.valueOf(r.get("projectPath")), String.valueOf(r.get("serviceName"))));
+            List<RemoteDep> out = new ArrayList<>();
+            for (Map<String, Object> row : crossServiceFactReader.remoteCallees(nodeId)) {
+                out.add(remoteDep("OUT", row, serviceOf));
+            }
+            for (Map<String, Object> row : crossServiceFactReader.remoteCallers(nodeId)) {
+                out.add(remoteDep("IN", row, serviceOf));
+            }
+            return out;
+        } catch (Exception e) {
+            log.warn("crossServiceDeps failed for nodeId='{}': {}", nodeId, e.getMessage());
+            return Collections.emptyList();
+        }
+    }
+
+    private static RemoteDep remoteDep(String direction, Map<String, Object> row, Map<String, String> serviceOf) {
+        String otherId = str(row.get("otherId"));
+        String project = str(row.get("projectPath"));
+        boolean external = "external".equals(str(row.get("language")));
+        String serviceName = external ? project : serviceOf.get(project);
+        return new RemoteDep(direction, otherId, str(row.get("className")), str(row.get("methodName")),
+            external ? null : project, serviceName, str(row.get("protocol")), str(row.get("confidence")),
+            str(row.get("targetService")), str(row.get("targetEndpoint")),
+            row.get("callLine") instanceof Number n ? n.intValue() : null, str(row.get("evidence")), external);
+    }
+
+    private static String str(Object o) {
+        return o == null ? null : String.valueOf(o);
+    }
+
     // ─────────────────────── project path resolution ───────────────────────
 
     @Override
@@ -697,19 +785,47 @@ public class DirectKgClient implements KgMcpClient {
         return new CallTreeNode(node.getNodeId(), node.getClassName(), node.getMethodName(), currentDepth, children);
     }
 
-    /** Map {@link EntryPointNode} to the KG DTO {@link Entry}. */
+    /** Map {@link EntryPointNode} to the KG DTO {@link Entry}：带所属项目/服务、HTTP 动词与路径模板。 */
     private Entry toEntry(EntryPointNode ep) {
         ClassMethod cm = extractClassMethodFromNodeId(ep.getMethodNodeId());
+        String key = ep.getEntryKey();
+        String httpMethod = ep.getHttpMethod();
+        String path = ep.getPath();
+        // 旧数据的入口点没有拆开的动词/路径属性：从 entryKey 拆（"GET /x" 或 Feign 的 "svc|GET /x"）
+        if (httpMethod == null && key != null && key.contains(" ")) {
+            String k = key.substring(key.indexOf('|') + 1);
+            int space = k.indexOf(' ');
+            if (space > 0) {
+                httpMethod = k.substring(0, space).trim().toUpperCase(java.util.Locale.ROOT);
+                if (path == null) path = k.substring(space + 1).trim();
+            }
+        }
+        String project = ep.getProjectPath();
         return new Entry(
                 ep.getMethodNodeId(),
                 cm != null ? cm.className() : null,
                 cm != null ? cm.methodName() : null,
-                ep.getEntryType());
+                ep.getEntryType(),
+                project,
+                serviceNameOf(ep),
+                key,
+                httpMethod,
+                path);
     }
 
+    /** 入口所属微服务：入口自带的 microService，没有时用项目目录名。 */
+    private static String serviceNameOf(EntryPointNode ep) {
+        if (ep.getMicroService() != null && !ep.getMicroService().isBlank()) return ep.getMicroService();
+        String p = ep.getProjectPath();
+        if (p == null) return null;
+        String n = p.replace('\\', '/');
+        return n.substring(n.lastIndexOf('/') + 1);
+    }
+
+    /** nodeId = 项目路径 + ":" + 类全限定名.方法名.签名哈希；项目路径里可能带盘符冒号，所以按最后一个冒号切。 */
     private static ClassMethod extractClassMethodFromNodeId(String nodeId) {
         if (nodeId == null) return null;
-        int colon = nodeId.indexOf(':');
+        int colon = nodeId.lastIndexOf(':');
         if (colon < 0 || colon >= nodeId.length() - 1) return null;
         String afterColon = nodeId.substring(colon + 1);
         int lastDot = afterColon.lastIndexOf('.');
@@ -724,12 +840,17 @@ public class DirectKgClient implements KgMcpClient {
 
     private record ClassMethod(String className, String methodName) {}
 
-    /** Map {@link MethodNode} to the KG DTO {@link Entry}. */
+    /** Map {@link MethodNode} to the KG DTO {@link Entry}（type 为空；带上所属项目，跨服务的调用方据此区分服务）。 */
     private Entry toEntry(MethodNode m) {
         return new Entry(
                 m.getNodeId(),
                 m.getClassName(),
                 m.getMethodName(),
+                null,
+                m.getProjectPath(),
+                null,
+                null,
+                null,
                 null);
     }
 

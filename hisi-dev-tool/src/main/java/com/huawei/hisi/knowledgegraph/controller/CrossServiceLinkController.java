@@ -1,11 +1,13 @@
 package com.huawei.hisi.knowledgegraph.controller;
 
 import com.huawei.hisi.knowledgegraph.service.CrossServiceLinkScheduler;
+import com.huawei.hisi.knowledgegraph.util.ProjectPathResolver;
 import com.huawei.hisi.model.ApiResponse;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.List;
@@ -33,5 +35,17 @@ public class CrossServiceLinkController {
     @GetMapping("/stats")
     public ApiResponse<List<Map<String, Object>>> stats() {
         return ApiResponse.success(factReader.remoteCallStats());
+    }
+
+    /**
+     * 跨服务边明细（带两端方法、协议、置信度、匹配证据），给「跨服务调用」页签用。
+     * 不传 projectPath(s) = 全部。
+     */
+    @GetMapping("/edges")
+    public ApiResponse<List<Map<String, Object>>> edges(
+            @RequestParam(required = false) String projectPath,
+            @RequestParam(required = false) List<String> projectPaths) {
+        List<String> paths = ProjectPathResolver.resolve(projectPath, projectPaths);
+        return ApiResponse.success(factReader.remoteEdgeList(paths));
     }
 }

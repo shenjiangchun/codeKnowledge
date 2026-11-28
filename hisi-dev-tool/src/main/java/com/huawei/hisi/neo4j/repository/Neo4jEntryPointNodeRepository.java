@@ -234,6 +234,28 @@ public interface Neo4jEntryPointNodeRepository extends Neo4jRepository<EntryPoin
         @Param("maxDepth") int maxDepth
     );
 
+    /**
+     * 查找受指定类变更影响的入口点，跨服务版：路径走 CALLS 与 CALLS_REMOTE 的并集——
+     * 别的微服务隔着 Feign / Dubbo / HTTP / MQ 调进来的入口也算受影响，入口不限定在 projectPath 里。
+     * 从目标类的方法反向找全部祖先（含方法自身）再关联入口，而不是从每个入口出发做变长遍历。
+     */
+    @Query("""
+        MATCH (target:Method)
+        WHERE (target.className = $className OR target.className STARTS WITH $className + '$')
+          AND target.projectPath = $projectPath
+        WITH collect(target.nodeId) AS targets
+        MATCH path = (anc:Method)-[:CALLS|CALLS_REMOTE*0..10]->(t:Method)
+        WHERE t.nodeId IN targets AND length(path) <= $maxDepth
+        WITH DISTINCT anc
+        MATCH (ep:EntryPoint {methodNodeId: anc.nodeId})
+        RETURN DISTINCT ep
+        """)
+    List<EntryPointNode> findEntryPointsAffectingClassCrossService(
+        @Param("projectPath") String projectPath,
+        @Param("className") String className,
+        @Param("maxDepth") int maxDepth
+    );
+
     // ==================== 批量多项目查询（N+1 优化） ====================
 
     /**

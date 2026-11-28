@@ -626,15 +626,31 @@ public class KnowledgeGraphController {
             @RequestParam String className,
             @RequestParam String methodName,
             @RequestParam(required = false) String projectPath,
-            @RequestParam(required = false) List<String> projectPaths) {
+            @RequestParam(required = false) List<String> projectPaths,
+            @RequestParam(defaultValue = "true") boolean crossService) {
+        return rootEntries(className, methodName, projectPath, projectPaths, crossService);
+    }
+
+    /** 项目内根入口（不跨服务）：内部调用方保持原语义。 */
+    public ApiResponse<Map<String, Object>> getRootEntries(String className, String methodName, String projectPath,
+                                                            List<String> projectPaths) {
+        return rootEntries(className, methodName, projectPath, projectPaths, false);
+    }
+
+    /**
+     * @param crossService 是否沿跨服务弱依赖边（CALLS_REMOTE）反查：别的微服务隔着 Feign / Dubbo / HTTP / MQ
+     *                     调进来的入口和直接调用方也带出来，各自标出所属服务
+     */
+    private ApiResponse<Map<String, Object>> rootEntries(String className, String methodName, String projectPath,
+                                                         List<String> projectPaths, boolean crossService) {
 
         List<String> paths = ProjectPathResolver.resolve(projectPath, projectPaths);
         if (paths.isEmpty()) {
             return ApiResponse.error(400, "projectPath or projectPaths required");
         }
 
-        log.info("[KG RootEntries] Searching for method: className={}, methodName={}, projectPaths={}",
-            className, methodName, paths);
+        log.info("[KG RootEntries] Searching for method: className={}, methodName={}, projectPaths={}, crossService={}",
+                className, methodName, paths, crossService);
 
         List<Map<String, Object>> rootEntries = new ArrayList<>();
         List<Map<String, Object>> directCallers = new ArrayList<>();
@@ -683,17 +699,46 @@ public class KnowledgeGraphController {
 
         Set<String> seenEntryIds = new HashSet<>();
         Set<String> seenCallerIds = new HashSet<>();
+        Set<String> services = new LinkedHashSet<>();
+        XsContext xs = xsContext(crossService);
 
         // 1. 根入口点
-        List<Neo4jMethodNodeRepository.EntryPointInfo> entries =
-            neo4jMethodNodeRepository.findEntryPointsCallingMethodByPaths(targetNode.getNodeId(), paths);
-        for (Neo4jMethodNodeRepository.EntryPointInfo entry : entries) {
-            if (seenEntryIds.add(entry.entryId())) {
+        if (crossService) {
+            // 同一个方法既有 HTTP 入口又登记了机机接口契约时是同一个端点，按方法去重、HTTP 入口优先
+            Map<String, Neo4jMethodNodeRepository.CrossServiceEntryPointInfo> byMethod = new LinkedHashMap<>();
+            for (Neo4jMethodNodeRepository.CrossServiceEntryPointInfo entry
+                    : neo4jMethodNodeRepository.findEntryPointsCallingMethodCrossService(targetNode.getNodeId())) {
+                String key = entry.projectPath() + "|" + entry.methodNodeId();
+                Neo4jMethodNodeRepository.CrossServiceEntryPointInfo prev = byMethod.get(key);
+                if (prev == null || (!"HTTP".equals(prev.entryType()) && "HTTP".equals(entry.entryType()))) {
+                    byMethod.put(key, entry);
+                }
+            }
+            for (Neo4jMethodNodeRepository.CrossServiceEntryPointInfo entry : byMethod.values()) {
+                if (!seenEntryIds.add(entry.entryId())) continue;
+                boolean remote = entry.projectPath() != null && !entry.projectPath().equals(targetNode.getProjectPath());
+                String service = entry.serviceName() != null ? entry.serviceName() : xs.serviceOf(entry.projectPath());
+                services.add(service);
                 Map<String, Object> info = new HashMap<>();
                 info.put("entryId", entry.entryId());
                 info.put("entryType", entry.entryType());
                 info.put("entryKey", entry.entryKey());
+                info.put("projectPath", entry.projectPath());
+                info.put("serviceName", service);
+                info.put("crossService", remote);
                 rootEntries.add(info);
+            }
+        } else {
+            List<Neo4jMethodNodeRepository.EntryPointInfo> entries =
+                neo4jMethodNodeRepository.findEntryPointsCallingMethodByPaths(targetNode.getNodeId(), paths);
+            for (Neo4jMethodNodeRepository.EntryPointInfo entry : entries) {
+                if (seenEntryIds.add(entry.entryId())) {
+                    Map<String, Object> info = new HashMap<>();
+                    info.put("entryId", entry.entryId());
+                    info.put("entryType", entry.entryType());
+                    info.put("entryKey", entry.entryKey());
+                    rootEntries.add(info);
+                }
             }
         }
 
@@ -713,13 +758,37 @@ public class KnowledgeGraphController {
                 directCallers.add(callerInfo);
             }
         }
+        // 2b. 跨服务的直接调用方：隔着机机接口调进来的方法，标出协议与置信度
+        if (crossService) {
+            for (Map<String, Object> row : crossServiceFactReader.remoteCallers(targetNode.getNodeId())) {
+                String callerId = str(row.get("otherId"));
+                if (callerId == null || !seenCallerIds.add(callerId)) continue;
+                String service = xs.serviceOf(str(row.get("projectPath")));
+                services.add(service);
+                Map<String, Object> callerInfo = new HashMap<>();
+                callerInfo.put("callerId", callerId);
+                callerInfo.put("callerClassName", row.get("className"));
+                callerInfo.put("callerMethodName", row.get("methodName"));
+                callerInfo.put("callType", row.get("protocol"));
+                callerInfo.put("callLine", intOf(row.get("callLine")));
+                callerInfo.put("confidence", row.get("confidence"));
+                callerInfo.put("targetService", row.get("targetService"));
+                callerInfo.put("evidence", row.get("evidence"));
+                callerInfo.put("projectPath", row.get("projectPath"));
+                callerInfo.put("serviceName", service);
+                callerInfo.put("crossService", true);
+                directCallers.add(callerInfo);
+            }
+        }
 
         Map<String, Object> result = new HashMap<>();
         result.put("rootEntries", rootEntries);
         result.put("directCallers", directCallers);
+        result.put("crossService", crossService);
+        result.put("services", new ArrayList<>(services));
 
-        log.info("[KG RootEntries] {}#{} -> {} entries, {} callers",
-            className, methodName, rootEntries.size(), directCallers.size());
+        log.info("[KG RootEntries] {}#{} -> {} entries, {} callers, crossService={}",
+                className, methodName, rootEntries.size(), directCallers.size(), crossService);
         return ApiResponse.success(result);
     }
 

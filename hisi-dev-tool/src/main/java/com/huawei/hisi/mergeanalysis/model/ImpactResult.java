@@ -17,6 +17,10 @@ public class ImpactResult {
     private List<CallChainEdge> callChainEdges;
     private String businessImpactSummary;
     private String riskLevel;
+    /** 受影响入口里属于别的微服务的个数（隔着机机接口调进来的） */
+    private int crossServiceEntryCount;
+    /** 受影响入口所属的微服务（去重），当前项目排在最前 */
+    private List<String> affectedServices;
 
     @Data
     @Builder
@@ -29,6 +33,14 @@ public class ImpactResult {
         private String urlPattern;
         private String className;
         private String methodName;
+        /** 入口所属项目（跨服务时与当前项目不同） */
+        private String projectPath;
+        /** 入口所属微服务（spring.application.name；解析不出时为项目目录名） */
+        private String serviceName;
+        /** 原始入口标识：HTTP 为「动词 路径」，Feign 为「服务|动词 路径」，MQ 为「MQ:类.方法:topic」 */
+        private String entryKey;
+        /** 是否别的微服务的入口（跨服务影响点） */
+        private Boolean crossService;
     }
 
     @Data

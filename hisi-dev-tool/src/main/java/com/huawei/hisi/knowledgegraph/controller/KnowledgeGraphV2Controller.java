@@ -56,12 +56,14 @@ public class KnowledgeGraphV2Controller {
         return v1.getGitStatus(null, projectPaths);
     }
 
+    /** 根入口：{@code crossService} 默认开启，别的微服务隔着机机接口调进来的入口也算，带 serviceName / crossService。 */
     @GetMapping("/root-entries")
     public ApiResponse<Map<String, Object>> getRootEntries(
             @RequestParam String className,
             @RequestParam String methodName,
-            @RequestParam List<String> projectPaths) {
-        return v1.getRootEntries(className, methodName, null, projectPaths);
+            @RequestParam List<String> projectPaths,
+            @RequestParam(defaultValue = "true") boolean crossService) {
+        return v1.getRootEntries(className, methodName, null, projectPaths, crossService);
     }
 
     @GetMapping("/callees-tree")
