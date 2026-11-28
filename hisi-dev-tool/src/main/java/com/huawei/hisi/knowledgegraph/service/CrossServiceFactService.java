@@ -1,0 +1,202 @@
+package com.huawei.hisi.knowledgegraph.service;
+
+import com.github.javaparser.ast.CompilationUnit;
+import com.github.javaparser.ast.body.MethodDeclaration;
+import com.github.javaparser.symbolsolver.resolution.typesolvers.CombinedTypeSolver;
+import com.huawei.hisi.knowledgegraph.service.ServiceManifestResolver.ServiceManifest;
+import com.huawei.hisi.neo4j.repository.Neo4jEntryPointNodeRepository;
+import com.huawei.hisi.neo4j.repository.Neo4jOutboundCallRepository;
+import com.huawei.hisi.neo4j.repository.Neo4jServiceNodeRepository;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.stereotype.Service;
+
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.function.BiFunction;
+
+/**
+ * 跨服务事实的落库编排：一个项目建图时，把「服务身份 / RPC 入口契约 / 出站调用」三类事实写进 Neo4j。
+ * 全量（{@code KnowledgeGraphBuilder}）与增量（{@code IncrementalKnowledgeGraphBuilder}）两条路径共用。
+ *
+ * <p>调用顺序固定（Feign 接口可能和调用方不在同一个文件，契约必须先全项目登记完）：
+ * {@link #begin} → 每个文件 {@link #collect} → 全部登记完后每个文件 {@link #collectInherited}
+ * → 每个文件 {@link #collectOutbound} → {@link #persist}。会话状态全在 {@link Session} 里，本类无状态。
+ */
+@Service
+@RequiredArgsConstructor
+@Slf4j
+public class CrossServiceFactService {
+
+    private final ServiceManifestResolver manifestResolver;
+    private final RpcContractScanner contractScanner;
+    private final Neo4jServiceNodeRepository serviceNodeRepository;
+    private final Neo4jEntryPointNodeRepository entryPointRepository;
+    private final Neo4jOutboundCallRepository outboundCallRepository;
+
+    /** 一次建图的会话状态：清单 + 契约索引 + 出站调用暂存。 */
+    public static class Session {
+        final String projectPath;
+        final ServiceManifest manifest;
+        final RpcContractScanner.ContractIndex index = new RpcContractScanner.ContractIndex();
+        final List<RpcFacts.OutboundCall> outboundCalls = new ArrayList<>();
+
+        Session(String projectPath, ServiceManifest manifest) {
+            this.projectPath = projectPath;
+            this.manifest = manifest;
+        }
+    }
+
+    private static final Map<String, String> PROTOCOL_ENTRY_TYPE = Map.of(
+            RpcContractScanner.PROTO_DUBBO, "RPC_DUBBO",
+            RpcContractScanner.PROTO_GRPC, "RPC_GRPC",
+            RpcContractScanner.PROTO_FEIGN, "FEIGN_CLIENT");
+
+    /** 开始一次建图：解析服务清单，绑定类型求解器。 */
+    public Session begin(String projectPath, CombinedTypeSolver solver,
+                         BiFunction<String, MethodDeclaration, String> methodNodeIdOf) {
+        ServiceManifest manifest = manifestResolver.resolve(Path.of(projectPath));
+        contractScanner.bind(solver, methodNodeIdOf, projectPath);
+        log.info("[XService] project={} serviceName={} (source={}) contextPath={} configs={}",
+                projectPath, manifest.getServiceName(), manifest.getSource(), manifest.getContextPath(), manifest.getSources());
+        return new Session(projectPath, manifest);
+    }
+
+    /** 阶段一：登记这个文件里的契约接口/实现类。 */
+    public void collect(Session session, CompilationUnit cu, String filePath) {
+        try {
+            contractScanner.collectContracts(cu, session.projectPath, filePath, session.index);
+        } catch (Exception e) {
+            log.warn("[XService] 契约登记失败 {}: {}", filePath, e.getMessage());
+        }
+    }
+
+    /** 阶段一收尾：把父接口上的方法并入 Feign 契约。全部文件 collect 完之后对每个文件各调一次。 */
+    public void collectInherited(Session session, CompilationUnit cu, String filePath) {
+        try {
+            contractScanner.collectInheritedFeignContracts(cu, session.projectPath, filePath, session.index);
+        } catch (Exception e) {
+            log.warn("[XService] 继承契约登记失败 {}: {}", filePath, e.getMessage());
+        }
+    }
+
+    /**
+     * 阶段二：解析这个文件的出站调用，暂存到会话。
+     *
+     * @param methodNodeIdOf 由「类全限定名 + 方法声明」算出与 Method 节点一致的 nodeId
+     */
+    public void collectOutbound(Session session, CompilationUnit cu,
+                                BiFunction<String, MethodDeclaration, String> methodNodeIdOf) {
+        try {
+            session.outboundCalls.addAll(
+                    contractScanner.scanOutbound(cu, session.projectPath, methodNodeIdOf, session.index));
+        } catch (Exception e) {
+            log.warn("[XService] 出站扫描失败: {}", e.getMessage());
+        }
+    }
+
+    /** 把会话期间累积的服务身份 / 契约入口 / 出站调用写进 Neo4j。 */
+    public void persist(Session session) {
+        String projectPath = session.projectPath;
+        ServiceManifest m = session.manifest;
+
+        // 1) 服务身份（:Service，一个项目一行）
+        Map<String, Object> svc = new LinkedHashMap<>();
+        svc.put("serviceId", projectPath);
+        svc.put("serviceName", m.getServiceName());
+        svc.put("projectPath", projectPath);
+        svc.put("nameSource", m.getSource());
+        svc.put("contextPath", m.getContextPath());
+        svc.put("protocols", String.join(",", session.index.interfaceProtocol.values().stream().distinct().sorted().toList()));
+        serviceNodeRepository.mergeAll(List.of(svc));
+
+        // 2) RPC 契约 → EntryPoint（与 HTTP 入口同类节点，匹配策略只读一类节点）。
+        //    一个签名键只落一条：提供方契约优先，其次是消费侧继承来的 Feign 契约
+        List<Map<String, Object>> entries = new ArrayList<>();
+        session.index.bySignature.values().forEach(c -> entries.add(entryMap(session, c)));
+        if (!entries.isEmpty()) {
+            entryPointRepository.mergeAll(entries);
+        }
+
+        // 3) 出站调用
+        if (!session.outboundCalls.isEmpty()) {
+            outboundCallRepository.mergeAll(session.outboundCalls.stream().map(CrossServiceFactService::outboundMap).toList());
+        }
+        log.info("[XService] 落库: service={} rpcContractEntries={} outboundCalls={}",
+                m.getServiceName(), entries.size(), session.outboundCalls.size());
+    }
+
+    /**
+     * 给 HTTP / FEIGN_CLIENT 入口点补跨服务匹配要用的属性：
+     * 拆出 httpMethod 与 path（变量段归一成 {}，保留大小写）、拼上提供方的 context-path、写所属微服务名。
+     * 现有的 entryKey 仍按原样保留，老查询不受影响。
+     */
+    public void annotateEntryPoints(List<com.huawei.hisi.neo4j.model.EntryPointNode> entryPoints, Session session) {
+        String serviceName = session.manifest.getServiceName();
+        String contextPath = session.manifest.getContextPath();
+        for (com.huawei.hisi.neo4j.model.EntryPointNode e : entryPoints) {
+            boolean http = com.huawei.hisi.neo4j.model.EntryPointNode.TYPE_HTTP.equals(e.getEntryType());
+            boolean feign = com.huawei.hisi.neo4j.model.EntryPointNode.TYPE_FEIGN_CLIENT.equals(e.getEntryType());
+            if (!http && !feign) continue;
+            e.setMicroService(serviceName);
+            // entryKey 形如 "GET /users/{id}"（Feign 为 "svc|GET /users/{id}"）
+            String key = e.getEntryKey() == null ? "" : e.getEntryKey();
+            int bar = feign ? key.indexOf('|') : -1;
+            if (bar >= 0) key = key.substring(bar + 1);
+            int space = key.indexOf(' ');
+            String verb = space > 0 ? key.substring(0, space).trim().toUpperCase() : "ANY";
+            String path = RpcContractScanner.normalizeTemplate(space > 0 ? key.substring(space + 1) : key);
+            e.setHttpMethod(verb);
+            // 提供方入口的对外路径 = context-path + 服务内路径；Feign 客户端入口是调用方视角，不拼
+            e.setPath(http && contextPath != null && !contextPath.isEmpty()
+                    ? RpcContractScanner.joinPath(contextPath, path) : path);
+        }
+    }
+
+    private static Map<String, Object> entryMap(Session session, RpcFacts.RpcContract c) {
+        String signature = c.getRpcSignature();
+        Map<String, Object> e = new LinkedHashMap<>();
+        e.put("entryId", c.getProjectPath() + ":RPC_" + signature);
+        e.put("entryType", PROTOCOL_ENTRY_TYPE.getOrDefault(c.getProtocol(), "RPC"));
+        e.put("entryKey", c.getProtocol() + ":" + signature);
+        e.put("entryInfo", null);
+        e.put("methodNodeId", c.getMethodNodeId());
+        e.put("projectPath", c.getProjectPath());
+        e.put("serviceName", session.manifest.getServiceName());
+        e.put("language", "java");
+        e.put("interfaceName", c.getInterfaceName());
+        e.put("rpcSignature", signature);
+        e.put("rpcVersion", nz(c.getVersion()));
+        e.put("rpcGroup", nz(c.getGroup()));
+        return e;
+    }
+
+    private static Map<String, Object> outboundMap(RpcFacts.OutboundCall o) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("outboundId", o.getOutboundId());
+        m.put("projectPath", o.getProjectPath());
+        m.put("callerMethodNodeId", o.getCallerMethodNodeId());
+        m.put("callerClassName", o.getCallerClassName());
+        m.put("callerMethodName", o.getCallerMethodName());
+        m.put("protocol", o.getProtocol());
+        m.put("targetInterface", o.getTargetInterface());
+        m.put("targetMethod", o.getTargetMethod());
+        m.put("paramTypes", o.getParamTypes());
+        m.put("version", nz(o.getVersion()));
+        m.put("group", nz(o.getGroup()));
+        m.put("targetServiceName", o.getTargetServiceName());
+        m.put("httpMethod", nz(o.getHttpMethod()));
+        m.put("path", nz(o.getPath()));
+        m.put("topic", nz(o.getTopic()));
+        m.put("callLine", nz(o.getCallLine()));
+        m.put("evidence", nz(o.getEvidence()));
+        return m;
+    }
+
+    private static String nz(String s) {
+        return s == null ? "" : s;
+    }
+}

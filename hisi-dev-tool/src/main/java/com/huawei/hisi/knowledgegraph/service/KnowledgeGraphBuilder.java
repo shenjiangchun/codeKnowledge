@@ -97,6 +97,9 @@ public class KnowledgeGraphBuilder {
     // 向量生成任务 Repository (unified)
     protected final GenerationTaskRepository generationTaskRepository;
 
+    // 跨服务事实（服务身份 / RPC 契约 / 出站调用）
+    protected final CrossServiceFactService crossServiceFactService;
+
     // Git 状态服务（用于增量更新）
     protected final GitStatusService gitStatusService;
 
@@ -151,8 +154,10 @@ public class KnowledgeGraphBuilder {
             CodegraphSidecarService codegraphSidecarService,
             CodegraphSqliteReader codegraphSqliteReader,
             CodegraphToNeo4jTransformer codegraphTransformer,
-            AggregationPipeline aggregationPipeline) {
+            AggregationPipeline aggregationPipeline,
+            CrossServiceFactService crossServiceFactService) {
         this.coreService = coreService;
+        this.crossServiceFactService = crossServiceFactService;
         this.globalCache = globalCache;
         this.storageService = storageService;
         this.neo4jSqlNodeRepository = neo4jSqlNodeRepository;
@@ -432,6 +437,13 @@ public class KnowledgeGraphBuilder {
             log.info("[KG] 各模块文件数: {}", moduleFileCounts);
         }
 
+        // 跨服务事实会话：解析服务清单，并把 Method 节点 nodeId 的算法交给契约扫描器（保证两边公式一致）
+        final String xsProjectPath = projectPath;
+        java.util.function.BiFunction<String, com.github.javaparser.ast.body.MethodDeclaration, String> methodNodeIdOf =
+            (classFqn, m) -> xsProjectPath + ":" + classFqn + "." + m.getNameAsString() + "."
+                + signatureHash(m.getSignature().toString());
+        CrossServiceFactService.Session xsSession = crossServiceFactService.begin(projectPath, solver, methodNodeIdOf);
+
         // 转换为 Path 列表供扫描器使用
         List<Path> javaFilePaths = javaFiles.stream()
             .map(File::toPath)
@@ -487,6 +499,17 @@ public class KnowledgeGraphBuilder {
 
             // 构建接口-实现映射（复用核心服务）
             coreService.buildImplementationMap(cu);
+
+            // 跨服务：登记契约接口/实现类（Feign / Dubbo / gRPC）
+            crossServiceFactService.collect(xsSession, cu, filePath);
+        }
+
+        // 跨服务（契约已全项目登记完）：补父接口上的 Feign 契约，再解析出站调用
+        for (File javaFile : javaFiles) {
+            CompilationUnit cu = coreService.parseFile(javaFile, javaParser);
+            if (cu == null) continue;
+            crossServiceFactService.collectInherited(xsSession, cu, PathUtils.normalize(javaFile.getAbsolutePath()));
+            crossServiceFactService.collectOutbound(xsSession, cu, methodNodeIdOf);
         }
 
         // 第二遍：扫描调用关系（使用核心服务的复杂解析逻辑）
@@ -559,8 +582,16 @@ public class KnowledgeGraphBuilder {
         }
         log.info("[Neo4j] 保存调用关系: {}", allCallRelations.size());
         storageService.saveCallRelations(allCallRelations);
+        // 跨服务：HTTP/Feign 入口点补上微服务名、拆开的动词/路径、context-path（匹配与展示都用）
+        crossServiceFactService.annotateEntryPoints(allEntryPoints, xsSession);
         log.info("[Neo4j] 保存入口点: {}", allEntryPoints.size());
         storageService.saveEntryPoints(allEntryPoints);
+        // 跨服务：落库服务身份、RPC 契约入口、出站调用
+        try {
+            crossServiceFactService.persist(xsSession);
+        } catch (Exception e) {
+            log.warn("[XService] 跨服务事实落库失败（不影响基础图谱）: {}", e.getMessage(), e);
+        }
 
         // 10. 保存接口-实现关系到 Neo4j
         {
@@ -1671,7 +1702,7 @@ public class KnowledgeGraphBuilder {
                         if (annName.equals("GetMapping") || annName.equals("PostMapping") ||
                             annName.equals("PutMapping") || annName.equals("DeleteMapping") ||
                             annName.equals("PatchMapping") || annName.equals("RequestMapping")) {
-                            httpMethod = extractHttpMethod(annName);
+                            httpMethod = extractHttpMethod(ann);
                             methodPath = extractMethodLevelPath(ann);
                             break;
                         }
@@ -1717,7 +1748,7 @@ public class KnowledgeGraphBuilder {
                         // 拼接类级别和方法级别路径
                         String fullPath = combinePaths(classLevelPath, methodLevelPath);
                         // 提取 HTTP 方法
-                        String httpMethod = extractHttpMethod(annotationName);
+                        String httpMethod = extractHttpMethod(annotation);
 
                         String entryKey = httpMethod + " " + fullPath;
 
@@ -2037,6 +2068,20 @@ public class KnowledgeGraphBuilder {
     /**
      * 根据注解名提取 HTTP 方法
      */
+    /** 按注解对象解析 HTTP 动词：@RequestMapping 读 method 属性，不再一律当 GET；解析不出返回 null（调用方回退）。 */
+    protected String extractHttpMethod(com.github.javaparser.ast.expr.AnnotationExpr annotation) {
+        if (annotation instanceof com.github.javaparser.ast.expr.NormalAnnotationExpr normalAnnotation) {
+            for (var pair : normalAnnotation.getPairs()) {
+                if (!pair.getNameAsString().equals("method")) continue;
+                java.util.regex.Matcher m = java.util.regex.Pattern.compile("RequestMethod\\.([A-Z]+)")
+                    .matcher(pair.getValue().toString());
+                if (m.find()) return m.group(1);
+            }
+            return annotation.getNameAsString().equals("RequestMapping") ? "ANY" : null;
+        }
+        return null;
+    }
+
     protected String extractHttpMethod(String annotationName) {
         return switch (annotationName) {
             case "GetMapping" -> "GET";

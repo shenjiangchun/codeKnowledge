@@ -96,7 +96,10 @@ public interface Neo4jServiceNodeRepository extends Neo4jRepository<ServiceNode,
             s.language = n.language,
             s.framework = n.framework,
             s.techStack = n.techStack,
-            s.version = n.version
+            s.version = n.version,
+            s.nameSource = n.nameSource,
+            s.contextPath = n.contextPath,
+            s.protocols = n.protocols
         """)
     void mergeAll(@Param("nodes") List<Map<String, Object>> nodes);
 }

@@ -1,0 +1,733 @@
+package com.huawei.hisi.knowledgegraph.service;
+
+import com.github.javaparser.ast.CompilationUnit;
+import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
+import com.github.javaparser.ast.body.FieldDeclaration;
+import com.github.javaparser.ast.body.MethodDeclaration;
+import com.github.javaparser.ast.expr.AnnotationExpr;
+import com.github.javaparser.ast.expr.ArrayInitializerExpr;
+import com.github.javaparser.ast.expr.BinaryExpr;
+import com.github.javaparser.ast.expr.Expression;
+import com.github.javaparser.ast.expr.MemberValuePair;
+import com.github.javaparser.ast.expr.MethodCallExpr;
+import com.github.javaparser.ast.expr.NormalAnnotationExpr;
+import com.github.javaparser.ast.expr.SingleMemberAnnotationExpr;
+import com.github.javaparser.ast.expr.StringLiteralExpr;
+import com.github.javaparser.ast.nodeTypes.NodeWithAnnotations;
+import com.github.javaparser.ast.type.ClassOrInterfaceType;
+import com.github.javaparser.resolution.declarations.ResolvedMethodDeclaration;
+import com.github.javaparser.resolution.declarations.ResolvedReferenceTypeDeclaration;
+import com.github.javaparser.resolution.types.ResolvedReferenceType;
+import com.github.javaparser.resolution.types.ResolvedType;
+import lombok.extern.slf4j.Slf4j;
+import com.github.javaparser.symbolsolver.resolution.typesolvers.CombinedTypeSolver;
+import org.springframework.stereotype.Component;
+
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.function.BiFunction;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/**
+ * 机机接口的「契约」与「出站调用」扫描器（带符号求解）。
+ *
+ * <p>现成的四个桥接扫描器都是裸 {@code ParserConfiguration}，拿不到调用点接收者的声明类型，
+ * 只能按方法名字符串猜。这里用与建图主路径同一个带 {@code JavaSymbolSolver} 的 parser，
+ * 靠「接收者的声明类型全限定名」判定协议——这是全限定名精确匹配的来源。
+ *
+ * <p>两阶段：
+ * <ol>
+ *   <li>{@link #collectContracts}：对全部文件各调一次，登记契约接口（Feign/Dubbo/gRPC）及其方法签名；</li>
+ *   <li>{@link #scanOutbound}：解析每个方法体里的调用点，接收者类型命中契约接口 → 记一条出站调用。</li>
+ * </ol>
+ */
+@Component
+@Slf4j
+public class RpcContractScanner {
+
+    public static final String PROTO_FEIGN = "FEIGN";
+    public static final String PROTO_DUBBO = "DUBBO";
+    public static final String PROTO_GRPC = "GRPC";
+    public static final String PROTO_HTTP = "HTTP";
+    public static final String PROTO_MQ = "MQ";
+
+    private static final Set<String> HTTP_CLIENT_TYPES = Set.of(
+            "org.springframework.web.client.RestTemplate", "org.springframework.web.reactive.function.client.WebClient",
+            "org.springframework.web.client.RestClient", "okhttp3.OkHttpClient",
+            "org.apache.http.impl.client.CloseableHttpClient", "org.apache.http.client.HttpClient");
+    private static final Set<String> MQ_PRODUCER_TYPES = Set.of(
+            "org.springframework.kafka.core.KafkaTemplate", "org.apache.rocketmq.spring.core.RocketMQTemplate",
+            "org.springframework.amqp.rabbit.core.RabbitTemplate", "org.springframework.cloud.stream.function.StreamBridge",
+            "org.springframework.jms.core.JmsTemplate");
+    private static final Pattern URL_AUTHORITY = Pattern.compile("^[a-z][a-z0-9+.-]*://([^/?#]+)");
+    private static final Pattern PLACEHOLDER_WITH_DEFAULT = Pattern.compile("\\$\\{[^}:]+:([^}]*)}");
+
+    /** 全项目范围的契约索引。 */
+    public static class ContractIndex {
+        /** 契约接口全限定名 → 协议 */
+        public final Map<String, String> interfaceProtocol = new HashMap<>();
+        /** Feign 接口全限定名 → 服务名（@FeignClient name/value） */
+        public final Map<String, String> feignServiceName = new HashMap<>();
+        /** Dubbo 接口全限定名 → version|group */
+        public final Map<String, String> dubboQualifier = new HashMap<>();
+        /** gRPC 实现类全限定名（任意一个，用于判断项目里有 gRPC） */
+        public final Set<String> grpcImplClasses = new HashSet<>();
+        /** 提供方入口契约 */
+        public final List<RpcFacts.RpcContract> contracts = new ArrayList<>();
+        /** 契约方法签名键集合：接口全限定名.方法名(参数类型) → 契约 */
+        public final Map<String, RpcFacts.RpcContract> bySignature = new HashMap<>();
+        /** Feign 接口全限定名 → 接口声明（含继承的映射注解要回查） */
+        public final Map<String, ClassOrInterfaceDeclaration> feignDeclarations = new HashMap<>();
+        /** 已登记契约的编译单元（父接口可能来自另一个文件） */
+        public final List<CompilationUnit> units = new ArrayList<>();
+        /** 「Feign 接口.方法名」→ 声明该方法的接口全限定名（方法在父接口上时是父接口） */
+        public final Map<String, String> feignMethodOwner = new HashMap<>();
+        /** Feign 接口全限定名 → 父接口全限定名 */
+        public final Map<String, String> feignParents = new HashMap<>();
+
+        void index(RpcFacts.RpcContract c) {
+            contracts.add(c);
+            bySignature.put(c.getRpcSignature(), c);
+        }
+    }
+
+    // ──────────────────────────── 阶段一：契约 ────────────────────────────
+
+    public void collectContracts(CompilationUnit cu, String projectPath, String filePath, ContractIndex index) {
+        index.units.add(cu);
+        cu.findAll(ClassOrInterfaceDeclaration.class).forEach(clazz -> {
+            String fqn = qualifiedName(cu, clazz);
+
+            AnnotationExpr feign = annotation(clazz, "FeignClient");
+            if (clazz.isInterface() && feign != null) {
+                index.interfaceProtocol.put(fqn, PROTO_FEIGN);
+                index.feignServiceName.put(fqn, resolvePlaceholders(annotationString(feign, "name", "value")));
+                index.feignDeclarations.put(fqn, clazz);
+                return;
+            }
+            AnnotationExpr dubbo = firstAnnotation(clazz, "DubboService", "RpcService");
+            if (dubbo != null) {
+                index.interfaceProtocol.put(fqn, PROTO_DUBBO);
+                dubboContract(cu, clazz, fqn, dubbo, projectPath, filePath).forEach(c -> {
+                    c.setMethodNodeId(nodeIdOf(fqn, c.getMethodName(), clazz));
+                    index.index(c);
+                });
+                return;
+            }
+            if (annotation(clazz, "GrpcService") != null) {
+                index.grpcImplClasses.add(fqn);
+                RpcFacts.RpcContract gc = grpcContract(cu, clazz, fqn, projectPath, filePath);
+                if (gc != null) {
+                    gc.setMethodNodeId(nodeIdOf(fqn, gc.getMethodName(), clazz));
+                    index.index(gc);
+                }
+            }
+        });
+    }
+
+    /**
+     * Feign 接口自身的方法不登记成匹配目标（它是消费侧的查询来源，不是提供方契约）；
+     * 但要把「Feign 接口继承了哪些 API 接口」记下来：出站调用 {@code userClient.getUser(id)} 的契约类型
+     * 要上溯到声明该方法的接口 {@code com.demo.api.UserApi}，与提供方 Controller 实现的接口按同一个全限定名对上。
+     */
+    public void collectInheritedFeignContracts(CompilationUnit cu, String projectPath, String filePath, ContractIndex index) {
+        for (String feign : List.copyOf(index.feignDeclarations.keySet())) {
+            ClassOrInterfaceDeclaration decl = index.feignDeclarations.get(feign);
+            // 本接口声明的方法
+            decl.getMethods().forEach(m -> index.feignMethodOwner.put(feign + "." + m.getNameAsString(), feign));
+            // 父接口链上声明的方法：契约类型是父接口
+            for (ClassOrInterfaceType parent : decl.getExtendedTypes()) {
+                String parentFqn = qualifiedType(cu, parent);
+                if (parentFqn == null) continue;
+                index.feignParents.put(feign, parentFqn);
+                for (MethodDeclaration m : feignMethods(parentFqn, index)) {
+                    index.feignMethodOwner.putIfAbsent(feign + "." + m.getNameAsString(), parentFqn);
+                }
+            }
+        }
+    }
+
+    /** 接口（含父接口链）上声明的全部方法。 */
+    private List<MethodDeclaration> feignMethods(String ifaceFqn, ContractIndex index) {
+        List<MethodDeclaration> out = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+        collectFeignMethods(ifaceFqn, index, out, seen);
+        return out;
+    }
+
+    private void collectFeignMethods(String ifaceFqn, ContractIndex index, List<MethodDeclaration> out, Set<String> seen) {
+        if (!seen.add(ifaceFqn)) return;
+        ClassOrInterfaceDeclaration decl = findDeclarationByFqn(ifaceFqn, index);
+        if (decl == null) return;
+        out.addAll(decl.getMethods());
+        CompilationUnit cu = decl.findCompilationUnit().orElse(null);
+        for (ClassOrInterfaceType parent : decl.getExtendedTypes()) {
+            String parentFqn = qualifiedType(cu, parent);
+            if (parentFqn != null) collectFeignMethods(parentFqn, index, out, seen);
+        }
+    }
+
+    private static ClassOrInterfaceDeclaration findDeclarationByFqn(String fqn, ContractIndex index) {
+        for (CompilationUnit cu : index.units) {
+            for (ClassOrInterfaceDeclaration c : cu.findAll(ClassOrInterfaceDeclaration.class)) {
+                if (qualifiedName(cu, c).equals(fqn)) return c;
+            }
+        }
+        return null;
+    }
+
+    /** 简单类名 → 全限定名（按 import 还原；还原不出原样返回）。 */
+    private static String simpleToQualified(CompilationUnit cu, String simple, String fallback) {
+        if (cu == null) return fallback;
+        return cu.getImports().stream()
+                .filter(i -> i.getName().getIdentifier().equals(simple) && !i.isStatic())
+                .map(i -> i.getNameAsString()).findFirst().orElse(fallback);
+    }
+
+    private List<RpcFacts.RpcContract> dubboContract(CompilationUnit cu, ClassOrInterfaceDeclaration impl, String implFqn,
+                                                      AnnotationExpr ann, String projectPath, String filePath) {
+        List<RpcFacts.RpcContract> out = new ArrayList<>();
+        String iface = annotationType(ann, "interfaceName");
+        if (iface == null) {
+            // interfaceName 没显式给：取实现类直接实现的第一个接口（Dubbo 约定一个实现类暴露一个接口）
+            iface = impl.getImplementedTypes().stream().map(t -> qualifiedType(cu, t))
+                    .filter(t -> t != null && !t.startsWith("java.")).findFirst().orElse(null);
+        }
+        if (iface == null) return out;
+        String version = nz(annotationString(ann, "version")), group = nz(annotationString(ann, "group"));
+        for (MethodDeclaration m : impl.getMethods()) {
+            if (!m.isPublic()) continue;
+            out.add(RpcFacts.RpcContract.builder()
+                    .projectPath(projectPath).className(implFqn).methodName(m.getNameAsString())
+                    .interfaceName(iface).rpcSignature(RpcFacts.signatureOf(iface, m.getNameAsString(), paramTypes(cu, m)))
+                    .protocol(PROTO_DUBBO).version(version).group(group)
+                    .filePath(filePath).line(m.getBegin().map(p -> p.line).orElse(0)).build());
+        }
+        return out;
+    }
+
+    private RpcFacts.RpcContract grpcContract(CompilationUnit cu, ClassOrInterfaceDeclaration impl, String implFqn,
+                                              String projectPath, String filePath) {
+        // class XxxServiceImpl extends XxxGrpc.XxxImplBase：契约接口是 XxxGrpc（外部类）
+        String outer = impl.getExtendedTypes().stream().map(t -> qualifiedType(cu, t))
+                .filter(t -> t != null && t.contains("."))
+                .map(t -> t.replaceAll("\\.[A-Za-z0-9_]+(Async)?ImplBase$", ""))
+                .findFirst().orElse(null);
+        // gRPC 一个实现类对应一个 service：契约用「外部类 + 全部 public 方法」表达
+        RpcFacts.RpcContract head = null;
+        for (MethodDeclaration m : impl.getMethods()) {
+            if (!m.isPublic()) continue;
+            RpcFacts.RpcContract c = RpcFacts.RpcContract.builder()
+                    .projectPath(projectPath).className(implFqn).methodName(m.getNameAsString())
+                    .interfaceName(outer == null ? implFqn : outer)
+                    .rpcSignature(RpcFacts.signatureOf(outer == null ? implFqn : outer, m.getNameAsString(), paramTypes(cu, m)))
+                    .protocol(PROTO_GRPC)
+                    .filePath(filePath).line(m.getBegin().map(p -> p.line).orElse(0)).build();
+            if (head == null) head = c;
+        }
+        return head;
+    }
+
+    private String nodeIdOf(String classFqn, String methodName, ClassOrInterfaceDeclaration clazz) {
+        BiFunction<String, MethodDeclaration, String> f = methodNodeIdOf;
+        if (f == null) return null;
+        for (MethodDeclaration m : clazz.getMethods()) {
+            if (m.getNameAsString().equals(methodName)) return f.apply(classFqn, m);
+        }
+        return null;
+    }
+
+    // ──────────────────────────── 阶段二：出站调用 ────────────────────────────
+
+    /**
+     * 解析一个文件里全部方法体内的出站调用。
+     *
+     * @param methodNodeIdOf 由「类全限定名 + 方法声明」算出与 Method 节点一致的 nodeId（由调用方传入，保证格式一致）
+     */
+    public List<RpcFacts.OutboundCall> scanOutbound(CompilationUnit cu, String projectPath,
+                                                    BiFunction<String, MethodDeclaration, String> methodNodeIdOf,
+                                                    ContractIndex index) {
+        List<RpcFacts.OutboundCall> calls = new ArrayList<>();
+        cu.findAll(ClassOrInterfaceDeclaration.class).forEach(clazz -> {
+            String classFqn = qualifiedName(cu, clazz);
+            // 字段名 → [协议, 接口全限定名, version, group]（@DubboReference / @GrpcClient）
+            Map<String, String[]> fieldRpc = new HashMap<>();
+            for (FieldDeclaration field : clazz.getFields()) {
+                AnnotationExpr dubboRef = firstAnnotation(field, "DubboReference", "Reference");
+                String iface;
+                if (dubboRef != null) {
+                    iface = annotationType(dubboRef, "interfaceName");
+                    if (iface == null && field.getElementType() instanceof ClassOrInterfaceType) {
+                        iface = qualifiedType(cu, field.getElementType());
+                    }
+                    fieldRpc.put(field.getVariable(0).getNameAsString(), new String[]{PROTO_DUBBO, iface,
+                            nz(annotationString(dubboRef, "version")), nz(annotationString(dubboRef, "group"))});
+                    continue;
+                }
+                AnnotationExpr grpcClient = annotation(field, "GrpcClient");
+                if (grpcClient != null && field.getElementType() instanceof ClassOrInterfaceType) {
+                    fieldRpc.put(field.getVariable(0).getNameAsString(),
+                            new String[]{PROTO_GRPC, qualifiedType(cu, field.getElementType()), "", ""});
+                }
+            }
+
+            for (MethodDeclaration method : clazz.getMethods()) {
+                String nodeId = methodNodeIdOf.apply(classFqn, method);
+                for (MethodCallExpr call : method.findAll(MethodCallExpr.class)) {
+                    Optional<RpcFacts.OutboundCall> fact = classify(cu, call, fieldRpc, index);
+                    if (fact.isEmpty()) continue;
+                    RpcFacts.OutboundCall ob = fact.get();
+                    ob.setCallerMethodNodeId(nodeId);
+                    ob.setCallerClassName(classFqn);
+                    ob.setCallerMethodName(method.getNameAsString());
+                    ob.setProjectPath(projectPath);
+                    ob.setCallLine(String.valueOf(call.getBegin().map(p -> p.line).orElse(0)));
+                    String ev = call.toString().replaceAll("\\s+", " ").trim();
+                    ob.setEvidence(ev.length() > 200 ? ev.substring(0, 200) : ev);
+                    // 稳定 id：调用方方法 + 调用行 + 协议 + 目标，重建后幂等
+                    ob.setOutboundId(projectPath + ":" + nodeId.hashCode() + ":" + ob.getCallLine() + ":" + ob.getProtocol()
+                            + ":" + nz(ob.getTargetInterface()) + "." + nz(ob.getTargetMethod()));
+                    calls.add(ob);
+                }
+            }
+        });
+        return calls;
+    }
+
+    private Optional<RpcFacts.OutboundCall> classify(CompilationUnit cu, MethodCallExpr call,
+                                                     Map<String, String[]> fieldRpc, ContractIndex index) {
+        String scopeType = scopeDeclarationType(call);
+        String scopeName = call.getScope().map(Object::toString).orElse("");
+        String targetMethod = call.getNameAsString();
+        // 符号求解失败（依赖 jar 不在求解器里是常态）：按源码还原接收者的声明类型
+        if (scopeType == null) {
+            scopeType = sourceLevelScopeType(cu, call, fieldRpc, index);
+        }
+
+        // 1) 字段上带 RPC 注解：Dubbo / gRPC（字段类型可能是接口本身，也可能是 Stub）
+        String[] f = fieldRpc.get(scopeName);
+        if (f != null && f[1] != null) {
+            if (PROTO_DUBBO.equals(f[0])) {
+                return Optional.of(RpcFacts.OutboundCall.builder().protocol(PROTO_DUBBO)
+                        .targetInterface(f[1]).targetMethod(targetMethod).paramTypes(paramTypesOfCall(call, f[1], index))
+                        .version(f[2]).group(f[3]).build());
+            }
+            String outer = f[1].replaceAll("\\.[A-Za-z0-9_]+(Blocking|Future|Async)?Stub$", "").replaceAll("\\.[A-Za-z0-9_]+(Async)?ImplBase$", "");
+            return Optional.of(RpcFacts.OutboundCall.builder().protocol(PROTO_GRPC)
+                    .targetInterface(outer).targetMethod(targetMethod).paramTypes(paramTypesOfCall(call, outer, index)).build());
+        }
+
+        // 2) 接收者声明类型命中契约接口：Feign / Dubbo / gRPC
+        String proto = scopeType == null ? null : index.interfaceProtocol.get(scopeType);
+        if (proto != null) {
+            // Feign：契约类型上溯到「声明该方法的接口」——Feign 客户端继承共享 API 时就是父接口，
+            // 与提供方 Controller 实现的接口是同一个全限定名，匹配才能精确
+            String contractType = PROTO_FEIGN.equals(proto)
+                    ? index.feignMethodOwner.getOrDefault(scopeType + "." + targetMethod, scopeType) : scopeType;
+            RpcFacts.OutboundCall ob = RpcFacts.OutboundCall.builder().protocol(proto)
+                    .targetInterface(contractType).targetMethod(targetMethod)
+                    .paramTypes(paramTypesOfCall(call, contractType, index)).build();
+            if (PROTO_FEIGN.equals(proto)) {
+                ob.setTargetServiceName(index.feignServiceName.get(scopeType));
+                FeignMapping fm = feignMappingOf(scopeType, targetMethod, index);
+                if (fm != null) { ob.setHttpMethod(fm.verb()); ob.setPath(fm.path()); }
+            } else if (PROTO_DUBBO.equals(proto)) {
+                String q = index.dubboQualifier.get(scopeType);
+                if (q != null && q.contains("|")) { ob.setVersion(q.substring(0, q.indexOf('|'))); ob.setGroup(q.substring(q.indexOf('|') + 1)); }
+            }
+            return Optional.of(ob);
+        }
+
+        // 3) HTTP 客户端 / MQ 生产者：按接收者声明类型判定，不按方法名猜
+        if (scopeType != null && HTTP_CLIENT_TYPES.contains(scopeType)) {
+            return httpCall(call, targetMethod);
+        }
+        if (scopeType != null && MQ_PRODUCER_TYPES.contains(scopeType)) {
+            return mqCall(call, scopeType, targetMethod);
+        }
+        // 4) 符号求解失败的降级：仅在项目里有 gRPC 实现时，把 xxxStub/xxxBlockingStub 的调用当 gRPC
+        if (scopeType == null && !index.grpcImplClasses.isEmpty() && scopeName.toLowerCase().endsWith("stub")) {
+            return Optional.of(RpcFacts.OutboundCall.builder().protocol(PROTO_GRPC).targetMethod(targetMethod)
+                    .paramTypes("").evidence("unresolved-scope").build());
+        }
+        return Optional.empty();
+    }
+
+    /**
+     * 源码级还原接收者的声明类型（求解器缺依赖时的降级）。
+     * 只认「字段声明类型」这一种确定信号：{@code private UserClient userClient; userClient.getUser(id)}
+     * → 按字段的类型名 + import 还原全限定名。局部变量、链式调用不猜。
+     */
+    private String sourceLevelScopeType(CompilationUnit cu, MethodCallExpr call, Map<String, String[]> fieldRpc, ContractIndex index) {
+        if (call.getScope().isEmpty() || !(call.getScope().get() instanceof com.github.javaparser.ast.expr.NameExpr name)) {
+            return null;
+        }
+        String var = name.getNameAsString();
+        // 构造器入参也是常见的注入方式：OrderService(UserClient userClient, …)
+        com.github.javaparser.ast.body.MethodDeclaration enclosing = call.findAncestor(com.github.javaparser.ast.body.MethodDeclaration.class).orElse(null);
+        if (enclosing != null) {
+            for (com.github.javaparser.ast.body.Parameter param : enclosing.getParameters()) {
+                if (param.getNameAsString().equals(var)) {
+                    return qualifiedType(cu, param.getType());
+                }
+            }
+        }
+        com.github.javaparser.ast.body.ClassOrInterfaceDeclaration owner = call.findAncestor(com.github.javaparser.ast.body.ClassOrInterfaceDeclaration.class).orElse(null);
+        if (owner == null) return null;
+        for (FieldDeclaration field : owner.getFields()) {
+            for (var v : field.getVariables()) {
+                if (v.getNameAsString().equals(var)) {
+                    return qualifiedType(cu, field.getElementType());
+                }
+            }
+        }
+        return null;
+    }
+
+    private record FeignMapping(String verb, String path) {
+    }
+
+    private FeignMapping feignMappingOf(String ifaceFqn, String methodName, ContractIndex index) {
+        for (MethodDeclaration m : feignMethods(ifaceFqn, index)) {
+            if (!m.getNameAsString().equals(methodName)) continue;
+            return new FeignMapping(methodMappingVerb(m), normalizeTemplate(joinPath(classLevelMappingPath(ifaceFqn, index), methodMappingPath(m))));
+        }
+        return null;
+    }
+
+    private Optional<RpcFacts.OutboundCall> httpCall(MethodCallExpr call, String targetMethod) {
+        String url = extractStringArg(call, 0);
+        if (url == null) return Optional.empty();
+        return Optional.of(RpcFacts.OutboundCall.builder().protocol(PROTO_HTTP)
+                .targetMethod(targetMethod)
+                .httpMethod(inferHttpVerb(targetMethod, call)).path(normalizeTemplate(extractPath(url)))
+                .targetServiceName(extractHost(url)).build());
+    }
+
+    private Optional<RpcFacts.OutboundCall> mqCall(MethodCallExpr call, String templateType, String targetMethod) {
+        String a0 = extractStringArg(call, 0), a1 = extractStringArg(call, 1);
+        String topic = null;
+        if (templateType.contains("Rabbit")) {
+            if (a0 == null) return Optional.empty();
+            // (exchange, routingKey, payload) → exchange|routingKey；(routingKey, payload) → |routingKey
+            topic = call.getArguments().size() >= 3 && a1 != null ? a0 + "|" + a1 : "|" + a0;
+        } else {
+            topic = a0;
+        }
+        return topic == null ? Optional.empty()
+                : Optional.of(RpcFacts.OutboundCall.builder().protocol(PROTO_MQ).targetMethod(targetMethod)
+                        .topic(topic.trim()).build());
+    }
+
+    // ──────────────────────────── 解析辅助 ────────────────────────────
+
+    /** 当前项目的类型求解器：由调用方在建图开始时用 {@link #bind} 注入，用来算接收者的声明类型。 */
+    private volatile CombinedTypeSolver solver;
+
+    /** 由「类全限定名 + 方法声明」算出与 Method 节点一致的 nodeId；与建图主路径同一公式。 */
+    private BiFunction<String, MethodDeclaration, String> methodNodeIdOf;
+
+    /**
+     * 绑定类型求解器与 nodeId 计算函数（每次建图调用一次；REUSE/WIPE 两种模式都适用）。
+     * 本类是单例，这两个值只在一次建图期间有效；图谱生成队列本身串行，不会并发建图。
+     */
+    public void bind(CombinedTypeSolver solver, BiFunction<String, MethodDeclaration, String> methodNodeIdOf, String projectPath) {
+        this.solver = solver;
+        this.methodNodeIdOf = methodNodeIdOf;
+        this.boundProjectPath = projectPath;
+    }
+
+    private String boundProjectPath;
+
+    /**
+     * 调用点接收者（scope 表达式）的类型全限定名——注意是「接收者的类型」而不是「被调方法声明所在的类型」：
+     * {@code userClient.getUser(id)} 的接收者是 UserClient，而方法声明在父接口 UserApi 上；
+     * 契约索引按 @FeignClient 所在的接口（UserClient）登记，所以这里必须返回 UserClient，
+     * 由 classify 再把契约类型上溯到声明方法的接口。
+     * 求解不出（接收者类型在依赖 jar 里、求解器没加载）返回 null，由调用方做源码级降级。
+     */
+    String scopeDeclarationType(MethodCallExpr call) {
+        if (call.getScope().isEmpty()) return null;
+        CombinedTypeSolver s = solver;
+        if (s == null) return null;
+        try {
+            ResolvedType t = com.github.javaparser.symbolsolver.javaparsermodel.JavaParserFacade.get(s).getType(call.getScope().get());
+            if (t instanceof ResolvedReferenceType r) return r.getQualifiedName();
+            if (t != null && t.isReferenceType()) return t.asReferenceType().getQualifiedName();
+        } catch (Exception ignored) {
+            // 缺依赖/推断失败：返回 null，由调用方按源码降级
+        }
+        return null;
+    }
+
+    /** 被调方法的形参类型（按声明解析，而不是按实参表达式）；解析不出时按契约声明做源码级还原，仍不行返回空串。 */
+    String paramTypesOfCall(MethodCallExpr call, String receiverType, ContractIndex index) {
+        try {
+            ResolvedMethodDeclaration decl = call.resolve();
+            List<String> types = new ArrayList<>(decl.getNumberOfParams());
+            for (int i = 0; i < decl.getNumberOfParams(); i++) types.add(decl.getParam(i).getType().describe());
+            if (!types.isEmpty() || decl.getNumberOfParams() == 0) return String.join(",", types);
+        } catch (Exception ignored) {
+            // 缺依赖：走源码级
+        }
+        if (receiverType == null) return "";
+        for (MethodDeclaration m : feignMethods(receiverType, index)) {
+            if (!m.getNameAsString().equals(call.getNameAsString())) continue;
+            CompilationUnit cu = m.findCompilationUnit().orElse(null);
+            if (cu == null) return "";
+            return String.join(",", paramTypes(cu, m));
+        }
+        return "";
+    }
+
+    /** 形参类型还原成全限定名（源码级：按 import / 同包 / java.lang）；还原不了的保留原样。 */
+    private static List<String> paramTypes(CompilationUnit cu, MethodDeclaration m) {
+        return m.getParameters().stream().map(p -> {
+            String q = qualifiedType(cu, p.getType());
+            if (q != null) return q;
+            String raw = p.getType().asString();
+            // java.lang 下的常见类型没有 import
+            return JAVA_LANG_TYPES.contains(raw) ? "java.lang." + raw : raw;
+        }).toList();
+    }
+
+    private static final Set<String> JAVA_LANG_TYPES = Set.of("String", "Long", "Integer", "Boolean", "Double", "Float",
+            "Short", "Byte", "Character", "Object", "Number", "Void");
+
+    static String qualifiedName(CompilationUnit cu, ClassOrInterfaceDeclaration clazz) {
+        String pkg = cu.getPackageDeclaration().map(pd -> pd.getNameAsString()).orElse("");
+        String name = clazz.getNameAsString();
+        // 嵌套类带外层类名
+        for (com.github.javaparser.ast.Node n = clazz.getParentNode().orElse(null); n instanceof ClassOrInterfaceDeclaration outer;
+             n = n.getParentNode().orElse(null)) {
+            name = outer.getNameAsString() + "." + name;
+        }
+        return pkg.isEmpty() ? name : pkg + "." + name;
+    }
+
+    /**
+     * 类型（源码级）还原成全限定名：import → java.lang 常见类型 → 同包；泛型剥掉类型参数；数组取元素类型。
+     * 还原不出（嵌套类型、通配符等）返回 null。
+     */
+    static String qualifiedType(CompilationUnit cu, com.github.javaparser.ast.type.Type type) {
+        if (type == null) return null;
+        com.github.javaparser.ast.type.Type t = type;
+        if (t.isArrayType()) t = t.getElementType();
+        // UserClient<Foo> / KafkaTemplate<String, String>：只看原始类型名，类型参数不参与匹配
+        if (!(t instanceof ClassOrInterfaceType cit)) return null;
+        String raw = cit.getNameAsString();
+        if (raw.equals("var")) return null;
+        if (cit.getScope().isPresent()) {
+            String outer = simpleToQualified(cu, cit.getScope().get().toString(), cit.getScope().get().toString());
+            return outer + "." + raw;
+        }
+        Optional<String> imported = cu.getImports().stream()
+                .filter(i -> i.getName().getIdentifier().equals(raw) && !i.isStatic()).map(i -> i.getNameAsString()).findFirst();
+        if (imported.isPresent()) return imported.get();
+        if (JAVA_LANG_TYPES.contains(raw)) return "java.lang." + raw;
+        // 同包：仅当本编译单元里确实声明了这个类时才认定（否则可能来自未 import 的依赖）
+        String pkg = cu.getPackageDeclaration().map(pd -> pd.getNameAsString()).orElse("");
+        boolean declaredHere = cu.findAll(ClassOrInterfaceDeclaration.class).stream()
+                .anyMatch(c -> c.getNameAsString().equals(raw));
+        if (declaredHere && !pkg.isEmpty()) return pkg + "." + raw;
+        return pkg.isEmpty() ? raw : null;
+    }
+
+    private static AnnotationExpr annotation(NodeWithAnnotations<?> node, String simpleName) {
+        return node.getAnnotations().stream().filter(a -> a.getNameAsString().equals(simpleName)).findFirst().orElse(null);
+    }
+
+    private static AnnotationExpr firstAnnotation(NodeWithAnnotations<?> node, String... names) {
+        for (String n : names) {
+            Optional<AnnotationExpr> a = node.getAnnotationByName(n);
+            if (a.isPresent()) return a.get();
+        }
+        return null;
+    }
+
+    /** 注解的字符串属性；支持 {"a"} 数组、单成员、多个别名。 */
+    static String annotationString(AnnotationExpr ann, String... keys) {
+        if (ann == null) return null;
+        if (ann instanceof SingleMemberAnnotationExpr s) return literal(s.getMemberValue());
+        if (ann instanceof NormalAnnotationExpr na) {
+            for (String key : keys) {
+                for (MemberValuePair p : na.getPairs()) {
+                    if (p.getNameAsString().equals(key)) return literal(p.getValue());
+                }
+            }
+        }
+        return null;
+    }
+
+    private static String literal(Expression e) {
+        if (e instanceof StringLiteralExpr s) return s.getValue();
+        if (e instanceof ArrayInitializerExpr arr && !arr.getValues().isEmpty()) return literal(arr.getValues().get(0));
+        return e.toString().replaceAll("^\"|\"$", "");
+    }
+
+    /** 注解里的类型属性（interfaceClass = UserApi.class / interfaceName = "com.x.UserApi"）还原成全限定名。 */
+    static String annotationType(AnnotationExpr ann, String... keys) {
+        String s = annotationString(ann, keys);
+        if (s == null) return null;
+        String v = s.trim();
+        if (v.endsWith(".class")) v = v.substring(0, v.length() - 6).trim();
+        return v.isEmpty() ? null : v;
+    }
+
+    /** 解析 ${key:default}：只认带默认值的；没有默认值的占位符在本项目内解析不了，返回 null。 */
+    static String resolvePlaceholders(String raw) {
+        if (raw == null) return null;
+        Matcher m = PLACEHOLDER_WITH_DEFAULT.matcher(raw);
+        StringBuilder sb = new StringBuilder();
+        int last = 0;
+        while (m.find()) {
+            sb.append(raw, last, m.start()).append(m.group(1));
+            last = m.end();
+        }
+        sb.append(raw.substring(last));
+        String out = sb.toString().trim();
+        return out.contains("${") ? null : out;
+    }
+
+    // ── HTTP 映射注解 ──
+
+    /** 类级（含父接口链）的映射路径。 */
+    static String classLevelMappingPath(String ifaceFqn, ContractIndex index) {
+        List<String> parts = new ArrayList<>();
+        collectClassLevelPath(ifaceFqn, parts, new HashSet<>(), index);
+        return String.join("", parts);
+    }
+
+    private static void collectClassLevelPath(String ifaceFqn, List<String> parts, Set<String> seen, ContractIndex index) {
+        if (!seen.add(ifaceFqn)) return;
+        ClassOrInterfaceDeclaration decl = findDeclarationByFqn(ifaceFqn, index);
+        if (decl == null) return;
+        // 类级前缀 = @FeignClient(path=…) + @RequestMapping(value/path)，Feign 的 path 在前
+        AnnotationExpr feign = annotation(decl, "FeignClient");
+        String feignPath = feign == null ? null : annotationString(feign, "path");
+        if (feignPath != null && !feignPath.isBlank()) parts.add(0, "/" + feignPath.replaceAll("^/+|/+$", ""));
+        AnnotationExpr rm = annotation(decl, "RequestMapping");
+        String p = rm == null ? null : annotationString(rm, "value", "path");
+        if (p != null && !p.isBlank()) parts.add(0, "/" + p.replaceAll("^/+|/+$", ""));
+        CompilationUnit cu = decl.findCompilationUnit().orElse(null);
+        for (ClassOrInterfaceType parent : decl.getExtendedTypes()) {
+            collectClassLevelPath(simpleToQualified(cu, parent.getNameAsString(), parent.getNameAsString()), parts, seen, index);
+        }
+    }
+
+    static String methodMappingPath(MethodDeclaration m) {
+        for (AnnotationExpr a : m.getAnnotations()) {
+            if (!a.getNameAsString().endsWith("Mapping")) continue;
+            String p = annotationString(a, "value", "path");
+            return p == null || p.isBlank() ? "" : "/" + p.replaceAll("^/+|/+$", "");
+        }
+        return "";
+    }
+
+    /** 映射注解对应的 HTTP 动词；@RequestMapping 读 method 属性，不再一律当 GET。 */
+    static String methodMappingVerb(MethodDeclaration m) {
+        for (AnnotationExpr a : m.getAnnotations()) {
+            String n = a.getNameAsString();
+            switch (n) {
+                case "GetMapping": return "GET";
+                case "PostMapping": return "POST";
+                case "PutMapping": return "PUT";
+                case "DeleteMapping": return "DELETE";
+                case "PatchMapping": return "PATCH";
+                case "RequestMapping": {
+                    if (a instanceof NormalAnnotationExpr na) {
+                        for (MemberValuePair p : na.getPairs()) {
+                            if (!p.getNameAsString().equals("method")) continue;
+                            String v = p.getValue().toString();
+                            Matcher mm = Pattern.compile("RequestMethod\\.([A-Z]+)").matcher(v);
+                            if (mm.find()) return mm.group(1);
+                        }
+                    }
+                    return "ANY";
+                }
+                default:
+            }
+        }
+        return "ANY";
+    }
+
+    static String joinPath(String base, String sub) {
+        String b = base == null ? "" : base.replaceAll("^/+|/+$", "");
+        String s = sub == null ? "" : sub.replaceAll("^/+|/+$", "");
+        String joined = (b.isEmpty() ? "" : "/" + b) + (s.isEmpty() ? "" : "/" + s);
+        return joined.isEmpty() ? "/" : joined;
+    }
+
+    // ── HTTP URL 解析 ──
+
+    private static String extractStringArg(MethodCallExpr call, int idx) {
+        if (call.getArguments().size() <= idx) return null;
+        Expression e = call.getArguments().get(idx);
+        if (e instanceof StringLiteralExpr s) return s.getValue();
+        // 字符串拼接：只取字面前缀（"http://user-service/users/" + id → 前缀作为模板，变量部分由归一化补 {}）
+        if (e instanceof BinaryExpr be && be.getOperator() == BinaryExpr.Operator.PLUS && be.getLeft() instanceof StringLiteralExpr s) {
+            return s.getValue() + "{}";
+        }
+        // URI 变量：name("id")
+        if (e instanceof MethodCallExpr mc && mc.getNameAsString().equals("name") && !mc.getArguments().isEmpty()
+                && mc.getArguments().get(0) instanceof StringLiteralExpr s) {
+            return "{" + s.getValue() + "}";
+        }
+        return null;
+    }
+
+    private static String inferHttpVerb(String targetMethod, MethodCallExpr call) {
+        switch (targetMethod) {
+            case "postForObject": case "postForEntity": case "postForLocation": case "post": return "POST";
+            case "put": return "PUT";
+            case "delete": return "DELETE";
+            case "patch": return "PATCH";
+            case "getForObject": case "getForEntity": case "get": case "head": return targetMethod.equals("head") ? "HEAD" : "GET";
+            default: {
+                // exchange / execute：从 HttpMethod.XXX 参数推断
+                for (Expression a : call.getArguments()) {
+                    Matcher mm = Pattern.compile("HttpMethod\\.([A-Z]+)").matcher(a.toString());
+                    if (mm.find()) return mm.group(1);
+                }
+                return "ANY";
+            }
+        }
+    }
+
+    static String extractHost(String url) {
+        Matcher m = URL_AUTHORITY.matcher(url);
+        if (!m.find()) return null;
+        String authority = m.group(1);
+        String host = authority.substring(0, Math.max(0, authority.indexOf(':') > 0 ? authority.indexOf(':') : authority.length()));
+        // localhost / IP 不是服务名：登记为空，让策略按「无法消歧」处理
+        return host.matches("[0-9.]+") || host.equals("localhost") ? null : host;
+    }
+
+    static String extractPath(String url) {
+        int scheme = url.indexOf("://");
+        String rest = scheme >= 0 ? url.substring(scheme + 3) : url;
+        int slash = rest.indexOf('/');
+        if (slash < 0) return "/";
+        String p = rest.substring(slash);
+        int q = p.indexOf('?');
+        return q >= 0 ? p.substring(0, q) : p;
+    }
+
+    /** 路径模板归一化：变量段统一为 {}，去尾斜杠，保留大小写。 */
+    static String normalizeTemplate(String path) {
+        if (path == null) return "";
+        String p = path.trim().replaceAll("\\{[^}]*}", "{}").replaceAll("/:[^/]+", "/{}").replaceAll("/<[^>]+>", "/{}");
+        if (p.length() > 1) p = p.replaceAll("/+$", "");
+        return p.isEmpty() ? "/" : p;
+    }
+
+    private static String nz(String s) {
+        return s == null ? "" : s;
+    }
+}

@@ -72,6 +72,24 @@ public class ServiceNode {
     private String version;
 
     /**
+     * 身份来源：manifest=配置文件里读到的 spring.application.name；dirname=回退目录名
+     */
+    @Property("nameSource")
+    private String nameSource;
+
+    /**
+     * server.servlet.context-path（已归一：以 / 开头、不以 / 结尾，或空）
+     */
+    @Property("contextPath")
+    private String contextPath;
+
+    /**
+     * 暴露的 RPC 协议，逗号分隔（如 FEIGN,DUBBO,GRPC）；只做消费方时为空
+     */
+    @Property("protocols")
+    private String protocols;
+
+    /**
      * 服务包含的方法节点
      */
     @Relationship(type = "HAS_METHOD", direction = Relationship.Direction.OUTGOING)

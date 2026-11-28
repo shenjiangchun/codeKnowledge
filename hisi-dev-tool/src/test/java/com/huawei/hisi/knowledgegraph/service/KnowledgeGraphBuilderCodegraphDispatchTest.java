@@ -63,6 +63,7 @@ class KnowledgeGraphBuilderCodegraphDispatchTest {
     @Mock private CodegraphSqliteReader codegraphSqliteReader;
     @Mock private CodegraphToNeo4jTransformer codegraphTransformer;
     @Mock private AggregationPipeline aggregationPipeline;
+    @Mock private com.huawei.hisi.knowledgegraph.service.CrossServiceFactService crossServiceFactService;
 
     private KnowledgeGraphBuilder builder;
 
@@ -77,7 +78,7 @@ class KnowledgeGraphBuilderCodegraphDispatchTest {
             checkpointRepository, javaDataModelScanner, neo4jDataModelNodeRepository,
             neo4jClassNodeRepository, classLayerRoleDetector,
             codegraphSidecarService, codegraphSqliteReader, codegraphTransformer,
-            aggregationPipeline
+            aggregationPipeline, crossServiceFactService
         );
     }
 
