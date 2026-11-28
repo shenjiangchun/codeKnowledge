@@ -3,7 +3,7 @@ import { ref, computed, watch, onMounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { useMergeAnalysisSession } from '@/composables/useMergeAnalysisSession'
-import { rerunMergeAnalysisNode } from '@/api/merge-analysis'
+import { rerunMergeAnalysisNode, confirmMergeAnalysis } from '@/api/merge-analysis'
 import { exportMergeAnalysisMd } from '@/api/merge-analysis'
 import { downloadBlob } from '@/utils/download'
 import type { ImpactResult, TestScopeResult, DiffResult } from '@/types/merge-analysis'
@@ -114,6 +114,32 @@ async function handleRerun(nodeName: string): Promise<void> {
   }
 }
 
+// ──────────────── 结论确认门 ────────────────
+const confirming = ref(false)
+const rejectFeedback = ref('')
+const rejecting = ref(false)
+
+async function handleConfirm(action: 'approve' | 'reject'): Promise<void> {
+  if (!sid) return
+  if (action === 'reject' && !rejectFeedback.value.trim()) {
+    ElMessage.warning('驳回必须填写反馈')
+    return
+  }
+  confirming.value = true
+  try {
+    const resp = await confirmMergeAnalysis(sid, action, action === 'reject' ? rejectFeedback.value.trim() : undefined)
+    rejectFeedback.value = ''
+    // 确认 → 会话 DONE；驳回 → 从影响面重跑。都以会话状态为准重连。
+    await rejoin(sid, resp.nextSeq)
+    ElMessage.success(action === 'approve' ? '结论已确认' : '已驳回，正在带着反馈重新分析')
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : '操作失败'
+    ElMessage.error(msg)
+  } finally {
+    confirming.value = false
+  }
+}
+
 function handleBack() {
   router.push({
     name: 'MergeAnalysisDiff',
@@ -204,6 +230,37 @@ onMounted(async () => {
     <div v-if="status === 'error'" style="margin-bottom: 20px">
       <el-alert title="分析失败" type="error" show-icon :closable="false" />
     </div>
+
+    <el-alert
+      v-if="status === 'waiting_confirm'"
+      title="结论等你确认"
+      type="warning"
+      show-icon
+      :closable="false"
+      style="margin-bottom: 20px"
+    >
+      <p style="margin: 4px 0 10px">影响与测试范围已产出。确认后这份报告才算完成、才能导出；觉得漏了可以驳回，会带着你的意见从影响面重新分析。</p>
+      <template v-if="rejecting">
+        <el-input
+          v-model="rejectFeedback"
+          type="textarea"
+          :rows="2"
+          maxlength="500"
+          show-word-limit
+          placeholder="例如：漏了管理端的调用入口，把 AdminUserController 也算进来"
+        />
+        <div style="margin-top: 8px; display: flex; gap: 8px; justify-content: flex-end">
+          <el-button size="small" @click="rejecting = false">取消</el-button>
+          <el-button size="small" type="danger" :loading="confirming" @click="handleConfirm('reject')">确认驳回</el-button>
+        </div>
+      </template>
+      <template v-else>
+        <div style="margin-top: 8px; display: flex; gap: 8px">
+          <el-button size="small" @click="rejecting = true">驳回并说明</el-button>
+          <el-button size="small" type="primary" :loading="confirming" @click="handleConfirm('approve')">确认结论</el-button>
+        </div>
+      </template>
+    </el-alert>
 
     <!-- Results -->
     <el-row :gutter="20" v-if="impactResult || testScopeResult">

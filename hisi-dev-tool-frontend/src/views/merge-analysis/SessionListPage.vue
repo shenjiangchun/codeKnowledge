@@ -43,6 +43,7 @@ function statusTagType(status: string | null): '' | 'success' | 'warning' | 'dan
   switch (status) {
     case 'DONE': return 'success'
     case 'RUNNING': return 'warning'
+    case 'WAITING_CONFIRM': return 'warning'
     case 'FAILED': return 'danger'
     case 'ABORTED': return 'info'
     default: return 'info'
@@ -53,6 +54,7 @@ function statusLabel(status: string | null): string {
   switch (status) {
     case 'DONE': return '已完成'
     case 'RUNNING': return '运行中'
+    case 'WAITING_CONFIRM': return '待确认'
     case 'FAILED': return '失败'
     case 'ABORTED': return '已中止'
     default: return status ?? '—'

@@ -80,6 +80,15 @@ export function rerunMergeAnalysisNode(
   return request.post(`/merge-analysis/sessions/${sessionId}/rerun-from/${nodeName}`)
 }
 
+/** 结论确认门：approve 放行（DONE），reject 必填 feedback（从影响面重跑）。 */
+export function confirmMergeAnalysis(
+  sessionId: string,
+  action: 'approve' | 'reject',
+  feedback?: string
+): Promise<{ accepted: boolean; nextSeq: number }> {
+  return request.post(`/merge-analysis/sessions/${sessionId}/confirm`, { action, feedback })
+}
+
 // ──────────────── Session Export ────────────────
 
 /** Export merge analysis session as Markdown file. */

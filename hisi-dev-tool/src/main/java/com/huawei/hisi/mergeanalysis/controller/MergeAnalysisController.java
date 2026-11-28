@@ -152,6 +152,29 @@ public class MergeAnalysisController {
         return ApiResponse.success(new SessionInfo(s.getStatus().name(), s.getCurrentNode(), lastSeq));
     }
 
+    // ---------------------------------------------------------------------
+    // POST /sessions/{sid}/confirm — 结论确认门（照 RamController 的 confirm 模式）
+    // ---------------------------------------------------------------------
+
+    public record ConfirmRequest(String action, String feedback) {}
+
+    public record ConfirmResponse(boolean accepted, long nextSeq) {}
+
+    @PostMapping("/sessions/{sid}/confirm")
+    public ApiResponse<ConfirmResponse> confirm(@PathVariable("sid") String handle,
+                                                @RequestBody ConfirmRequest request) {
+        Long backendId = resolveBackendId(handle);
+        if (backendId == null) {
+            return ApiResponse.error(404, "session not found: " + handle);
+        }
+        MergeAnalysisService.ConfirmOutcome outcome =
+                mergeAnalysisService.confirm(backendId, request.action(), request.feedback());
+        if (!outcome.ok()) {
+            return ApiResponse.error(400, outcome.error());
+        }
+        return ApiResponse.success(new ConfirmResponse(true, outcome.nextSeq()));
+    }
+
     @PostMapping("/sessions/{sid}/rerun-from/{nodeName}")
     public ApiResponse<Map<String, Object>> rerunFromNode(
             @PathVariable("sid") String handle,
@@ -238,6 +261,11 @@ public class MergeAnalysisController {
                         emitter.complete();
                     } else if (status == SessionStatus.FAILED) {
                         sendEvent(emitter, syntheticEvent(lastSeq.incrementAndGet(), "RUN_FAILED", Map.of()));
+                        emitter.complete();
+                    } else if (status == SessionStatus.WAITING_CONFIRM) {
+                        // 结论已产出、等人确认：把确认门事件发出去再关流，前端据此切到确认面板
+                        sendEvent(emitter, syntheticEvent(lastSeq.incrementAndGet(), "HITL_REQUIRED",
+                                Map.of("nodeName", MergeAnalysisService.FINAL_GATE_NODE)));
                         emitter.complete();
                     }
                 }

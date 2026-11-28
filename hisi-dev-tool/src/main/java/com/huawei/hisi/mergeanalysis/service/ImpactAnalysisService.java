@@ -31,6 +31,12 @@ public class ImpactAnalysisService {
 
     @SuppressWarnings("unchecked")
     public ImpactResult analyze(String projectPath, DiffResult diffResult) {
+        return analyze(projectPath, diffResult, null);
+    }
+
+    /** 带上驳回反馈重新评估：反馈拼进提示词，其余流程不变。 */
+    @SuppressWarnings("unchecked")
+    public ImpactResult analyze(String projectPath, DiffResult diffResult, String hitlFeedback) {
         log.info("[ImpactAnalysis] Analyzing {} changed files for projectPath={}", diffResult.getTotalFiles(), projectPath);
 
         List<ImpactResult.AffectedEntryPoint> allEntryPoints = new ArrayList<>();
@@ -97,7 +103,7 @@ public class ImpactAnalysisService {
 
         if (llm.isAvailable()) {
             try {
-                String userPrompt = buildPrompt(diffResult, allEntryPoints);
+                String userPrompt = buildPrompt(diffResult, allEntryPoints, hitlFeedback);
                 Map<String, Object> response = llm.completeJson(SYSTEM_PROMPT, userPrompt, 2048);
                 businessImpactSummary = String.valueOf(response.getOrDefault("businessImpactSummary", businessImpactSummary));
                 riskLevel = String.valueOf(response.getOrDefault("riskLevel", riskLevel));
@@ -134,7 +140,7 @@ public class ImpactAnalysisService {
         return "LOW";
     }
 
-    private String buildPrompt(DiffResult diffResult, List<ImpactResult.AffectedEntryPoint> entryPoints) {
+    private String buildPrompt(DiffResult diffResult, List<ImpactResult.AffectedEntryPoint> entryPoints, String hitlFeedback) {
         StringBuilder sb = new StringBuilder();
         sb.append("变更概述:\n");
         sb.append(String.format("- 分支: %s → %s\n", diffResult.getSourceBranch(), diffResult.getTargetBranch()));
@@ -150,6 +156,9 @@ public class ImpactAnalysisService {
             for (var ep : entryPoints) {
                 sb.append(String.format("- [%s] %s.%s\n", ep.getEntryType(), ep.getClassName(), ep.getMethodName()));
             }
+        }
+        if (hitlFeedback != null && !hitlFeedback.isBlank()) {
+            sb.append("\n上一轮结论被驳回，反馈如下，请据此重新评估影响与风险：\n").append(hitlFeedback).append('\n');
         }
         return sb.toString();
     }

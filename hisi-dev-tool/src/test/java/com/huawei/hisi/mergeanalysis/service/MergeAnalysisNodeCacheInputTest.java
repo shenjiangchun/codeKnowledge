@@ -50,14 +50,14 @@ class MergeAnalysisNodeCacheInputTest {
         ImpactResult impact = ImpactResult.builder()
                 .affectedEntryPoints(List.of()).callChainEdges(List.of())
                 .businessImpactSummary("s").riskLevel("LOW").build();
-        when(service.analyze(any(), any())).thenReturn(impact);
+        when(service.analyze(any(), any(), any())).thenReturn(impact);
 
         Map<String, Object> output = new ImpactAnalysisDagNode(service, objectMapper).execute(Map.of(
                 "projectPath", "/p",
                 "diffResult", asStoredJson(diff)));
 
         assertThat(output.get("impactResult")).isSameAs(impact);
-        verify(service).analyze(eq("/p"), any(DiffResult.class));
+        verify(service).analyze(eq("/p"), any(DiffResult.class), eq(null));
     }
 
     @Test

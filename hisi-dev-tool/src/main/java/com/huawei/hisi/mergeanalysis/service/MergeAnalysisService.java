@@ -15,6 +15,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
@@ -91,8 +92,10 @@ public class MergeAnalysisService {
                 }
 
                 log.info("[MergeAnalysis] Session {} — starting DAG execution", sessionId);
-                dagExecutor.run(dagNodes.nodes(), sessionId, input, EXECUTION_POLICY);
+                com.huawei.hisi.workflow.ExecutionResult result =
+                        dagExecutor.run(dagNodes.nodes(), sessionId, input, EXECUTION_POLICY);
                 log.info("[MergeAnalysis] Session {} — completed", sessionId);
+                finishWithConfirmGate(sessionId, result);
 
             } catch (Exception e) {
                 log.error("[MergeAnalysis] Session {} — failed: {}", sessionId, e.getMessage(), e);
@@ -124,14 +127,111 @@ public class MergeAnalysisService {
                 // Merge-analysis doesn't have clarify rounds, but we keep the pattern for consistency
 
                 log.info("[MergeAnalysis] Session {} — rerunning from node {} with projectPath={}", sessionId, nodeName, projectPath);
-                dagExecutor.run(dagNodes.nodes(), sessionId, input, EXECUTION_POLICY);
+                com.huawei.hisi.workflow.ExecutionResult result =
+                        dagExecutor.run(dagNodes.nodes(), sessionId, input, EXECUTION_POLICY);
                 log.info("[MergeAnalysis] Session {} — rerun completed", sessionId);
+                finishWithConfirmGate(sessionId, result);
 
             } catch (Exception e) {
                 log.error("[MergeAnalysis] Session {} — rerun failed: {}", sessionId, e.getMessage(), e);
                 sessionRepository.updateStatus(sessionId, SessionStatus.FAILED);
             }
         }, asyncExecutor);
+    }
+
+    // ──────────────────────────── 结论确认门 ────────────────────────────
+
+    /** 终态门挂在影响面节点上：驳回反馈由 DagExecutor 注入该节点输入，强制重算影响面与测试范围。 */
+    public static final String FINAL_GATE_NODE = "impact_analysis";
+
+    /** 分析完整跑完后停在 WAITING_CONFIRM：结论等人确认/驳回，确认后才算 DONE。 */
+    private void finishWithConfirmGate(long sessionId, com.huawei.hisi.workflow.ExecutionResult result) {
+        if (result == null || result.status() != SessionStatus.DONE) {
+            return;
+        }
+        appendHitlReq(sessionId, FINAL_GATE_NODE);
+        sessionRepository.updateStatus(sessionId, SessionStatus.WAITING_CONFIRM);
+        log.info("[MergeAnalysis] Session {} 结论已产出，等待确认", sessionId);
+    }
+
+    public record ConfirmOutcome(boolean ok, String error, SessionStatus status, long nextSeq) {
+        public static ConfirmOutcome ok(SessionStatus status, long nextSeq) { return new ConfirmOutcome(true, null, status, nextSeq); }
+        public static ConfirmOutcome error(String error) { return new ConfirmOutcome(false, error, null, 0); }
+    }
+
+    /**
+     * 确认/驳回结论。确认 → DONE（分析已完整，确认只放行导出与关闭）；
+     * 驳回 → 必填反馈，从影响面节点重跑（diff 不变），DagExecutor 把反馈注入重算。
+     */
+    public ConfirmOutcome confirm(long sessionId, String action, String feedback) {
+        AgentSession session = sessionRepository.findById(sessionId).orElse(null);
+        if (session == null) {
+            return ConfirmOutcome.error("会话不存在");
+        }
+        if (session.getStatus() != SessionStatus.WAITING_CONFIRM) {
+            return ConfirmOutcome.error("会话不在待确认状态（当前：" + session.getStatus() + "）");
+        }
+        String act = "approve".equalsIgnoreCase(action) ? "approve"
+                : "reject".equalsIgnoreCase(action) ? "reject" : null;
+        if (act == null) {
+            return ConfirmOutcome.error("action 只支持 approve / reject");
+        }
+        if ("reject".equals(act) && (feedback == null || feedback.isBlank())) {
+            return ConfirmOutcome.error("驳回必须填写反馈");
+        }
+
+        appendHitlRes(sessionId, act, feedback == null ? "" : feedback);
+        if ("approve".equals(act)) {
+            sessionRepository.updateStatus(sessionId, SessionStatus.DONE);
+            log.info("[MergeAnalysis] Session {} 结论已确认", sessionId);
+        } else {
+            session.setRerunFromNode(FINAL_GATE_NODE);
+            session.setStatus(SessionStatus.RUNNING);
+            sessionRepository.update(session);
+            appendNodesCleared(sessionId, List.of("impact_analysis", "test_scope"));
+            log.info("[MergeAnalysis] Session {} 结论被驳回，从 {} 重跑", sessionId, FINAL_GATE_NODE);
+            rerunFromNode(sessionId, FINAL_GATE_NODE);
+        }
+        return ConfirmOutcome.ok(sessionRepository.findById(sessionId).map(AgentSession::getStatus).orElse(null),
+                eventRepository.findMaxSeq(sessionId));
+    }
+
+    private void appendHitlReq(long sessionId, String nodeName) {
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("nodeName", nodeName);
+        payload.put("stage", "final");
+        appendEvent(sessionId, EventType.HITL_REQ, payload, "hitl-req-" + sessionId + "-" + System.nanoTime());
+    }
+
+    private void appendHitlRes(long sessionId, String action, String feedback) {
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("nodeName", FINAL_GATE_NODE);
+        payload.put("action", action);
+        payload.put("feedback", feedback);
+        appendEvent(sessionId, EventType.HITL_RES, payload, "hitl-res-" + sessionId + "-" + System.nanoTime());
+    }
+
+    private void appendNodesCleared(long sessionId, List<String> clearedNodes) {
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("clearedNodes", clearedNodes);
+        appendEvent(sessionId, EventType.NODES_CLEARED, payload, "nodes-cleared-" + sessionId + "-" + System.nanoTime());
+    }
+
+    private void appendEvent(long sessionId, EventType type, Map<String, Object> payload, String idempotencyKey) {
+        try {
+            AgentEvent ev = AgentEvent.builder()
+                    .sessionId(sessionId)
+                    .type(type)
+                    .payload(objectMapper.writeValueAsString(payload))
+                    .idempotencyKey(idempotencyKey)
+                    .circuitState("OK")
+                    .validatorStatus("OK")
+                    .createdAt(System.currentTimeMillis() / 1000L)
+                    .build();
+            eventRepository.append(ev);
+        } catch (Exception e) {
+            log.warn("[MergeAnalysis] Failed to append {} event: {}", type, e.getMessage());
+        }
     }
 
     private void storeInitialInput(long sessionId, String projectPath, String sourceBranch, String targetBranch,

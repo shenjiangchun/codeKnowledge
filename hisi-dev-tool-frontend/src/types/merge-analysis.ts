@@ -66,4 +66,4 @@ export interface MergeAnalysisEvent {
   payload: Record<string, unknown>
 }
 
-export type MergeAnalysisStatus = 'idle' | 'running' | 'completed' | 'error'
+export type MergeAnalysisStatus = 'idle' | 'running' | 'waiting_confirm' | 'completed' | 'error'

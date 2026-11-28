@@ -45,7 +45,9 @@ public class ImpactAnalysisDagNode implements DagNode {
         }
 
         log.info("[ImpactAnalysisDagNode] projectPath={} files={}", projectPath, diffResult.getTotalFiles());
-        ImpactResult impactResult = impactAnalysisService.analyze(projectPath, diffResult);
+        // 结论被驳回后重跑：DagExecutor 把反馈注入输入（hitl_feedback），拼进影响面提示词
+        String hitlFeedback = stringVal(input, "hitl_feedback");
+        ImpactResult impactResult = impactAnalysisService.analyze(projectPath, diffResult, hitlFeedback);
 
         Map<String, Object> output = new LinkedHashMap<>(input);
         output.put("impactResult", impactResult);

@@ -1,5 +1,5 @@
 import { getCurrentInstance, onUnmounted, ref, type Ref } from 'vue'
-import { startMergeAnalysis, mergeAnalysisStreamUrl, getMergeAnalysisSessionEvents } from '@/api/merge-analysis'
+import { startMergeAnalysis, mergeAnalysisStreamUrl, getMergeAnalysisSessionEvents, getMergeAnalysisSession } from '@/api/merge-analysis'
 import type { MergeAnalysisEvent, MergeAnalysisStatus } from '@/types/merge-analysis'
 
 export interface UseMergeAnalysisReturn {
@@ -65,6 +65,11 @@ export function useMergeAnalysisSession(): UseMergeAnalysisReturn {
         status.value = 'error'
         tearDown()
         break
+      case 'HITL_REQUIRED':
+        // 结论已产出、等人确认：切到确认面板并关流
+        status.value = 'waiting_confirm'
+        tearDown()
+        break
       default:
         if (status.value === 'idle') {
           status.value = 'running'
@@ -125,28 +130,28 @@ export function useMergeAnalysisSession(): UseMergeAnalysisReturn {
         }))
         const maxSeq = allEvents.reduce((max, e) => Math.max(max, e.seq ?? 0), 0)
         if (maxSeq > lastSeq.value) lastSeq.value = maxSeq
-
-        // Derive status from the last event
-        const lastEvent = allEvents[allEvents.length - 1]
-        if (lastEvent) {
-          const t = lastEvent.type
-          if (t === 'RUN_COMPLETED') {
-            status.value = 'completed'
-          } else if (t === 'RUN_FAILED' || t === 'ERROR') {
-            status.value = 'error'
-          } else {
-            status.value = 'running'
-          }
-        }
       }
     } catch { /* ignore — SSE will still work */ }
+
+    // 会话状态以 REST 为准（终态/待确认不建流）
+    try {
+      const session = await getMergeAnalysisSession(sid)
+      if (session.status === 'WAITING_CONFIRM') status.value = 'waiting_confirm'
+      else if (session.status === 'DONE') status.value = 'completed'
+      else if (session.status === 'FAILED' || session.status === 'ABORTED') status.value = 'error'
+      else status.value = 'running'
+    } catch {
+      // 拿不到状态就按事件兜底：有 HITL_REQ 且无完成事件 → 待确认
+      const types = events.value.map(e => e.type)
+      if (types.includes('HITL_REQ') && !types.includes('RUN_COMPLETED')) status.value = 'waiting_confirm'
+      else if (status.value === 'idle') status.value = 'running'
+    }
 
     if (afterSeq > lastSeq.value) {
       lastSeq.value = afterSeq
     }
     // Only open SSE if session is still in-progress
-    if (status.value === 'running' || status.value === 'idle') {
-      status.value = 'running'
+    if (status.value === 'running') {
       openStream(sid)
     }
   }
