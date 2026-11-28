@@ -31,7 +31,9 @@ import org.springframework.stereotype.Component;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -65,13 +67,16 @@ public class RpcContractScanner {
     private static final Set<String> HTTP_CLIENT_TYPES = Set.of(
             "org.springframework.web.client.RestTemplate", "org.springframework.web.reactive.function.client.WebClient",
             "org.springframework.web.client.RestClient", "okhttp3.OkHttpClient",
-            "org.apache.http.impl.client.CloseableHttpClient", "org.apache.http.client.HttpClient");
+            "org.apache.http.impl.client.CloseableHttpClient", "org.apache.http.client.HttpClient",
+            "java.net.http.HttpClient");
     private static final Set<String> MQ_PRODUCER_TYPES = Set.of(
             "org.springframework.kafka.core.KafkaTemplate", "org.apache.rocketmq.spring.core.RocketMQTemplate",
             "org.springframework.amqp.rabbit.core.RabbitTemplate", "org.springframework.cloud.stream.function.StreamBridge",
             "org.springframework.jms.core.JmsTemplate");
     private static final Pattern URL_AUTHORITY = Pattern.compile("^[a-z][a-z0-9+.-]*://([^/?#]+)");
     private static final Pattern PLACEHOLDER_WITH_DEFAULT = Pattern.compile("\\$\\{[^}:]+:([^}]*)}");
+    /** {@code ${key}} / {@code ${key:default}}：默认值可有可无 */
+    private static final Pattern PLACEHOLDER_FULL = Pattern.compile("\\$\\{([^}:]+)(?::([^}]*))?}");
 
     /** 全项目范围的契约索引。 */
     public static class ContractIndex {
@@ -139,8 +144,7 @@ public class RpcContractScanner {
             }
             if (annotation(clazz, "GrpcService") != null) {
                 index.grpcImplClasses.add(fqn);
-                RpcFacts.RpcContract gc = grpcContract(cu, clazz, fqn, projectPath, filePath);
-                if (gc != null) {
+                for (RpcFacts.RpcContract gc : grpcContracts(cu, clazz, fqn, projectPath, filePath)) {
                     gc.setMethodNodeId(nodeIdOf(fqn, gc.getMethodName(), clazz));
                     index.index(gc);
                 }
@@ -316,6 +320,8 @@ public class RpcContractScanner {
     }
 
     private java.util.function.Function<String, java.nio.file.Path> externalSourceLocator;
+    /** 占位符键 → 项目自己配置里的值（@Value("${key}") 没有默认值时对回 application.yml 等）。静态绑定：本类是单例、建图串行，静态辅助方法直接用。 */
+    private static java.util.function.Function<String, String> configValueResolver;
 
     /**
      * 注册表里也没有（典型场景：后端重启后只重建了实现方，API 项目没有跟着重建）：请定位器给出这个类在别的项目里的源文件，
@@ -359,12 +365,16 @@ public class RpcContractScanner {
         return cu == null ? decl.getNameAsString() : qualifiedName(cu, decl);
     }
 
-    /** 简单类名 → 全限定名（按 import 还原；还原不出原样返回）。 */
+    /** 简单类名 → 全限定名（按 import 还原；同包的类型用符号求解确认；还原不出原样返回）。 */
     private static String simpleToQualified(CompilationUnit cu, String simple, String fallback) {
         if (cu == null) return fallback;
-        return cu.getImports().stream()
+        Optional<String> imported = cu.getImports().stream()
                 .filter(i -> i.getName().getIdentifier().equals(simple) && !i.isStatic())
-                .map(i -> i.getNameAsString()).findFirst().orElse(fallback);
+                .map(i -> i.getNameAsString()).findFirst();
+        if (imported.isPresent()) return imported.get();
+        String pkg = cu.getPackageDeclaration().map(pd -> pd.getNameAsString()).orElse("");
+        if (!pkg.isEmpty() && isTypeInPackage(pkg + "." + simple)) return pkg + "." + simple;
+        return fallback;
     }
 
     private List<RpcFacts.RpcContract> dubboContract(CompilationUnit cu, ClassOrInterfaceDeclaration impl, String implFqn,
@@ -389,26 +399,34 @@ public class RpcContractScanner {
         return out;
     }
 
-    private RpcFacts.RpcContract grpcContract(CompilationUnit cu, ClassOrInterfaceDeclaration impl, String implFqn,
-                                              String projectPath, String filePath) {
-        // class XxxServiceImpl extends XxxGrpc.XxxImplBase：契约接口是 XxxGrpc（外部类）
+    /**
+     * gRPC 提供方契约：一个实现类对应一个 service，每个 public 方法一条契约。
+     * {@code class XxxServiceImpl extends XxxGrpc.XxxImplBase} 的契约接口是 {@code XxxGrpc}（外部类），
+     * 与消费方 {@code XxxGrpc.XxxBlockingStub} 剥掉 Stub 后缀后的名字一致。
+     * 一元 RPC 的实现签名带尾随的 {@code StreamObserver<X>} 参数，而消费方 stub 方法没有——剥掉才精确相等。
+     */
+    private List<RpcFacts.RpcContract> grpcContracts(CompilationUnit cu, ClassOrInterfaceDeclaration impl, String implFqn,
+                                                     String projectPath, String filePath) {
         String outer = impl.getExtendedTypes().stream().map(t -> qualifiedType(cu, t))
                 .filter(t -> t != null && t.contains("."))
                 .map(t -> t.replaceAll("\\.[A-Za-z0-9_]+(Async)?ImplBase$", ""))
                 .findFirst().orElse(null);
-        // gRPC 一个实现类对应一个 service：契约用「外部类 + 全部 public 方法」表达
-        RpcFacts.RpcContract head = null;
+        List<RpcFacts.RpcContract> out = new ArrayList<>();
         for (MethodDeclaration m : impl.getMethods()) {
             if (!m.isPublic()) continue;
-            RpcFacts.RpcContract c = RpcFacts.RpcContract.builder()
+            List<String> params = new ArrayList<>(paramTypes(cu, m));
+            // 一元 RPC：最后一个参数是 StreamObserver<响应>，消费方 stub 方法没有它
+            if (params.size() >= 2 && params.get(params.size() - 1).endsWith("StreamObserver")) {
+                params.remove(params.size() - 1);
+            }
+            out.add(RpcFacts.RpcContract.builder()
                     .projectPath(projectPath).className(implFqn).methodName(m.getNameAsString())
                     .interfaceName(outer == null ? implFqn : outer)
-                    .rpcSignature(RpcFacts.signatureOf(outer == null ? implFqn : outer, m.getNameAsString(), paramTypes(cu, m)))
+                    .rpcSignature(RpcFacts.signatureOf(outer == null ? implFqn : outer, m.getNameAsString(), params))
                     .protocol(PROTO_GRPC)
-                    .filePath(filePath).line(m.getBegin().map(p -> p.line).orElse(0)).build();
-            if (head == null) head = c;
+                    .filePath(filePath).line(m.getBegin().map(p -> p.line).orElse(0)).build());
         }
-        return head;
+        return out;
     }
 
     private String nodeIdOf(String classFqn, String methodName, ClassOrInterfaceDeclaration clazz) {
@@ -454,10 +472,17 @@ public class RpcContractScanner {
                 }
             }
 
+            // 服务发现：方法里只有一处 discoveryClient.getInstances("svc-x") 时，URL 解析不出的 HTTP 调用可归到 svc-x
+            Map<MethodDeclaration, String> discovery = new HashMap<>();
+            for (MethodDeclaration method : clazz.getMethods()) {
+                String single = singleDiscoveryTarget(method);
+                if (single != null) discovery.put(method, single);
+            }
+
             for (MethodDeclaration method : clazz.getMethods()) {
                 String nodeId = methodNodeIdOf.apply(classFqn, method);
                 for (MethodCallExpr call : method.findAll(MethodCallExpr.class)) {
-                    classify(cu, call, fieldRpc, index)
+                    classify(cu, call, fieldRpc, index, discovery.get(method))
                         .ifPresent(ob -> calls.add(locate(ob, call, projectPath, classFqn, method, nodeId)));
                 }
                 // WebClient / RestClient 的链式调用：URL 在 .uri(…) 里，动词在 .get()/.post() 里，上面的按接收者分类认不出来
@@ -481,7 +506,10 @@ public class RpcContractScanner {
         ob.setProjectPath(projectPath);
         ob.setCallLine(String.valueOf(call.getBegin().map(p -> p.line).orElse(0)));
         String ev = call.toString().replaceAll("\\s+", " ").trim();
-        ob.setEvidence(ev.length() > 200 ? ev.substring(0, 200) : ev);
+        ev = ev.length() > 200 ? ev.substring(0, 200) : ev;
+        // 服务发现归因的证据保留在最前（discoveryFallback 里写过），调用文本接在后面
+        String existing = ob.getEvidence();
+        ob.setEvidence(existing != null && existing.startsWith("discovery:") ? existing + " :: " + ev : ev);
         // 稳定 id：调用方方法 + 调用行 + 协议 + 目标，重建后幂等
         ob.setOutboundId(projectPath + ":" + nodeId.hashCode() + ":" + ob.getCallLine() + ":" + ob.getProtocol()
                 + ":" + nz(ob.getTargetInterface()) + "." + nz(ob.getTargetMethod()));
@@ -489,13 +517,18 @@ public class RpcContractScanner {
     }
 
     private Optional<RpcFacts.OutboundCall> classify(CompilationUnit cu, MethodCallExpr call,
-                                                     Map<String, String[]> fieldRpc, ContractIndex index) {
+                                                     Map<String, String[]> fieldRpc, ContractIndex index, String discoveryService) {
         String scopeType = scopeDeclarationType(call);
         String scopeName = call.getScope().map(Object::toString).orElse("");
         String targetMethod = call.getNameAsString();
         // 符号求解失败（依赖 jar 不在求解器里是常态）：按源码还原接收者的声明类型
         if (scopeType == null) {
             scopeType = sourceLevelScopeType(cu, call, fieldRpc, index);
+        }
+        // 内联创建的接收者：new RestTemplate().getForObject(…) 的 scope 是 ObjectCreationExpr，按创建的类型还原
+        if (scopeType == null && call.getScope().isPresent()
+                && call.getScope().get() instanceof com.github.javaparser.ast.expr.ObjectCreationExpr creation) {
+            scopeType = qualifiedType(cu, creation.getType());
         }
 
         // 1) 字段上带 RPC 注解：Dubbo / gRPC（字段类型可能是接口本身，也可能是 Stub）
@@ -534,7 +567,7 @@ public class RpcContractScanner {
 
         // 3) HTTP 客户端 / MQ 生产者：按接收者声明类型判定，不按方法名猜
         if (scopeType != null && HTTP_CLIENT_TYPES.contains(scopeType)) {
-            return httpCall(call, targetMethod);
+            return httpCall(call, targetMethod, discoveryService);
         }
         if (scopeType != null && MQ_PRODUCER_TYPES.contains(scopeType)) {
             return mqCall(call, scopeType, targetMethod);
@@ -589,18 +622,161 @@ public class RpcContractScanner {
         return null;
     }
 
-    private Optional<RpcFacts.OutboundCall> httpCall(MethodCallExpr call, String targetMethod) {
+    private Optional<RpcFacts.OutboundCall> httpCall(MethodCallExpr call, String targetMethod, String discoveryService) {
         if (call.getArguments().isEmpty()) return Optional.empty();
-        String url = resolveStringExpr(call.getArgument(0), call, 0);
-        if (url == null) return Optional.empty();
+        Expression arg0 = call.getArgument(0);
+        String url = null;
+        String builderVerb = null;
+        // OkHttp / Java HttpClient：第 0 个实参是 Request / HttpRequest（URL 在构造它的 Builder 里），
+        // 其余客户端第 0 个实参就是 URL 字符串
+        UrlAndVerb fromRequest = requestUrlOf(arg0, call);
+        if (fromRequest != null) {
+            url = fromRequest.url();
+            builderVerb = fromRequest.verb();
+        } else {
+            url = resolveStringExpr(arg0, call, 0);
+        }
+        if (url == null) {
+            return discoveryFallback(call, targetMethod, null, discoveryService);
+        }
         String host = extractHost(url);
-        // 解析不出服务名（相对路径、localhost、IP、只在配置里才有的地址）：不是跨服务调用，不登记，
-        // 免得落一条「调了外部服务但目标未知」的占位边制造噪音
-        if (host == null) return Optional.empty();
+        String path = normalizeTemplate(extractPath(url));
+        // 主机名解析不出 / 主机名里有未解析的变量：要么不是跨服务调用，要么只能靠服务发现归因
+        if (host == null || host.contains("{}") || path.contains("{}:")) {
+            return discoveryFallback(call, targetMethod, url, discoveryService);
+        }
+        String verb = builderVerb != null ? builderVerb : inferHttpVerb(targetMethod, call);
         return Optional.of(RpcFacts.OutboundCall.builder().protocol(PROTO_HTTP)
                 .targetMethod(targetMethod)
-                .httpMethod(inferHttpVerb(targetMethod, call)).path(normalizeTemplate(extractPath(url)))
+                .httpMethod(verb).path(path)
                 .targetServiceName(host).build());
+    }
+
+    /** URL 解析不出、但方法里恰好只对 discoveryClient.getInstances("svc-x") 发过发现请求：归到 svc-x，路径取 URL 里的字面量部分。 */
+    private Optional<RpcFacts.OutboundCall> discoveryFallback(MethodCallExpr call, String targetMethod, String unresolvedUrl,
+                                                             String discoveryService) {
+        if (discoveryService == null || unresolvedUrl == null) return Optional.empty();
+        String path = discoveryPathFrom(unresolvedUrl);
+        if (path == null) return Optional.empty();
+        RpcFacts.OutboundCall ob = RpcFacts.OutboundCall.builder().protocol(PROTO_HTTP)
+                .targetMethod(targetMethod)
+                .httpMethod(inferHttpVerb(targetMethod, call)).path(normalizeTemplate(path))
+                .targetServiceName(discoveryService).build();
+        ob.setEvidence("discovery:getInstances(" + discoveryService + ")");
+        return Optional.of(ob);
+    }
+
+    /** 从带未解析变量的 URL 里取路径的字面量部分："http://{}:{}/items/{}" → "/items/{}"。 */
+    private static String discoveryPathFrom(String url) {
+        String[] pieces = url.split("\\{\\}", -1);
+        String last = null;
+        for (String piece : pieces) {
+            int slash = piece.indexOf('/');
+            if (slash >= 0) last = piece.substring(slash);
+        }
+        if (last == null) return null;
+        return url.endsWith("{}") ? last + "{}" : last;
+    }
+
+    /** 方法里只有一个「发现调用」且服务名是字面量时返回它，否则 null。 */
+    private static String singleDiscoveryTarget(MethodDeclaration method) {
+        Set<String> services = new LinkedHashSet<>();
+        for (MethodCallExpr call : method.findAll(MethodCallExpr.class)) {
+            if (!call.getNameAsString().equals("getInstances") || call.getArguments().isEmpty()) continue;
+            String lit = literalString(call.getArgument(0));
+            if (lit != null && !lit.isBlank() && !lit.contains("{")) services.add(lit);
+        }
+        return services.size() == 1 ? services.iterator().next() : null;
+    }
+
+    /** OkHttp / Java HttpClient 的 Request 实参 → [URL, Builder 里写的动词]。URL 从变量的初始化链或内联 Builder 里取。 */
+    private static UrlAndVerb requestUrlOf(Expression arg, Node context) {
+        if (arg instanceof NameExpr name) {
+            Expression value = variableValue(name.getNameAsString(), context);
+            if (value == null) return null;
+            return urlAndVerbInBuilder(value);
+        }
+        return urlAndVerbInBuilder(arg);
+    }
+
+    private record UrlAndVerb(String url, String verb) {
+    }
+
+    /**
+     * 在 Request/HttpRequest 的构造链里找 URL 与动词：
+     * {@code new Request.Builder().url("http://x")}、{@code URI.create("http://x")}、{@code HttpUrl.parse("…")}；
+     * 动词取 Builder 链上的 .get()/.post()/…/.method("VERB", body)。
+     */
+    private static UrlAndVerb urlAndVerbInBuilder(Expression e) {
+        String url = null;
+        String verb = null;
+        for (MethodCallExpr mc : e.findAll(MethodCallExpr.class)) {
+            String n = mc.getNameAsString();
+            String lower = n.toLowerCase(Locale.ROOT);
+            if (!mc.getArguments().isEmpty()) {
+                if (lower.equals("url") || lower.equals("uri")) {
+                    String lit = resolveStringExpr(mc.getArgument(0), mc, 0);
+                    if (lit != null) url = lit;
+                    continue;
+                }
+                boolean uriCreate = lower.equals("create")
+                        && mc.getScope().filter(s -> s.toString().equals("URI")).isPresent();
+                boolean httpUrl = (lower.equals("parse") || lower.equals("get"))
+                        && mc.getScope().filter(s -> s.toString().equals("HttpUrl")).isPresent();
+                if (uriCreate || httpUrl) {
+                    String lit = resolveStringExpr(mc.getArgument(0), mc, 0);
+                    if (lit != null) url = lit;
+                    continue;
+                }
+                if (lower.equals("method") && mc.getArguments().size() >= 2) {
+                    String lit = literalString(mc.getArgument(0));
+                    if (lit != null && !lit.isBlank()) verb = lit.toUpperCase(Locale.ROOT);
+                }
+            }
+            if (verb == null) {
+                verb = switch (lower) {
+                    case "get" -> "GET";
+                    case "post" -> "POST";
+                    case "put" -> "PUT";
+                    case "delete" -> "DELETE";
+                    case "patch" -> "PATCH";
+                    case "head" -> "HEAD";
+                    default -> null;
+                };
+            }
+        }
+        return url == null ? null : new UrlAndVerb(url, verb);
+    }
+
+    /** 变量在「调用点之前」最近一次赋值 / 字段初始化的表达式（解析 URL 变量与 Request 变量共用）。 */
+    private static Expression variableValue(String name, Node context) {
+        int line = context.getBegin().map(p -> p.line).orElse(Integer.MAX_VALUE);
+        com.github.javaparser.ast.body.MethodDeclaration enclosing = context.findAncestor(com.github.javaparser.ast.body.MethodDeclaration.class).orElse(null);
+        if (enclosing != null) {
+            Expression best = null;
+            int bestLine = -1;
+            for (VariableDeclarationExpr decl : enclosing.findAll(VariableDeclarationExpr.class)) {
+                for (VariableDeclarator v : decl.getVariables()) {
+                    if (!v.getNameAsString().equals(name) || v.getInitializer().isEmpty()) continue;
+                    int l = decl.getBegin().map(p -> p.line).orElse(0);
+                    if (l >= line || l < bestLine) continue;
+                    best = v.getInitializer().get();
+                    bestLine = l;
+                }
+            }
+            for (AssignExpr assign : enclosing.findAll(AssignExpr.class)) {
+                if (!(assign.getTarget() instanceof NameExpr target) || !target.getNameAsString().equals(name)) continue;
+                int l = assign.getBegin().map(p -> p.line).orElse(0);
+                if (l >= line || l < bestLine) continue;
+                best = assign.getValue();
+                bestLine = l;
+            }
+            if (best != null) return best;
+        }
+        for (VariableDeclarator v : fieldDeclarators(context, name)) {
+            if (v.getInitializer().isPresent()) return v.getInitializer().get();
+        }
+        return null;
     }
 
     private Optional<RpcFacts.OutboundCall> mqCall(MethodCallExpr call, String templateType, String targetMethod) {
@@ -622,9 +798,8 @@ public class RpcContractScanner {
 
     // ──────────────────────────── 解析辅助 ────────────────────────────
 
-    /** 当前项目的类型求解器：由调用方在建图开始时用 {@link #bind} 注入，用来算接收者的声明类型。 */
-    private volatile CombinedTypeSolver solver;
-
+    /** 当前项目的类型求解器：由调用方在建图开始时用 {@link #bind} 注入，用来算接收者的声明类型。静态绑定：本类是单例、建图串行，静态辅助方法直接用。 */
+    private static volatile CombinedTypeSolver solver;
     /** 由「类全限定名 + 方法声明」算出与 Method 节点一致的 nodeId；与建图主路径同一公式。 */
     private BiFunction<String, MethodDeclaration, String> methodNodeIdOf;
 
@@ -633,7 +808,7 @@ public class RpcContractScanner {
      * 本类是单例，这两个值只在一次建图期间有效；图谱生成队列本身串行，不会并发建图。
      */
     public void bind(CombinedTypeSolver solver, BiFunction<String, MethodDeclaration, String> methodNodeIdOf, String projectPath) {
-        bind(solver, methodNodeIdOf, projectPath, null);
+        bind(solver, methodNodeIdOf, projectPath, null, null);
     }
 
     /**
@@ -642,10 +817,21 @@ public class RpcContractScanner {
      */
     public void bind(CombinedTypeSolver solver, BiFunction<String, MethodDeclaration, String> methodNodeIdOf, String projectPath,
                      java.util.function.Function<String, java.nio.file.Path> externalSourceLocator) {
+        bind(solver, methodNodeIdOf, projectPath, externalSourceLocator, null);
+    }
+
+    /**
+     * 再加「配置项解析器」：占位符键 → 项目自己配置里的值（{@code @Value("${svc.url}")} 没有默认值时
+     * 对回 application.yml 等文件；只有配置中心里有、项目配置里没有的仍然解析不出，不猜）。
+     */
+    public void bind(CombinedTypeSolver solver, BiFunction<String, MethodDeclaration, String> methodNodeIdOf, String projectPath,
+                     java.util.function.Function<String, java.nio.file.Path> externalSourceLocator,
+                     java.util.function.Function<String, String> configValueResolver) {
         this.solver = solver;
         this.methodNodeIdOf = methodNodeIdOf;
         this.boundProjectPath = projectPath;
         this.externalSourceLocator = externalSourceLocator;
+        this.configValueResolver = configValueResolver;
     }
 
     private String boundProjectPath;
@@ -736,12 +922,27 @@ public class RpcContractScanner {
                 .filter(i -> i.getName().getIdentifier().equals(raw) && !i.isStatic()).map(i -> i.getNameAsString()).findFirst();
         if (imported.isPresent()) return imported.get();
         if (JAVA_LANG_TYPES.contains(raw)) return "java.lang." + raw;
-        // 同包：仅当本编译单元里确实声明了这个类时才认定（否则可能来自未 import 的依赖）
+        // 同包：本编译单元里声明了它，或符号求解确认同包下确实有这个类型（同一项目的另一个文件）才算；
+        // 否则可能来自未 import 的依赖，不猜
         String pkg = cu.getPackageDeclaration().map(pd -> pd.getNameAsString()).orElse("");
         boolean declaredHere = cu.findAll(ClassOrInterfaceDeclaration.class).stream()
                 .anyMatch(c -> c.getNameAsString().equals(raw));
         if (declaredHere && !pkg.isEmpty()) return pkg + "." + raw;
+        if (!pkg.isEmpty() && isTypeInPackage(pkg + "." + raw)) return pkg + "." + raw;
         return pkg.isEmpty() ? raw : null;
+    }
+
+    /** 同包类型是不是项目源码里真实存在的（JavaParserTypeSolver 按源码根找得到）；找不到返回 false。 */
+    private static boolean isTypeInPackage(String fqn) {
+        CombinedTypeSolver s = solver;
+        if (s == null) return false;
+        try {
+            // 求解器只有 ReflectionTypeSolver（JDK 类型）和 JavaParserTypeSolver（项目源码根）：
+            // 项目自己的全限定名能解到声明（解不到会抛异常），就说明这个类型真实存在于同包源码里
+            return s.solveType(fqn) != null;
+        } catch (Exception e) {
+            return false;
+        }
     }
 
     private static AnnotationExpr annotation(NodeWithAnnotations<?> node, String simpleName) {
@@ -877,7 +1078,7 @@ public class RpcContractScanner {
      * 解析不出返回 null，不猜。
      */
     static String resolveStringExpr(Expression e, Node context, int depth) {
-        if (e == null || depth > 4) return null;
+        if (e == null || depth > 8) return null;
         String direct = literalString(e);
         if (direct != null) return direct;
         if (e instanceof BinaryExpr be && be.getOperator() == BinaryExpr.Operator.PLUS) {
@@ -941,9 +1142,18 @@ public class RpcContractScanner {
             }
             if (v.getParentNode().filter(p -> p instanceof FieldDeclaration).isPresent()) {
                 AnnotationExpr value = annotation((FieldDeclaration) v.getParentNode().get(), "Value");
-                Matcher m = PLACEHOLDER_WITH_DEFAULT.matcher(nz(value == null ? null : annotationString(value)));
-                // 没有默认值的配置项运行时才知道指向谁，不登记；有默认值按默认值算（推理结果会标 INFERRED，不是精确命中）
-                if (m.matches() && !m.group(1).trim().isEmpty()) return m.group(1).trim();
+                String raw = value == null ? null : annotationString(value);
+                // @Value("${key:default}")：默认值是静态信号，直接采信；
+                // @Value("${key}")：对回项目自己的配置（application.yml 等）；只有配置中心里有、项目配置里没有的解析不出，不猜
+                Matcher m = raw == null ? null : PLACEHOLDER_FULL.matcher(raw);
+                if (m != null && m.matches()) {
+                    String fallback = m.group(2);
+                    if (fallback != null && !fallback.trim().isEmpty()) return fallback.trim();
+                    if (configValueResolver != null) {
+                        String configured = configValueResolver.apply(m.group(1).trim());
+                        if (configured != null && !configured.isBlank()) return configured.trim();
+                    }
+                }
             }
         }
         return null;

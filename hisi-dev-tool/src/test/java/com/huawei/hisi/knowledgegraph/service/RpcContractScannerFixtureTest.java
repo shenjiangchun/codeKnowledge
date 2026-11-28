@@ -16,6 +16,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Map;
 import java.util.function.BiFunction;
 import java.util.stream.Stream;
 
@@ -38,11 +39,13 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 class RpcContractScannerFixtureTest {
 
     static final Path DEMO = Path.of(System.getProperty("hisi.fixture.root", "../test-projects"), "xservice-demo");
-    static final List<String> PROJECTS = List.of("shared-api", "user-service", "pay-service", "order-service");
+    static final List<String> PROJECTS = List.of("shared-api", "user-service", "pay-service", "order-service",
+            "grpc-server", "grpc-client", "eureka-server", "eureka-svc-a", "eureka-svc-b");
 
     @BeforeAll
     static void requireFixture() {
-        assumeTrue(Files.isDirectory(DEMO.resolve("order-service")), "夹具 test-projects/xservice-demo 不存在，跳过");
+        assumeTrue(Files.isDirectory(DEMO.resolve("order-service"))
+                && Files.isDirectory(DEMO.resolve("grpc-server")), "夹具 test-projects/xservice-demo 不存在，跳过");
     }
 
     private static CombinedTypeSolver solver() {
@@ -244,6 +247,79 @@ class RpcContractScannerFixtureTest {
         // topic 是常量
         RpcFacts.OutboundCall kafka = inv.stream().filter(c -> "MQ".equals(c.getProtocol())).findFirst().orElseThrow();
         assertEquals("stock-reserve-events", kafka.getTopic());
+    }
+
+    @Test
+    @DisplayName("gRPC / OkHttp / Java HttpClient / 配置 URL / Eureka 服务发现：demo 仓逐场景识别（含负向）")
+    void grpcHttpClientAndDiscoveryScenarios() throws IOException {
+        CombinedTypeSolver solver = solver();
+        RpcContractScanner scanner = new RpcContractScanner();
+        // 与真机建图一致：@Value 无默认值时对回项目自己的配置
+        Map<String, Map<String, String>> configs = new java.util.HashMap<>();
+        for (String p : List.of("grpc-client", "eureka-svc-a")) {
+            configs.put(p, new ServiceManifestResolver().resolve(DEMO.resolve(p)).getFlatProperties());
+        }
+        scanner.bind(solver, NODE_ID, "P", null,
+                key -> configs.values().stream().map(m -> m.get(key.toLowerCase(java.util.Locale.ROOT)))
+                        .filter(java.util.Objects::nonNull).findFirst().orElse(null));
+        RpcContractScanner.ContractIndex index = new RpcContractScanner.ContractIndex();
+        List<Loaded> units = loadAll(parser(solver));
+        for (Loaded u : units) scanner.collectContracts(u.cu(), u.project(), u.file(), index);
+        for (Loaded u : units) scanner.collectInheritedFeignContracts(u.cu(), u.project(), u.file(), index);
+        List<RpcFacts.OutboundCall> calls = new java.util.ArrayList<>();
+        for (Loaded u : units) calls.addAll(scanner.scanOutbound(u.cu(), u.project(), NODE_ID, index));
+
+        // ── 提供方契约：ImplBase 的两个方法各一条，StreamObserver 参数剥掉，同包类型全限定 ──
+        assertTrue(index.bySignature.containsKey("com.demo.grpc.GreeterGrpc.sayHello(com.demo.grpc.HelloRequest)"),
+                "一元 RPC 的实现签名要剥掉尾随 StreamObserver，且同包类型要全限定：" + index.bySignature.keySet());
+        assertTrue(index.bySignature.containsKey("com.demo.grpc.GreeterGrpc.sayHelloAgain(com.demo.grpc.HelloRequest)"));
+        RpcFacts.RpcContract hello = index.bySignature.get("com.demo.grpc.GreeterGrpc.sayHello(com.demo.grpc.HelloRequest)");
+        assertEquals("GRPC", hello.getProtocol());
+        assertEquals("com.demo.grpc.GreeterGrpc", hello.getInterfaceName());
+        assertNotNull(hello.getMethodNodeId());
+
+        // ── 消费方出站 ──
+        List<RpcFacts.OutboundCall> gc = calls.stream().filter(c -> "grpc-client".equals(c.getProjectPath())).toList();
+        assertEquals(5, gc.size(), "greeter-client 应识别 5 处出站调用：" + describe(gc));
+
+        RpcFacts.OutboundCall grpcSay = gc.stream().filter(c -> "GRPC".equals(c.getProtocol()) && "sayHello".equals(c.getTargetMethod()))
+                .findFirst().orElseThrow();
+        assertEquals("com.demo.grpc.GreeterGrpc", grpcSay.getTargetInterface());
+        assertEquals("com.demo.grpc.HelloRequest", grpcSay.getParamTypes());
+        assertEquals(2, gc.stream().filter(c -> "GRPC".equals(c.getProtocol())).count(), "sayHello / sayHelloAgain 各一条");
+
+        RpcFacts.OutboundCall okHttp = gc.stream().filter(c -> "/ping".equals(c.getPath()) && "newCall".equals(c.getTargetMethod()))
+                .findFirst().orElseThrow();
+        assertEquals("HTTP", okHttp.getProtocol());
+        assertEquals("GET", okHttp.getHttpMethod(), "动词取自 Request.Builder.get()");
+        assertEquals("greeter-server", okHttp.getTargetServiceName());
+
+        RpcFacts.OutboundCall javaHttp = gc.stream().filter(c -> "/status".equals(c.getPath())).findFirst().orElseThrow();
+        assertEquals("HTTP", javaHttp.getProtocol());
+        assertEquals("GET", javaHttp.getHttpMethod(), "动词取自 HttpRequest Builder 的 .GET()");
+        assertEquals("greeter-server", javaHttp.getTargetServiceName());
+
+        RpcFacts.OutboundCall configUrl = gc.stream().filter(c -> "/ping".equals(c.getPath()) && "getForObject".equals(c.getTargetMethod()))
+                .findFirst().orElseThrow();
+        assertEquals("greeter-server", configUrl.getTargetServiceName(), "@Value(\"${greeter-server.url}\") 要能对回项目自己的 application.yml");
+        // 负向：只存在配置中心里的 URL 不登记（不落「目标未知」的占位边制造噪音）
+        assertTrue(gc.stream().noneMatch(c -> "callConfigCenterUrl".equals(c.getCallerMethodName())),
+                "纯配置中心的 URL 静态分析看不到，不该登记：" + describe(gc));
+
+        // ── Eureka 消费方 ──
+        List<RpcFacts.OutboundCall> a = calls.stream().filter(c -> "eureka-svc-a".equals(c.getProjectPath())).toList();
+        assertEquals(3, a.size(), "svc-a 应识别 3 处出站调用：" + describe(a));
+        RpcFacts.OutboundCall feign = a.stream().filter(c -> "FEIGN".equals(c.getProtocol())).findFirst().orElseThrow();
+        assertEquals("svc-b", feign.getTargetServiceName());
+        assertEquals("GET", feign.getHttpMethod());
+        assertEquals("/greet", feign.getPath());
+        RpcFacts.OutboundCall lb = a.stream().filter(c -> "byLoadBalanced".equals(c.getCallerMethodName())).findFirst().orElseThrow();
+        assertEquals("svc-b", lb.getTargetServiceName());
+        assertEquals("/items/{}", lb.getPath());
+        RpcFacts.OutboundCall discovery = a.stream().filter(c -> "byDiscovery".equals(c.getCallerMethodName())).findFirst().orElseThrow();
+        assertEquals("svc-b", discovery.getTargetServiceName(), "DiscoveryClient.getInstances(\"svc-b\") 的字面量是静态信号");
+        assertEquals("/items/{}", discovery.getPath());
+        assertTrue(discovery.getEvidence().startsWith("discovery:getInstances(svc-b)"), discovery.getEvidence());
     }
 
     private static String describeEntries(List<com.huawei.hisi.neo4j.model.EntryPointNode> entries) {

@@ -67,7 +67,10 @@ public class CrossServiceFactService {
         Session session = new Session(projectPath, manifest);
         session.nodeIdOf = methodNodeIdOf;
         sessionProjectPath.set(projectPath);
-        contractScanner.bind(solver, methodNodeIdOf, projectPath, this::locateExternalSource);
+        contractScanner.bind(solver, methodNodeIdOf, projectPath, this::locateExternalSource, key -> {
+            Map<String, String> props = manifest.getFlatProperties();
+            return props == null ? null : props.get(key.toLowerCase(java.util.Locale.ROOT));
+        });
         log.info("[XService] project={} serviceName={} (source={}) contextPath={} configs={}",
                 projectPath, manifest.getServiceName(), manifest.getSource(), manifest.getContextPath(), manifest.getSources());
         return session;

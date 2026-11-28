@@ -52,6 +52,8 @@ public class ServiceManifestResolver {
         private List<String> unresolvedPlaceholders;
         /** 读到配置的文件相对路径 */
         private List<String> sources;
+        /** 扁平化后的全部配置属性（键小写）：供出站调用扫描把 {@code @Value("${key}")} 对回项目自己的配置 */
+        private Map<String, String> flatProperties;
     }
 
     private static final Pattern PLACEHOLDER = Pattern.compile("\\$\\{([^}:]+)(?::([^}]*))?}");
@@ -87,6 +89,7 @@ public class ServiceManifestResolver {
                 .dubboApplicationName(dubboName == null || dubboName.isBlank() ? appName : dubboName)
                 .unresolvedPlaceholders(unresolved)
                 .sources(sources)
+                .flatProperties(props)
                 .build();
     }
 
