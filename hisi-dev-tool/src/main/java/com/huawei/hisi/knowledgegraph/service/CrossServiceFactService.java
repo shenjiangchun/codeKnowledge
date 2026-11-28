@@ -43,6 +43,9 @@ public class CrossServiceFactService {
         final ServiceManifest manifest;
         final RpcContractScanner.ContractIndex index = new RpcContractScanner.ContractIndex();
         final List<RpcFacts.OutboundCall> outboundCalls = new ArrayList<>();
+        /** 实现类从父接口继承来的 HTTP 入口（共享 API 写法），与主流程的入口点合并后一起保存 */
+        final List<com.huawei.hisi.neo4j.model.EntryPointNode> inheritedEntries = new ArrayList<>();
+        java.util.function.BiFunction<String, MethodDeclaration, String> nodeIdOf;
 
         Session(String projectPath, ServiceManifest manifest) {
             this.projectPath = projectPath;
@@ -59,10 +62,12 @@ public class CrossServiceFactService {
     public Session begin(String projectPath, CombinedTypeSolver solver,
                          BiFunction<String, MethodDeclaration, String> methodNodeIdOf) {
         ServiceManifest manifest = manifestResolver.resolve(Path.of(projectPath));
+        Session session = new Session(projectPath, manifest);
+        session.nodeIdOf = methodNodeIdOf;
         contractScanner.bind(solver, methodNodeIdOf, projectPath);
         log.info("[XService] project={} serviceName={} (source={}) contextPath={} configs={}",
                 projectPath, manifest.getServiceName(), manifest.getSource(), manifest.getContextPath(), manifest.getSources());
-        return new Session(projectPath, manifest);
+        return session;
     }
 
     /** 阶段一：登记这个文件里的契约接口/实现类。 */
@@ -81,6 +86,19 @@ public class CrossServiceFactService {
         } catch (Exception e) {
             log.warn("[XService] 继承契约登记失败 {}: {}", filePath, e.getMessage());
         }
+        // 实现共享 API 的 Controller：补上从父接口继承的 HTTP 入口
+        try {
+            session.inheritedEntries.addAll(contractScanner.inheritedHttpEntries(
+                    cu, session.projectPath, filePath, session.nodeIdOf, session.index));
+        } catch (Exception e) {
+            log.warn("[XService] 继承 HTTP 入口补全失败 {}: {}", filePath, e.getMessage());
+        }
+    }
+
+    /** 供保存入口点前合并：实现类继承来的 HTTP 入口（已补服务身份与路径属性）。 */
+    public List<com.huawei.hisi.neo4j.model.EntryPointNode> inheritedEntries(Session session) {
+        annotateEntryPoints(session.inheritedEntries, session);
+        return session.inheritedEntries;
     }
 
     /**
@@ -173,7 +191,8 @@ public class CrossServiceFactService {
         e.put("entryInfo", null);
         e.put("methodNodeId", c.getMethodNodeId());
         e.put("projectPath", c.getProjectPath());
-        e.put("serviceName", session.manifest.getServiceName());
+        // 所属微服务写 microService；serviceName 是日志服务分组的语义（LogCloudServiceImpl 在用），不能混
+        e.put("microService", session.manifest.getServiceName());
         e.put("language", "java");
         e.put("interfaceName", c.getInterfaceName());
         e.put("rpcSignature", signature);

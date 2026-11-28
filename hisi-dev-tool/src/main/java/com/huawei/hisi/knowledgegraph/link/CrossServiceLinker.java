@@ -2,80 +2,142 @@ package com.huawei.hisi.knowledgegraph.link;
 
 import com.huawei.hisi.knowledgegraph.link.CrossServiceMatcher.Endpoint;
 import com.huawei.hisi.knowledgegraph.link.CrossServiceMatcher.Match;
-import com.huawei.hisi.neo4j.repository.Neo4jOutboundCallRepository;
 import com.huawei.hisi.neo4j.repository.Neo4jRemoteCallRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * 跨服务弱依赖边的重算：从 Neo4j 读「出站调用 + 提供方入口 + 服务身份」，用 {@link CrossServiceMatcher} 匹配，
  * 先删后写落 {@code CALLS_REMOTE}。没对上的出站调用建占位节点并落 {@code UNRESOLVED} 边，调用链不断在代理方法上。
  *
  * <p>幂等：同样的输入重算得到同样的边。每天 0 点全量跑一次，项目增量刷新后对参与该项目的边局部重算。
+ * 删与写在同一个事务里：写到一半失败时回滚，不会出现「旧边删了、新边没写上」的空窗。
  */
 @Component
 @RequiredArgsConstructor
 @Slf4j
 public class CrossServiceLinker {
 
-    private final Neo4jOutboundCallRepository outboundCallRepository;
+    private final CrossServiceFactReader factReader;
     private final Neo4jRemoteCallRepository remoteCallRepository;
 
-    /** 一次重算的结果。 */
-    public record Result(int matched, int unresolved, int deleted, Map<String, Integer> byConfidence) {
+    /**
+     * 一次重算的结果。
+     *
+     * @param matched    写进去的已解析边数
+     * @param unresolved 占位边数（没对上任何入口，或对上了但提供方方法节点不存在）
+     * @param degraded   对上了契约/路径、但提供方方法节点不在图里而降级成占位边的出站调用数（正常应为 0）
+     * @param stale      调用方方法节点已不在图里的陈旧出站调用数（跳过不写）
+     */
+    public record Result(int matched, int unresolved, int degraded, int stale, int deleted,
+                         Map<String, Integer> byConfidence) {
     }
 
     /**
      * 重算跨服务弱依赖边：出站调用 × 所有已建图项目的提供方入口。
      * {@code onlyCallerProjects} 非空时只重算这些项目作为调用方的边（增量刷新后的局部重算）；
-     * 为空时全局重算并清掉上一次建的占位节点。
+     * 为空时全局重算。
      */
+    @Transactional(transactionManager = "neo4jTransactionManager")
     public Result relink(List<String> onlyCallerProjects) {
         boolean global = onlyCallerProjects == null || onlyCallerProjects.isEmpty();
-        List<Map<String, Object>> outbounds = global
-                ? outboundCallRepository.findAllProjected()
-                : outboundCallRepository.findByProjectPaths(onlyCallerProjects);
-        List<Endpoint> endpoints = loadEndpoints();
-
-        CrossServiceMatcher.Outcome outcome = CrossServiceMatcher.matchWithOutcome(outbounds, endpoints, loadServices());
+        List<Map<String, Object>> outbounds;
+        try {
+            outbounds = factReader.outboundCalls(global ? List.of() : onlyCallerProjects);
+        } catch (Exception e) {
+            throw new IllegalStateException("读取出站调用失败: " + e.getMessage(), e);
+        }
+        List<Endpoint> endpoints;
+        try {
+            endpoints = loadEndpoints();
+        } catch (Exception e) {
+            throw new IllegalStateException("读取提供方入口失败: " + e.getMessage(), e);
+        }
+        Map<String, String> services = loadServices();
+        CrossServiceMatcher.Outcome outcome = CrossServiceMatcher.matchWithOutcome(outbounds, endpoints, services);
         List<Match> matches = outcome.matches();
         int[] hits = outcome.hitCountPerOutbound();
 
+        // ── 落库前对账：两段写边 Cypher 都靠 MATCH 找调用方/目标方法节点，节点不在的行会被静默滤掉。
+        //    匹配结果不等于写进去的结果，这里先把节点都查一遍，缺的降级成占位边而不是丢掉。 ──
+        Set<String> existing = existingNodeIds(outbounds, matches);
+
         // ── 先删 ──
-        long deleted = global ? deleteAll() : remoteCallRepository.deleteByCallerProjects(onlyCallerProjects);
+        long deleted;
+        if (global) {
+            deleted = countRemoteCalls();
+            remoteCallRepository.deleteAll();
+        } else {
+            deleted = remoteCallRepository.deleteByCallerProjects(onlyCallerProjects);
+        }
+        remoteCallRepository.deleteOrphanPlaceholders();
 
         // ── 再写：匹配上的边 + 没对上的占位边 ──
-        if (!matches.isEmpty()) {
-            remoteCallRepository.createRemoteCalls(matches.stream().map(CrossServiceMatcher::toMap).toList());
-        }
-        List<Map<String, Object>> unresolved = new ArrayList<>();
+        List<Map<String, Object>> resolvedRows = new ArrayList<>();
+        List<Map<String, Object>> unresolvedRows = new ArrayList<>();
+        int degraded = 0, stale = 0, offset = 0;
         for (int i = 0; i < outbounds.size(); i++) {
-            if (hits[i] == 0) unresolved.add(unresolvedEdge(outbounds.get(i)));
+            Map<String, Object> ob = outbounds.get(i);
+            int n = hits[i];
+            if (!existing.contains(str(ob.get("callerMethodNodeId")))) {
+                stale += 1;
+                offset += n;
+                continue;
+            }
+            int writable = 0;
+            for (int j = offset; j < offset + n; j++) {
+                Match m = matches.get(j);
+                if (existing.contains(m.calleeMethodNodeId())) {
+                    resolvedRows.add(CrossServiceMatcher.toMap(m));
+                    writable++;
+                } else {
+                    degraded++;
+                    log.warn("[XService] 匹配上了但提供方方法节点不在图里，降级为占位边: {} -[{}]{}-> {} ({})",
+                            m.callerMethodNodeId(), m.protocol(), m.confidence(), m.calleeMethodNodeId(), m.evidence());
+                }
+            }
+            offset += n;
+            if (writable == 0) unresolvedRows.add(unresolvedEdge(ob));
         }
-        if (!unresolved.isEmpty()) {
-            remoteCallRepository.createUnresolvedRemoteCalls(unresolved);
+        if (stale > 0) {
+            log.warn("[XService] {} 条出站调用的调用方方法节点已不在图里（陈旧数据，跳过；下次该项目全量建图会清理）", stale);
+        }
+        // 同一行上两次调用落到同一个目标方法时是同一条边（身份键 = 调用方 + 目标 + 调用行 + 协议）：
+        // 写之前先按这个键去重并保留置信度高的，写进去的条数才与行数对得上
+        resolvedRows = dedupe(resolvedRows, true);
+        unresolvedRows = dedupe(unresolvedRows, false);
+        long writtenResolved = resolvedRows.isEmpty() ? 0 : remoteCallRepository.createRemoteCalls(resolvedRows);
+        long writtenUnresolved = unresolvedRows.isEmpty() ? 0 : remoteCallRepository.createUnresolvedRemoteCalls(unresolvedRows);
+        if (writtenResolved != resolvedRows.size() || writtenUnresolved != unresolvedRows.size()) {
+            // 对账之后仍然对不上 = 事务期间有并发写入改了节点；如实记下来并让这一轮整体失败，不做半截结果
+            throw new IllegalStateException("跨服务边写入数与预期不一致: resolved " + writtenResolved + "/" + resolvedRows.size()
+                    + ", unresolved " + writtenUnresolved + "/" + unresolvedRows.size());
         }
 
         Map<String, Integer> byConfidence = new LinkedHashMap<>();
-        for (Match m : matches) byConfidence.merge(m.confidence(), 1, Integer::sum);
-        byConfidence.put(CrossServiceMatcher.UNRESOLVED, unresolved.size());
-        log.info("[XService] relink scope={} outbounds={} endpoints={} → matched={} (EXACT={} INFERRED={} AMBIGUOUS={}) unresolved={} deleted={}",
-                global ? "all" : onlyCallerProjects, outbounds.size(), endpoints.size(), matches.size(),
+        for (Map<String, Object> row : resolvedRows) byConfidence.merge(str(row.get("confidence")), 1, Integer::sum);
+        byConfidence.put(CrossServiceMatcher.UNRESOLVED, unresolvedRows.size());
+        log.info("[XService] relink scope={} outbounds={} endpoints={} → matched={} (EXACT={} INFERRED={} AMBIGUOUS={}) "
+                        + "unresolved={} degraded={} stale={} deleted={}",
+                global ? "all" : onlyCallerProjects, outbounds.size(), endpoints.size(), writtenResolved,
                 byConfidence.getOrDefault(CrossServiceMatcher.EXACT, 0), byConfidence.getOrDefault(CrossServiceMatcher.INFERRED, 0),
-                byConfidence.getOrDefault(CrossServiceMatcher.AMBIGUOUS, 0), unresolved.size(), deleted);
-        return new Result(matches.size(), unresolved.size(), (int) deleted, byConfidence);
+                byConfidence.getOrDefault(CrossServiceMatcher.AMBIGUOUS, 0), writtenUnresolved, degraded, stale, deleted);
+        return new Result(resolvedRows.size(), unresolvedRows.size(), degraded, stale, (int) deleted, byConfidence);
     }
 
     private List<Endpoint> loadEndpoints() {
         List<Endpoint> endpoints = new ArrayList<>();
-        for (Map<String, Object> row : remoteCallRepository.findMatchableEndpoints()) {
+        for (Map<String, Object> row : factReader.matchableEndpoints()) {
             String topic = str(row.get("topic"));
             if (topic.isBlank() && "MQ_CONSUMER".equals(str(row.get("entryType")))) {
                 topic = topicOfEntryKey(str(row.get("entryKey")));
@@ -89,14 +151,40 @@ public class CrossServiceLinker {
 
     private Map<String, String> loadServices() {
         Map<String, String> services = new HashMap<>();
-        remoteCallRepository.findServiceNames().forEach(r -> services.put(str(r.get("projectPath")), str(r.get("serviceName"))));
+        factReader.serviceNames().forEach(r -> services.put(str(r.get("projectPath")), str(r.get("serviceName"))));
         return services;
     }
 
-    private long deleteAll() {
-        long before = remoteCallRepository.stats().stream().mapToLong(r -> ((Number) r.get("count")).longValue()).sum();
-        remoteCallRepository.deleteAll();
-        return before;
+    /** 这一批边涉及到的 Method 节点里真实存在的（调用方 + 目标）。 */
+    private Set<String> existingNodeIds(List<Map<String, Object>> outbounds, List<Match> matches) {
+        Set<String> ids = new HashSet<>();
+        outbounds.forEach(ob -> ids.add(str(ob.get("callerMethodNodeId"))));
+        matches.forEach(m -> ids.add(m.calleeMethodNodeId()));
+        ids.remove("");
+        if (ids.isEmpty()) return ids;
+        return new HashSet<>(remoteCallRepository.existingMethodNodeIds(new ArrayList<>(ids)));
+    }
+
+    private long countRemoteCalls() {
+        return factReader.remoteCallStats().stream().mapToLong(r -> ((Number) r.get("count")).longValue()).sum();
+    }
+
+    /** 按边的身份键去重；{@code preferConfidence} 时保留置信度更高的一条（EXACT &gt; INFERRED &gt; AMBIGUOUS）。 */
+    private static List<Map<String, Object>> dedupe(List<Map<String, Object>> rows, boolean preferConfidence) {
+        Map<String, Map<String, Object>> kept = new LinkedHashMap<>();
+        for (Map<String, Object> row : rows) {
+            String key = row.get("callerId") + "\u0001" + row.get("calleeId") + "\u0001"
+                    + CrossServiceMatcher.callLineOf(row.get("callLine")) + "\u0001" + row.get("protocol");
+            Map<String, Object> prev = kept.get(key);
+            if (prev == null || (preferConfidence && rank(row.get("confidence")) > rank(prev.get("confidence")))) {
+                kept.put(key, row);
+            }
+        }
+        return new ArrayList<>(kept.values());
+    }
+
+    private static int rank(Object confidence) {
+        return CrossServiceMatcher.EXACT.equals(confidence) ? 3 : CrossServiceMatcher.INFERRED.equals(confidence) ? 2 : 1;
     }
 
     /** 未解析边：目标用占位节点，nodeId 稳定（同一条出站调用重算得到同一个占位）。 */
@@ -118,7 +206,7 @@ public class CrossServiceLinker {
         m.put("evidence", "unresolved:" + proto + " " + service + " " + target + qualifier);
         m.put("targetService", service.isEmpty() ? null : service);
         m.put("targetEndpoint", target);
-        m.put("callLine", ob.get("callLine") == null ? 0 : ob.get("callLine"));
+        m.put("callLine", CrossServiceMatcher.callLineOf(ob.get("callLine")));
         return m;
     }
 

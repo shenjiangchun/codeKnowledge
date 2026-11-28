@@ -1,5 +1,6 @@
 package com.huawei.hisi.knowledgegraph.service;
 
+import com.huawei.hisi.knowledgegraph.link.CrossServiceFactReader;
 import com.huawei.hisi.knowledgegraph.link.CrossServiceLinker;
 import com.huawei.hisi.knowledgegraph.model.GenerationTask;
 import com.huawei.hisi.knowledgegraph.repository.GenerationTaskRepository;
@@ -9,19 +10,24 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * 跨服务弱依赖边的生命周期：什么时候重算。
  *
  * <ul>
  *   <li>每天 0 点全局重算（兜底：任何原因丢的边、新接入的项目都能在这一轮补齐）；</li>
- *   <li>某个项目全量/增量构建完成后，对它作为调用方的边局部重算（不用等到 0 点）；</li>
+ *   <li>某个项目全量/增量构建完成后，重算「它发出去的边」和「指向它的边」（不用等到 0 点）——
+ *       后者很关键：调用方先建图、提供方后建图时，只有把调用方一起重算，边才会在建图完成后立刻接上；</li>
  *   <li>手动触发 {@code POST /api/knowledge-graph/cross-service/relink}（全局）。</li>
  * </ul>
- * 每次执行落一条 {@code generation_task}（task_type=XSERVICE_LINK）：matched/unresolved 写进 success/fail，
- * 按置信度的分布写进 errorMessage（该列只做展示，不当作错误）。并发用 {@code running} 标志挡住：同一时间只跑一轮。
+ * 每次全局执行落一条 {@code generation_task}（task_type=XSERVICE_LINK）：matched/unresolved 写进 success/fail，
+ * 按置信度的分布写进 errorMessage（该列只做展示，不当作错误）。
+ * 同一时间只跑一轮（{@link #running} 用 CAS 占位）；全局重算期间到期的局部重连记进 {@link #pending}，全局跑完后补上。
  */
 @Service
 @Slf4j
@@ -31,6 +37,7 @@ public class CrossServiceLinkScheduler {
     public static final String ALL_PROJECTS = "*";
 
     private final CrossServiceLinker linker;
+    private final CrossServiceFactReader factReader;
     private final GenerationTaskRepository taskRepository;
     private final Neo4jServiceNodeRepository serviceNodeRepository;
 
@@ -38,11 +45,15 @@ public class CrossServiceLinkScheduler {
     @Value("${xservice.link.enabled:true}")
     private boolean enabled;
 
-    private volatile boolean running = false;
+    private final AtomicBoolean running = new AtomicBoolean(false);
+    /** 全局重算进行时错过局部重连的项目，全局跑完后补。 */
+    private final Set<String> pending = new LinkedHashSet<>();
 
-    public CrossServiceLinkScheduler(CrossServiceLinker linker, GenerationTaskRepository taskRepository,
+    public CrossServiceLinkScheduler(CrossServiceLinker linker, CrossServiceFactReader factReader,
+                                     GenerationTaskRepository taskRepository,
                                      Neo4jServiceNodeRepository serviceNodeRepository) {
         this.linker = linker;
+        this.factReader = factReader;
         this.taskRepository = taskRepository;
         this.serviceNodeRepository = serviceNodeRepository;
     }
@@ -57,29 +68,32 @@ public class CrossServiceLinkScheduler {
         relinkAll("schedule");
     }
 
-    /** 某个项目建图/刷新完成后调用：只重算它作为调用方的边，以及别的项目指向它的边。 */
+    /**
+     * 某个项目建图/刷新完成后调用：重算它作为调用方的边，以及指向它的调用方的边。
+     * 调用方靠服务名（Feign name / URL 主机名）或契约接口全限定名（Dubbo / gRPC / 共享 API）认出来；
+     * 两种都对不上的（比如 Feign name 与 spring.application.name 不同名）留给 0 点全局重算。
+     */
     public void relinkFor(String projectPath) {
         if (!enabled || projectPath == null || projectPath.isBlank()) return;
-        if (running) {
-            log.info("[XService] 有一轮重算在进行，{} 的局部重连留给下一轮 0 点任务", projectPath);
-            return;
-        }
-        try {
-            // 该项目作为调用方的边：局部重算；指向它的边：该项目的入口变了，别的项目对它的匹配可能变了，
-            // 但那需要全局重算才能发现——留给 0 点。这里的局部重算保证「它发出去的调用」是最新的。
-            CrossServiceLinker.Result r = linker.relink(List.of(projectPath));
-            log.info("[XService] {} 局部重连完成: matched={} unresolved={}", projectPath, r.matched(), r.unresolved());
-        } catch (Exception e) {
-            log.warn("[XService] {} 局部重连失败（不影响构建结果，0 点会补）: {}", projectPath, e.getMessage(), e);
+        // 局部重算同样是先删后写，和别的重算不能并行：占到位就跑，占不到就排队
+        if (running.compareAndSet(false, true)) {
+            try {
+                relinkProjects(projectPath);
+            } catch (Exception e) {
+                log.warn("[XService] {} 局部重连失败（不影响构建结果，0 点会补）: {}", projectPath, e.getMessage(), e);
+            } finally {
+                releaseAndDrain();
+            }
+        } else {
+            enqueue(projectPath);
         }
     }
 
     /** 全局重算（手动触发入口也走这里）。 */
     public Map<String, Object> relinkAll(String trigger) {
-        if (running) {
+        if (!running.compareAndSet(false, true)) {
             return Map.of("status", "RUNNING", "message", "有一轮跨服务重算在进行，请稍后再试");
         }
-        running = true;
         GenerationTask task = null;
         try {
             task = taskRepository.insert(GenerationTask.builder()
@@ -87,12 +101,17 @@ public class CrossServiceLinkScheduler {
                     .startedAt(System.currentTimeMillis() / 1000).createdAt(System.currentTimeMillis() / 1000)
                     .build());
             CrossServiceLinker.Result r = linker.relink(null);
-            int services = (int) serviceNodeRepository.count();
+            int services = 0;
+            try {
+                services = (int) serviceNodeRepository.count();
+            } catch (Exception e) {
+                log.warn("[XService] 统计服务数失败（不影响重算）: {}", e.getMessage());
+            }
             String detail = "trigger=" + trigger + " services=" + services + " EXACT=" + r.byConfidence().getOrDefault("EXACT", 0)
                     + " INFERRED=" + r.byConfidence().getOrDefault("INFERRED", 0)
                     + " AMBIGUOUS=" + r.byConfidence().getOrDefault("AMBIGUOUS", 0)
                     + " UNRESOLVED=" + r.byConfidence().getOrDefault("UNRESOLVED", 0)
-                    + " deleted=" + r.deleted();
+                    + " degraded=" + r.degraded() + " deleted=" + r.deleted();
             if (task != null) {
                 taskRepository.updateCompleted(task.getId(), 100, r.matched() + r.unresolved(), r.matched(), r.unresolved());
                 task.setErrorMessage(detail);
@@ -100,7 +119,7 @@ public class CrossServiceLinkScheduler {
             }
             log.info("[XService] 全局重连完成: {}", detail);
             return Map.of("status", "DONE", "trigger", trigger, "matched", r.matched(), "unresolved", r.unresolved(),
-                    "deleted", r.deleted(), "byConfidence", r.byConfidence());
+                    "degraded", r.degraded(), "stale", r.stale(), "deleted", r.deleted(), "byConfidence", r.byConfidence());
         } catch (Exception e) {
             log.error("[XService] 全局重连失败: {}", e.getMessage(), e);
             if (task != null) {
@@ -108,11 +127,64 @@ public class CrossServiceLinkScheduler {
             }
             return Map.of("status", "FAILED", "trigger", trigger, "error", String.valueOf(e.getMessage()));
         } finally {
-            running = false;
+            releaseAndDrain();
         }
     }
 
     public boolean isRunning() {
-        return running;
+        return running.get();
+    }
+
+    private void enqueue(String projectPath) {
+        synchronized (pending) {
+            pending.add(projectPath);
+        }
+        log.info("[XService] 有一轮重算在进行，{} 的局部重连排到这一轮之后", projectPath);
+    }
+
+    /**
+     * 这一轮结束：让出占位，再把期间排队的局部重连逐个补做（全局重算可能在这个项目建图完成之前就读完了事实）。
+     * 补做的过程中又排进来的，循环结束时再收一次尾。
+     */
+    private void releaseAndDrain() {
+        running.set(false);
+        while (true) {
+            List<String> todo;
+            // 锁只在换队列时持有：补做要查库，不能让并发的 enqueue 卡在锁上
+            synchronized (pending) {
+                if (pending.isEmpty()) return;
+                todo = new java.util.ArrayList<>(pending);
+                pending.clear();
+            }
+            for (String project : todo) {
+                if (!running.compareAndSet(false, true)) {
+                    enqueue(project);
+                    continue;
+                }
+                try {
+                    relinkProjects(project);
+                } catch (Exception e) {
+                    log.warn("[XService] {} 补做局部重连失败（0 点会补）: {}", project, e.getMessage(), e);
+                } finally {
+                    running.set(false);
+                }
+            }
+        }
+    }
+
+    /** {@code project} 自己 + 指向它的调用方，作为一组局部重算。 */
+    private void relinkProjects(String project) {
+        List<String> scope = new java.util.ArrayList<>();
+        scope.add(project);
+        try {
+            factReader.callerProjectsTargeting(project).stream()
+                    .filter(p -> !p.equals(project) && !scope.contains(p))
+                    .forEach(scope::add);
+        } catch (Exception e) {
+            log.warn("[XService] 查找指向 {} 的调用方失败，只重算它自己的边: {}", project, e.getMessage());
+        }
+        CrossServiceLinker.Result r = linker.relink(scope);
+        log.info("[XService] 局部重连完成: callers={} matched={} unresolved={} degraded={}",
+                scope, r.matched(), r.unresolved(), r.degraded());
     }
 }

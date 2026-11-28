@@ -57,6 +57,16 @@ public final class CrossServiceMatcher {
     /** 匹配并返回每条出站调用命中的目标数（下标与输入对齐）：0 = 没对上，调用方据此建占位边。 */
     public static Outcome matchWithOutcome(List<Map<String, Object>> outbounds, List<Endpoint> endpoints,
                                            Map<String, String> services) {
+        // 入口自带的 microService 为空时（契约入口/旧数据）按项目查 :Service 身份，保证每条边都知道目标服务是谁
+        List<Endpoint> resolved = new ArrayList<>(endpoints.size());
+        for (Endpoint e : endpoints) {
+            String name = serviceOf(e, services);
+            resolved.add(java.util.Objects.equals(name, e.serviceName()) ? e
+                    : new Endpoint(e.projectPath(), name, e.entryType(), e.entryId(), e.methodNodeId(), e.httpMethod(),
+                    e.path(), e.rpcSignature(), e.rpcVersion(), e.rpcGroup(), e.topic()));
+        }
+        endpoints = resolved;
+
         // ── 索引 ──
         // 精确：接口全限定名.方法(参数类型) → 提供方入口（+version|group 限定 Dubbo）
         Map<String, List<Endpoint>> bySignature = new HashMap<>();
@@ -230,6 +240,13 @@ public final class CrossServiceMatcher {
 
     // ── 辅助 ──
 
+    /** 提供方入口所属微服务：入口自带的优先，没有时按项目路径查 {@code :Service} 身份。两边都没有返回 null。 */
+    private static String serviceOf(Endpoint e, Map<String, String> services) {
+        if (e.serviceName() != null && !e.serviceName().isBlank()) return e.serviceName();
+        if (services == null || e.projectPath() == null) return null;
+        return services.get(e.projectPath());
+    }
+
     /** 同一个提供方方法只出一条边（一个方法可能既是 HTTP 入口又登记了契约）。 */
     private static List<Endpoint> dedupeByMethod(List<Endpoint> hits) {
         Map<String, Endpoint> seen = new java.util.LinkedHashMap<>();
@@ -276,7 +293,7 @@ public final class CrossServiceMatcher {
         return o == null ? null : String.valueOf(o);
     }
 
-    /** 供序列化：一条边的属性 Map（写 Neo4j 用）。 */
+    /** 供序列化：一条边的属性 Map（写 Neo4j 用）。callLine 统一成数值：它是边的身份键的一部分，不能和占位边的类型不一致。 */
     public static Map<String, Object> toMap(Match m) {
         Map<String, Object> map = new HashMap<>();
         map.put("callerId", m.callerMethodNodeId());
@@ -286,7 +303,17 @@ public final class CrossServiceMatcher {
         map.put("evidence", m.evidence());
         map.put("targetService", m.targetService());
         map.put("targetEndpoint", m.targetEndpoint());
-        map.put("callLine", m.callLine() == null ? 0 : m.callLine());
+        map.put("callLine", callLineOf(m.callLine()));
         return map;
+    }
+
+    static long callLineOf(Object line) {
+        if (line instanceof Number n) return n.longValue();
+        if (line == null) return 0L;
+        try {
+            return Long.parseLong(String.valueOf(line).trim());
+        } catch (NumberFormatException e) {
+            return 0L;
+        }
     }
 }

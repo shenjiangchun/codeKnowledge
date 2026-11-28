@@ -190,4 +190,43 @@ class CrossServiceMatcherTest {
         assertEquals(CrossServiceMatcher.EXACT, hits.get(0).confidence(), "有全限定名契约就是 EXACT，不走推定");
         assertEquals("user.getUser", hits.get(0).calleeMethodNodeId());
     }
+
+    @Test
+    @DisplayName("入口没带 microService（契约入口/旧数据）时按项目的 :Service 身份补上：边的 targetService 不为空，HTTP 推定照样能按服务名命中")
+    void serviceNameFallsBackToServiceIdentity() {
+        // 契约入口只登记了签名，serviceName 为 null
+        var provider = new CrossServiceMatcher.Endpoint(USER, null, "FEIGN_CLIENT", USER + ":RPC:getUser", "user.getUser",
+                null, null, "com.demo.api.UserApi.getUser(java.lang.Long)", "", "", null);
+        var hits = CrossServiceMatcher.match(List.of(outbound(ORDER, "order.place", "FEIGN",
+                "com.demo.api.UserApi", "getUser", "java.lang.Long", "", "", "user-service", "GET", "/users/{}", null)),
+                List.of(provider), services());
+        assertEquals(1, hits.size());
+        assertEquals("user-service", hits.get(0).targetService(), "按项目查 :Service 身份补上目标服务");
+
+        // HTTP 入口同样没带服务名：靠 :Service 身份补上后，服务名 + 路径的推定才成立，而不是掉到 AMBIGUOUS
+        var anonymousHttp = new CrossServiceMatcher.Endpoint(USER, "", "HTTP", USER + ":H:getUser", "user.getUser",
+                "GET", "/uc/users/{}", null, "", "", null);
+        var rest = CrossServiceMatcher.match(List.of(outbound(ORDER, "o.rest", "HTTP", null, "getForObject", null, "", "",
+                "user-service", "GET", "/uc/users/{}", null)), List.of(anonymousHttp), services());
+        assertEquals(1, rest.size());
+        assertEquals(CrossServiceMatcher.INFERRED, rest.get(0).confidence(), "身份能补上就仍是推定命中，不该降成 AMBIGUOUS");
+        assertEquals("user-service", rest.get(0).targetService());
+
+        // 两边都没有服务名：路径逐段相等也只能是 AMBIGUOUS（证据里写明是按路径猜的），不得冒充推定命中
+        var guessed = CrossServiceMatcher.match(List.of(outbound(ORDER, "o.rest", "HTTP", null, "getForObject", null, "", "",
+                "user-service", "GET", "/uc/users/{}", null)), List.of(anonymousHttp), Map.of());
+        assertEquals(1, guessed.size());
+        assertEquals(CrossServiceMatcher.AMBIGUOUS, guessed.get(0).confidence());
+        assertTrue(guessed.get(0).evidence().contains("provider-name-mismatch"), guessed.get(0).evidence());
+    }
+
+    @Test
+    @DisplayName("toMap：callLine 统一成数值（边的身份键的一部分）")
+    void toMapNormalizesCallLine() {
+        var m = new CrossServiceMatcher.Match("a", "b", USER, "FEIGN", CrossServiceMatcher.EXACT, "e", "user-service", "ep", "37");
+        assertEquals(37L, CrossServiceMatcher.toMap(m).get("callLine"));
+        assertEquals(0L, CrossServiceMatcher.callLineOf(null));
+        assertEquals(12L, CrossServiceMatcher.callLineOf(12));
+        assertEquals(0L, CrossServiceMatcher.callLineOf("n/a"));
+    }
 }

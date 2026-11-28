@@ -28,13 +28,16 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * 用 test-projects/xservice-demo 的四个夹具仓验证「机机接口契约 + 出站调用」的识别。
  * 夹具不在仓库里时整类跳过（CI 环境没有 test-projects）。
  *
+ * <p>夹具根目录默认是 {@code ../test-projects}（相对模块目录）；在模块目录之外跑时用
+ * {@code -Dhisi.fixture.root=<test-projects 的绝对路径>} 指定。
+ *
  * <p>求解器覆盖四个夹具的源码根，模拟「全部项目都建过图」的状态——
  * order-service 的 Feign 客户端继承的 UserApi 在 shared-api 项目里，这正是跨项目共享 API 的场景。
  */
 @DisplayName("跨服务：契约与出站调用扫描（真实夹具）")
 class RpcContractScannerFixtureTest {
 
-    static final Path DEMO = Path.of("C:/Users/47583/projects/hisi_dev_tool v5.0/test-projects/xservice-demo");
+    static final Path DEMO = Path.of(System.getProperty("hisi.fixture.root", "../test-projects"), "xservice-demo");
     static final List<String> PROJECTS = List.of("shared-api", "user-service", "pay-service", "order-service");
 
     @BeforeAll
@@ -168,6 +171,38 @@ class RpcContractScannerFixtureTest {
         // 负向：user-service 自己的 Controller 里不该有任何出站调用
         assertTrue(calls.stream().noneMatch(c -> c.getProjectPath().equals("user-service")),
                 "user-service 是纯提供方，不应有出站调用：" + describe(calls));
+    }
+
+    @Test
+    @DisplayName("实现共享 API 的 Controller：@GetMapping 在父接口 UserApi 上，也要生成 HTTP 入口")
+    void inheritedHttpEntries() throws IOException {
+        CombinedTypeSolver solver = solver();
+        RpcContractScanner scanner = new RpcContractScanner();
+        scanner.bind(solver, NODE_ID, "P");
+        RpcContractScanner.ContractIndex index = new RpcContractScanner.ContractIndex();
+        List<Loaded> units = loadAll(parser(solver));
+        for (Loaded u : units) scanner.collectContracts(u.cu(), u.project(), u.file(), index);
+        for (Loaded u : units) scanner.collectInheritedFeignContracts(u.cu(), u.project(), u.file(), index);
+
+        List<com.huawei.hisi.neo4j.model.EntryPointNode> entries = new java.util.ArrayList<>();
+        for (Loaded u : units) {
+            // 父接口 UserApi 在 shared-api 项目里；提供方是 user-service，按其自身路径解析
+            entries.addAll(scanner.inheritedHttpEntries(u.cu(), u.project(), u.file(), NODE_ID, index));
+        }
+
+        List<com.huawei.hisi.neo4j.model.EntryPointNode> user = entries.stream()
+                .filter(e -> e.getEntryId().contains("com.demo.user.UserController.")).toList();
+        assertEquals(2, user.size(), "UserController 实现 UserApi 的两个方法都应有 HTTP 入口：" + describeEntries(entries));
+        // entryKey 保留源码里的 {id}；匹配用的归一化路径（/users/{}）由 CrossServiceFactService.annotateEntryPoints 落到 path 属性
+        assertTrue(user.stream().anyMatch(e -> "GET /users/{id}".equals(e.getEntryKey())), "getUser 的路径来自父接口的 @GetMapping："
+                + describeEntries(entries));
+        assertTrue(user.stream().anyMatch(e -> "GET /users/search".equals(e.getEntryKey())));
+        // 自己声明映射的普通 Controller 不走这条路（由主流程的 createEntryPoints 生成），PayController 不该重复出现
+        assertTrue(entries.stream().noneMatch(e -> e.getEntryId().contains("PayController")), "自己有映射注解的方法不重复生成");
+    }
+
+    private static String describeEntries(List<com.huawei.hisi.neo4j.model.EntryPointNode> entries) {
+        return entries.stream().map(e -> e.getEntryId() + " => " + e.getEntryKey()).toList().toString();
     }
 
     @Test

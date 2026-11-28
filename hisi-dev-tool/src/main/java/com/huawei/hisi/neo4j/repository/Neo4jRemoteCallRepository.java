@@ -17,25 +17,30 @@ import java.util.Map;
 @Repository
 public interface Neo4jRemoteCallRepository extends Neo4jRepository<com.huawei.hisi.neo4j.model.MethodNode, String> {
 
-    /** 已匹配的边：目标方法存在（提供方已建图）。 */
+    /**
+     * 已匹配的边：目标方法存在（提供方已建图）。返回实际写入条数——调用方或目标方法节点对不上的行会被 MATCH 滤掉，
+     * 调用方要拿这个数对账，不能默认「匹配上 = 写进去了」。
+     *
+     * <p>边的身份 = (调用方, 目标, 调用行, 协议)：同一个方法里既走 Feign 又走 RestTemplate 调到同一个远端方法时是两条边，
+     * 不带属性的 MERGE 会让后写的覆盖先写的（真机上 Feign EXACT 边被 HTTP INFERRED 边盖掉过）。
+     */
     @Query("""
         UNWIND $relations AS rel
         MATCH (caller:Method {nodeId: rel.callerId})
         MATCH (callee:Method {nodeId: rel.calleeId})
-        MERGE (caller)-[r:CALLS_REMOTE]->(callee)
-        SET r.protocol = rel.protocol,
-            r.confidence = rel.confidence,
+        MERGE (caller)-[r:CALLS_REMOTE {callLine: rel.callLine, protocol: rel.protocol}]->(callee)
+        SET r.confidence = rel.confidence,
             r.evidence = rel.evidence,
             r.targetService = rel.targetService,
             r.targetEndpoint = rel.targetEndpoint,
-            r.callLine = rel.callLine,
             r.projectPath = caller.projectPath
+        RETURN count(r) AS written
         """)
-    void createRemoteCalls(@Param("relations") List<Map<String, Object>> relations);
+    long createRemoteCalls(@Param("relations") List<Map<String, Object>> relations);
 
     /**
      * 未解析的边：目标服务没建图或没对上任何入口。callee 用占位节点（language='external'），
-     * 调用链不断在代理方法上，并且能看出「这里调了一个外部服务、但目标未知」。
+     * 调用链不断在代理方法上，并且能看出「这里调了一个外部服务、但目标未知」。返回实际写入条数。
      */
     @Query("""
         UNWIND $relations AS rel
@@ -45,42 +50,55 @@ public interface Neo4jRemoteCallRepository extends Neo4jRepository<com.huawei.hi
                       callee.className  = rel.className,
                       callee.language   = 'external',
                       callee.projectPath = rel.projectPath
-        MERGE (caller)-[r:CALLS_REMOTE]->(callee)
-        SET r.protocol = rel.protocol,
-            r.confidence = 'UNRESOLVED',
+        MERGE (caller)-[r:CALLS_REMOTE {callLine: rel.callLine, protocol: rel.protocol}]->(callee)
+        SET r.confidence = 'UNRESOLVED',
             r.evidence = rel.evidence,
             r.targetService = rel.targetService,
             r.targetEndpoint = rel.targetEndpoint,
-            r.callLine = rel.callLine,
             r.projectPath = caller.projectPath
+        RETURN count(r) AS written
         """)
-    void createUnresolvedRemoteCalls(@Param("relations") List<Map<String, Object>> relations);
+    long createUnresolvedRemoteCalls(@Param("relations") List<Map<String, Object>> relations);
 
-    /** 删掉这些项目作为调用方的全部跨服务边（先算、再删、后写里的「删」）。 */
+    /** 这些 nodeId 里真实存在的 Method 节点（落边前对账用：提供方方法节点不在的匹配不能当成写成功了）。 */
     @Query("""
-        MATCH (a:Method)-[r:CALLS_REMOTE]->()
+        MATCH (m:Method) WHERE m.nodeId IN $nodeIds RETURN m.nodeId AS nodeId
+        """)
+    List<String> existingMethodNodeIds(@Param("nodeIds") List<String> nodeIds);
+
+    /**
+     * 删掉这些项目作为调用方的全部跨服务边（先算、再删、后写里的「删」）。
+     * 先收集再删：删完之后再 count 在部分版本上拿不到行，聚合写法恒返回一行。
+     */
+    @Query("""
+        MATCH (a:Method)-[r:CALLS_REMOTE]->(b)
         WHERE a.projectPath IN $projectPaths
-        DELETE r
-        RETURN count(r) AS deleted
+        WITH collect(r) AS rels
+        FOREACH (rel IN rels | DELETE rel)
+        RETURN size(rels) AS deleted
         """)
     long deleteByCallerProjects(@Param("projectPaths") List<String> projectPaths);
 
-    /** 全局重新匹配时：删掉全部跨服务边与它们建出来的占位节点。 */
+    /**
+     * 清掉没有任何关系的跨服务占位节点（目标服务后来建了图，或调用方 rebuilt 后 outbound 没了）。
+     * 只认本模块建的占位（nodeId 以 external: 开头），不碰 Python 建图的 http-bridge:/mq-bridge: 占位节点。
+     * 必须在删边的语句之后单独执行：同一条语句里删了边再判断「没有入边」不可靠。
+     */
+    @Query("""
+        MATCH (b:Method)
+        WHERE b.language = 'external' AND b.nodeId STARTS WITH 'external:' AND NOT (b)--()
+        DELETE b
+        RETURN count(b) AS removed
+        """)
+    long deleteOrphanPlaceholders();
+
+    /** 全局重新匹配时：删掉全部跨服务边（占位节点由 {@link #deleteOrphanPlaceholders} 在这之后单独清）。 */
     @Query("""
         MATCH (a:Method)-[r:CALLS_REMOTE]->(b)
-        DELETE r
-        WITH DISTINCT b
-        WHERE b.language = 'external' AND NOT (b)<--()
-        DETACH DELETE b
+        WITH collect(r) AS rels
+        FOREACH (rel IN rels | DELETE rel)
         """)
     void deleteAll();
-
-    /** 统计：按协议 × 置信度。 */
-    @Query("""
-        MATCH ()-[r:CALLS_REMOTE]->()
-        RETURN r.protocol AS protocol, r.confidence AS confidence, count(*) AS count
-        """)
-    List<Map<String, Object>> stats();
 
     /** 某方法的跨服务出边（带目标方法信息），供调用链下游带出。 */
     @Query("""
@@ -103,23 +121,4 @@ public interface Neo4jRemoteCallRepository extends Neo4jRepository<com.huawei.hi
                r.evidence AS evidence, r.targetService AS targetService, 'REMOTE' AS bridgeType
         """)
     List<Map<String, Object>> findRemoteCallers(@Param("nodeId") String nodeId);
-
-    // ── 匹配输入的读取 ──
-
-    /** 提供方入口里参与匹配的那部分：HTTP（有动词和路径）与登记了契约的 RPC 入口、MQ 消费者。 */
-    @Query("""
-        MATCH (e:EntryPoint)
-        WHERE (e.entryType = 'HTTP' AND e.path IS NOT NULL)
-           OR (e.rpcSignature IS NOT NULL)
-           OR (e.entryType = 'MQ_CONSUMER')
-        RETURN e.projectPath AS projectPath, e.microService AS serviceName, e.entryType AS entryType,
-               e.entryId AS entryId, e.methodNodeId AS methodNodeId, e.httpMethod AS httpMethod,
-               e.path AS path, e.rpcSignature AS rpcSignature, e.rpcVersion AS rpcVersion,
-               e.rpcGroup AS rpcGroup, e.topic AS topic, e.entryKey AS entryKey
-        """)
-    List<Map<String, Object>> findMatchableEndpoints();
-
-    /** projectPath → 服务名（:Service 身份）。 */
-    @Query("MATCH (s:Service) WHERE s.serviceName IS NOT NULL RETURN s.projectPath AS projectPath, s.serviceName AS serviceName")
-    List<Map<String, Object>> findServiceNames();
 }

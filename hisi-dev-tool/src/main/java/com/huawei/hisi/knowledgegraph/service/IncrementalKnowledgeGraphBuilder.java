@@ -342,7 +342,9 @@ public class IncrementalKnowledgeGraphBuilder {
             kgb.storageService.saveMethodNodes(allRebuiltNodes);
             log.info("[IncRefresh] Java: {} method nodes rebuilt", allRebuiltNodes.size());
 
-            // 跨服务：入口点补服务身份/契约属性后保存；清掉被重建方法的旧出站调用再落新的
+            // 跨服务：实现共享 API 的变更文件补上继承来的 HTTP 入口；入口点补服务身份/契约属性后保存；
+            // 清掉被重建方法的旧出站调用再落新的
+            allEntryPoints.addAll(kgb.crossServiceFactService.inheritedEntries(xsSession));
             kgb.crossServiceFactService.annotateEntryPoints(allEntryPoints, xsSession);
             // Save entry points
             kgb.storageService.saveEntryPoints(allEntryPoints);

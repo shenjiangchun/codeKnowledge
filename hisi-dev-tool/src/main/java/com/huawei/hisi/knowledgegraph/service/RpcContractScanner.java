@@ -86,6 +86,16 @@ public class RpcContractScanner {
         public final Map<String, ClassOrInterfaceDeclaration> feignDeclarations = new HashMap<>();
         /** 已登记契约的编译单元（父接口可能来自另一个文件） */
         public final List<CompilationUnit> units = new ArrayList<>();
+        /**
+         * 跨项目的类声明注册表：类全限定名 → 声明。共享 API 常常是独立仓库（user-api / order-api），
+         * 提供方建图时父接口的源码不在本项目目录里；每次建图都把见过的声明登记进来，
+         * 全局重算时各项目的声明就都齐了。进程内存，重启后随各项目重建而重新累积。
+         */
+        public static final Map<String, ClassOrInterfaceDeclaration> GLOBAL_DECLARATIONS =
+                new java.util.concurrent.ConcurrentHashMap<>();
+        /** 类全限定名 → 该声明所在编译单元（补映射注解时要回查 import / 包名） */
+        public static final Map<String, CompilationUnit> GLOBAL_UNITS =
+                new java.util.concurrent.ConcurrentHashMap<>();
         /** 「Feign 接口.方法名」→ 声明该方法的接口全限定名（方法在父接口上时是父接口） */
         public final Map<String, String> feignMethodOwner = new HashMap<>();
         /** Feign 接口全限定名 → 父接口全限定名 */
@@ -103,6 +113,8 @@ public class RpcContractScanner {
         index.units.add(cu);
         cu.findAll(ClassOrInterfaceDeclaration.class).forEach(clazz -> {
             String fqn = qualifiedName(cu, clazz);
+            ContractIndex.GLOBAL_DECLARATIONS.put(fqn, clazz);
+            ContractIndex.GLOBAL_UNITS.put(fqn, cu);
 
             AnnotationExpr feign = annotation(clazz, "FeignClient");
             if (clazz.isInterface() && feign != null) {
@@ -153,6 +165,112 @@ public class RpcContractScanner {
         }
     }
 
+    /**
+     * 提供方实现类从父接口继承来的 HTTP 入口：{@code class UserController implements UserApi}，
+     * {@code @GetMapping("/{id}")} 声明在 UserApi 上。现有 createEntryPoints 只看方法自己的注解，
+     * 这类 Controller 在图里一个 HTTP 入口都没有。必须在全部文件登记完之后调用（父接口可能在别的文件）。
+     *
+     * @param nodeIdOf 与 Method 节点一致的 nodeId 计算函数
+     */
+    public List<com.huawei.hisi.neo4j.model.EntryPointNode> inheritedHttpEntries(
+            CompilationUnit cu, String projectPath, String filePath,
+            BiFunction<String, MethodDeclaration, String> nodeIdOf, ContractIndex index) {
+        List<com.huawei.hisi.neo4j.model.EntryPointNode> out = new ArrayList<>();
+        for (ClassOrInterfaceDeclaration clazz : cu.findAll(ClassOrInterfaceDeclaration.class)) {
+            if (clazz.isInterface()) continue;
+            String classFqn = qualifiedName(cu, clazz);
+            List<String[]> parents = new ArrayList<>();
+            for (ClassOrInterfaceType t : clazz.getImplementedTypes()) parents.add(new String[]{qualifiedType(cu, t), t.getNameAsString()});
+            for (ClassOrInterfaceType t : clazz.getExtendedTypes()) parents.add(new String[]{qualifiedType(cu, t), t.getNameAsString()});
+            if (parents.isEmpty()) continue;
+
+            // 沿父类型链收集「方法名/参数个数 → [动词, 父类型类级前缀 + 方法路径]」
+            Map<String, String[]> inherited = new HashMap<>();
+            collectInheritedMappings(parents, "", inherited, new HashSet<>(), index);
+            if (inherited.isEmpty()) continue;
+
+            for (MethodDeclaration m : clazz.getMethods()) {
+                boolean own = m.getAnnotations().stream().anyMatch(a -> a.getNameAsString().endsWith("Mapping"));
+                if (own) continue;
+                String[] mapping = inherited.get(m.getNameAsString() + "/" + m.getParameters().size());
+                if (mapping == null) continue;
+                // 提供方契约：这个实现方法「实现的是哪个接口的哪个方法」，按接口全限定名登记签名，
+                // 让消费方 Feign（继承同一个共享 API）能按全限定名精确对上，而不是只靠路径推定
+                RpcFacts.RpcContract contract = contractOfImplemented(m, mapping, parents, index);
+                if (contract != null) {
+                    contract.setProjectPath(projectPath);
+                    contract.setFilePath(filePath);
+                    contract.setMethodNodeId(nodeIdOf.apply(classFqn, m));
+                    index.index(contract);
+                }
+                // mapping[1] 是「父接口类级前缀 + 方法路径」，就是 Spring 对外暴露的路径；子类自己的类级前缀不参与
+                String path = mapping[1];
+                out.add(com.huawei.hisi.neo4j.model.EntryPointNode.builder()
+                        .entryId(projectPath + ":HTTP_" + classFqn + "." + m.getNameAsString())
+                        .entryType(com.huawei.hisi.neo4j.model.EntryPointNode.TYPE_HTTP)
+                        .entryKey(mapping[0] + " " + path)
+                        .entryInfo(null)
+                        .projectPath(projectPath)
+                        .methodNodeId(nodeIdOf.apply(classFqn, m))
+                        .build());
+            }
+        }
+        return out;
+    }
+
+    /**
+     * 实现方法 → 提供方契约：在父接口链上找到「声明了这个方法」的接口，签名 = 接口全限定名.方法名(接口方法的参数类型)。
+     * 参数类型按接口方法的声明解析（而不是实现类），与消费侧 Feign 的出站签名对齐。
+     */
+    private RpcFacts.RpcContract contractOfImplemented(MethodDeclaration impl, String[] mapping,
+                                                      List<String[]> parents, ContractIndex index) {
+        for (String[] parent : parents) {
+            String fqn = parent[0];
+            if (fqn == null) continue;
+            ClassOrInterfaceDeclaration decl = findDeclarationByFqn(fqn, index);
+            if (decl == null) continue;
+            for (MethodDeclaration pm : decl.getMethods()) {
+                if (!pm.getNameAsString().equals(impl.getNameAsString()) || pm.getParameters().size() != impl.getParameters().size()) continue;
+                CompilationUnit pcu = decl.findCompilationUnit().orElse(null);
+                String signature = RpcFacts.signatureOf(fqn, pm.getNameAsString(), paramTypes(pcu, pm));
+                return RpcFacts.RpcContract.builder()
+                        .className(qualifiedName(pcu, decl)).methodName(pm.getNameAsString())
+                        .interfaceName(fqn).rpcSignature(signature).protocol(PROTO_FEIGN)
+                        .version(mapping[0]).group(mapping[1]).line(pm.getBegin().map(x -> x.line).orElse(0))
+                        .build();
+            }
+            // 继续沿父接口的父接口找
+            List<String[]> grand = new ArrayList<>();
+            CompilationUnit pcu = decl.findCompilationUnit().orElse(null);
+            for (ClassOrInterfaceType t : decl.getImplementedTypes()) grand.add(new String[]{qualifiedType(pcu, t), t.getNameAsString()});
+            for (ClassOrInterfaceType t : decl.getExtendedTypes()) grand.add(new String[]{qualifiedType(pcu, t), t.getNameAsString()});
+            RpcFacts.RpcContract deeper = contractOfImplemented(impl, mapping, grand, index);
+            if (deeper != null) return deeper;
+        }
+        return null;
+    }
+
+    private void collectInheritedMappings(List<String[]> parents, String prefix, Map<String, String[]> out,
+                                          Set<String> seen, ContractIndex index) {
+        for (String[] parent : parents) {
+            String fqn = parent[0];
+            if (fqn == null || !seen.add(fqn)) continue;
+            ClassOrInterfaceDeclaration decl = findDeclarationByFqn(fqn, index);
+            if (decl == null) continue;
+            String parentPrefix = joinPath(prefix, classLevelMappingPath(fqn, index));
+            for (MethodDeclaration pm : decl.getMethods()) {
+                String verb = methodMappingVerb(pm), mpath = methodMappingPath(pm);
+                if ("ANY".equals(verb) && mpath.isEmpty() && !pm.getAnnotations().stream().anyMatch(a -> a.getNameAsString().endsWith("Mapping"))) continue;
+                out.putIfAbsent(pm.getNameAsString() + "/" + pm.getParameters().size(), new String[]{verb, joinPath(parentPrefix, mpath)});
+            }
+            List<String[]> grand = new ArrayList<>();
+            CompilationUnit pcu = decl.findCompilationUnit().orElse(null);
+            for (ClassOrInterfaceType t : decl.getImplementedTypes()) grand.add(new String[]{qualifiedType(pcu, t), t.getNameAsString()});
+            for (ClassOrInterfaceType t : decl.getExtendedTypes()) grand.add(new String[]{qualifiedType(pcu, t), t.getNameAsString()});
+            collectInheritedMappings(grand, parentPrefix, out, seen, index);
+        }
+    }
+
     /** 接口（含父接口链）上声明的全部方法。 */
     private List<MethodDeclaration> feignMethods(String ifaceFqn, ContractIndex index) {
         List<MethodDeclaration> out = new ArrayList<>();
@@ -179,7 +297,20 @@ public class RpcContractScanner {
                 if (qualifiedName(cu, c).equals(fqn)) return c;
             }
         }
-        return null;
+        // 父接口在别的项目里（共享 API 独立仓库）：查跨项目注册表
+        return ContractIndex.GLOBAL_DECLARATIONS.get(fqn);
+    }
+
+    /** 声明所在的编译单元：先查本项目，再查跨项目注册表。 */
+    private static CompilationUnit unitOf(ClassOrInterfaceDeclaration decl, ContractIndex index) {
+        CompilationUnit own = decl.findCompilationUnit().orElse(null);
+        if (own != null) return own;
+        return ContractIndex.GLOBAL_UNITS.get(qualifiedNameOf(decl));
+    }
+
+    private static String qualifiedNameOf(ClassOrInterfaceDeclaration decl) {
+        CompilationUnit cu = decl.findCompilationUnit().orElse(null);
+        return cu == null ? decl.getNameAsString() : qualifiedName(cu, decl);
     }
 
     /** 简单类名 → 全限定名（按 import 还原；还原不出原样返回）。 */

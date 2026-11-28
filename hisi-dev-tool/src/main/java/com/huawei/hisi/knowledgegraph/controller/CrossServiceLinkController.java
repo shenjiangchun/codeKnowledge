@@ -21,7 +21,7 @@ import java.util.Map;
 public class CrossServiceLinkController {
 
     private final CrossServiceLinkScheduler scheduler;
-    private final com.huawei.hisi.neo4j.repository.Neo4jRemoteCallRepository remoteCallRepository;
+    private final com.huawei.hisi.knowledgegraph.link.CrossServiceFactReader factReader;
 
     /** 全局重算（同步执行，返回匹配结果摘要）。 */
     @PostMapping("/relink")
@@ -32,6 +32,6 @@ public class CrossServiceLinkController {
     /** 按协议 × 置信度的边统计。 */
     @GetMapping("/stats")
     public ApiResponse<List<Map<String, Object>>> stats() {
-        return ApiResponse.success(remoteCallRepository.stats());
+        return ApiResponse.success(factReader.remoteCallStats());
     }
 }

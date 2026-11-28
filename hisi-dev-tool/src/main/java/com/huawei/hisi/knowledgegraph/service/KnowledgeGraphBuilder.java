@@ -594,7 +594,9 @@ public class KnowledgeGraphBuilder {
         }
         log.info("[Neo4j] 保存调用关系: {}", allCallRelations.size());
         storageService.saveCallRelations(allCallRelations);
-        // 跨服务：HTTP/Feign 入口点补上微服务名、拆开的动词/路径、context-path（匹配与展示都用）
+        // 跨服务：实现共享 API 的 Controller 补上继承来的 HTTP 入口；HTTP/Feign 入口点补上微服务名、
+        // 拆开的动词/路径、context-path（匹配与展示都用）
+        allEntryPoints.addAll(crossServiceFactService.inheritedEntries(xsSession));
         crossServiceFactService.annotateEntryPoints(allEntryPoints, xsSession);
         log.info("[Neo4j] 保存入口点: {}", allEntryPoints.size());
         storageService.saveEntryPoints(allEntryPoints);
@@ -1759,8 +1761,9 @@ public class KnowledgeGraphBuilder {
                         String methodLevelPath = extractMethodLevelPath(annotation);
                         // 拼接类级别和方法级别路径
                         String fullPath = combinePaths(classLevelPath, methodLevelPath);
-                        // 提取 HTTP 方法
+                        // 提取 HTTP 方法（@RequestMapping 读 method 属性）
                         String httpMethod = extractHttpMethod(annotation);
+                        if (httpMethod == null) httpMethod = extractHttpMethod(annotationName);
 
                         String entryKey = httpMethod + " " + fullPath;
 
