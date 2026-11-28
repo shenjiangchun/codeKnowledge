@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Document, Folder, Monitor, Shop, DataAnalysis, Setting, Cpu, MagicStick, Connection, User, Tools, ChatDotRound, HomeFilled } from '@element-plus/icons-vue'
+import { Document, Folder, Shop, DataAnalysis, Setting, Cpu, MagicStick, Connection, User, Tools, ChatDotRound, HomeFilled } from '@element-plus/icons-vue'
 import { useRoute } from 'vue-router'
 import { computed, reactive, watch } from 'vue'
 import type { Component } from 'vue'
@@ -7,7 +7,7 @@ import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
 
 // Define menu key type that matches availableMenus keys
-type MenuKey = 'log-analysis' | 'project-management' | 'claude-terminal' | 'prompt-config' | 'skill-market' | 'kg-skills-kit' | 'knowledge-graph' | 'architecture-diagnosis' | 'settings' | 'apm-debug' | 'ram' | 'ram-demand' | 'ram-chat' | 'merge-analysis' | 'workbench'
+type MenuKey = 'log-analysis' | 'project-management' | 'prompt-config' | 'skill-market' | 'kg-skills-kit' | 'knowledge-graph' | 'architecture-diagnosis' | 'settings' | 'apm-debug' | 'ram' | 'ram-demand' | 'ram-chat' | 'merge-analysis' | 'workbench'
 
 interface MenuItem {
   index: string
@@ -29,6 +29,12 @@ const baseMenuItems: MenuItem[] = [
     icon: HomeFilled,
     menuKey: 'workbench',
     groupLabel: '分析工具'
+  },
+  {
+    index: '/ram/chat',
+    title: 'Agent 会话',
+    icon: ChatDotRound,
+    menuKey: 'ram-chat' as MenuKey
   },
   {
     index: '/project',
@@ -73,23 +79,10 @@ const baseMenuItems: MenuItem[] = [
     groupLabel: 'AI Agent'
   },
   {
-    index: '/ram/chat',
-    title: 'RAM 对话',
-    icon: ChatDotRound,
-    menuKey: 'ram-chat' as MenuKey
-  },
-  {
     index: '/merge-analysis',
     title: '合入分析',
     icon: Connection,
     menuKey: 'merge-analysis'
-  },
-  {
-    index: '/claude-terminal',
-    title: 'Claude 终端',
-    icon: Monitor,
-    menuKey: 'claude-terminal',
-    groupLabel: '工具 & 市场'
   },
   {
     index: '/skill-market',

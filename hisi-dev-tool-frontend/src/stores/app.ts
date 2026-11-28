@@ -52,7 +52,6 @@ export const useAppStore = defineStore('app', () => {
   const availableMenus = computed(() => ({
     'project-management': true,
     'skill-market': true,
-    'claude-terminal': true,
     'search': projectSelected.value,
     'knowledge-graph': projectSelected.value,
     'architecture-diagnosis': projectSelected.value,

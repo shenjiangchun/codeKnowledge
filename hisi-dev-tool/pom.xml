@@ -217,14 +217,6 @@
             <version>3.6.10</version>
             <scope>test</scope>
         </dependency>
-
-        <!-- PTY4J：创建伪终端会话，对接本地 Claude CLI 进程 -->
-        <dependency>
-            <groupId>org.jetbrains.pty4j</groupId>
-            <artifactId>pty4j</artifactId>
-            <version>0.13.10</version>
-        </dependency>
-
         <!-- WebSocket 支持 -->
         <dependency>
             <groupId>org.springframework.boot</groupId>

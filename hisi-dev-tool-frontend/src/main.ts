@@ -11,7 +11,7 @@ import '@/styles/global.css'
 
 // 开发环境 Mock WebSocket 已禁用
 // MockWebSocket 仅用于 Dialog 组件的独立测试
-// 全局启用会拦截所有 WebSocket（包括 /ws/terminal），导致终端无法连接后端
+// 全局启用会拦截所有 WebSocket，导致实时通道无法连接后端
 // 如需测试 Dialog，请在 Dialog 组件内手动启用 Mock
 
 const app = createApp(App)

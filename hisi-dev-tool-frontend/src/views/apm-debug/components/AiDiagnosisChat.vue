@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref, computed, nextTick, onUnmounted } from 'vue'
 import { useApmStore } from '@/stores/apmStore'
-import { claudeApi } from '@/api/claude'
+import { agentChatApi } from '@/api/agentChat'
 import type { StreamCallbacks } from '@/types/session'
 import { renderMarkdown } from '@/utils/markdown'
 
@@ -339,7 +339,7 @@ async function sendMessage(prompt: string, displayText?: string): Promise<void> 
   }
 
   try {
-    await claudeApi.universalChat(
+    await agentChatApi.universalChat(
       {
         sessionId: sessionId.value || undefined,
         prompt,

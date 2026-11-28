@@ -1,7 +1,6 @@
 package com.huawei.hisi.config;
 
 import com.huawei.hisi.apm.handler.ApmWebSocketHandler;
-import com.huawei.hisi.handler.TerminalWebSocketHandler;
 import com.huawei.hisi.loganalysis.websocket.LogAnalysisWebSocketHandler;
 import com.huawei.hisi.loganalysis.websocket.LogFollowupWebSocketHandler;
 import com.huawei.hisi.ram.chat.RamChatWebSocketHandler;
@@ -32,7 +31,6 @@ import java.util.Arrays;
 @RequiredArgsConstructor
 public class WebSocketConfig implements WebSocketConfigurer {
 
-    private final TerminalWebSocketHandler terminalWebSocketHandler;
     private final ApmWebSocketHandler apmWebSocketHandler;
     private final RamChatWebSocketHandler ramChatWebSocketHandler;
     private final LogAnalysisWebSocketHandler logAnalysisWebSocketHandler;
@@ -50,11 +48,6 @@ public class WebSocketConfig implements WebSocketConfigurer {
     public void registerWebSocketHandlers(WebSocketHandlerRegistry registry) {
         // 解析允许的源列表
         String[] allowedOrigins = parseAllowedOrigins();
-
-        // 注册终端 WebSocket 处理器
-        registry.addHandler(terminalWebSocketHandler, "/ws/terminal")
-                .setAllowedOrigins(allowedOrigins)
-                .addInterceptors(new HttpSessionHandshakeInterceptor());
 
         // 注册 APM WebSocket 处理器
         registry.addHandler(apmWebSocketHandler, "/ws/apm")

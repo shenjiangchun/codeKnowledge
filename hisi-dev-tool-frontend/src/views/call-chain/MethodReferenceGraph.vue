@@ -130,7 +130,7 @@ import { ElMessage } from 'element-plus'
 import { ChatDotRound, Link } from '@element-plus/icons-vue'
 import { knowledgeGraphApi, type CallChainGraphData } from '@/api/knowledgeGraph'
 import { mergeCallChainGraphs, type MergedGraph } from './components/mergeGraphs'
-import { claudeApi } from '@/api/claude'
+import { agentChatApi } from '@/api/agentChat'
 import { useAppStore } from '@/stores/app'
 import { usePromptStore } from '@/stores/promptStore'
 import ChainChart from './components/ChainChart.vue'
@@ -403,7 +403,7 @@ const handleAIAnalysis = async () => {
       projectName: projectName.value
     }) + `\n\n分析方向: ${direction}\n入口方法数量: ${entryMethods.value.length}`
 
-    const sessionId = await claudeApi.universalChat(
+    await agentChatApi.universalChat(
       {
         prompt,
         scene: 'impact-analysis',
@@ -422,8 +422,8 @@ const handleAIAnalysis = async () => {
       }
     )
 
-    router.push({ name: 'ClaudeSession', query: { sessionId } })
-    ElMessage.success('已创建影响分析会话')
+    router.push({ name: 'RamChat' })
+    ElMessage.success('分析完成，可在 Agent 会话里继续追问')
   } catch (error) {
     ElMessage.error('创建分析会话失败')
   } finally {

@@ -899,14 +899,13 @@ import { listKgSchedules, createKgSchedule, updateKgSchedule } from '@/api/kg-sc
 import { projectGroupApi, type ProjectGroup } from '@/api/projectGroup'
 import type { RemoteProject, CreateRemoteProjectRequest, UpdateRemoteProjectRequest } from '@/types/remote-project'
 import { useAppStore } from '@/stores/app'
-import { useWorkspaceStore } from '@/stores/workspaceStore'
+import { ramChatApi } from '@/api/ramChat'
 import ProjectDirConfig from '@/components/ProjectDirConfig.vue'
 import GitOperations from '@/components/GitOperations.vue'
 import type { GitRepositoryInfo } from '@/types/callchain'
 
 const router = useRouter()
 const appStore = useAppStore()
-const workspaceStore = useWorkspaceStore()
 
 // 标准化路径格式（将反斜杠转换为正斜杠，与后端保持一致）
 const normalizePath = (path: string): string => {
@@ -1855,18 +1854,15 @@ const handleCodeAnalysis = async () => {
     const prompt = `分析以下 Git 提交:\n\n${commitInfos}`
     const workingDirectory = getProjectPath(selectedProjectForCommit.value)
 
-    // Create session via workspaceStore
-    const newSession = await workspaceStore.createSession('code-analysis', prompt, workingDirectory)
-
-    // Ensure the session is in the store before navigating
-    if (!workspaceStore.sessions.find(s => s.id === newSession.id)) {
-      workspaceStore.sessions.unshift(newSession)
-    }
-    workspaceStore.selectSession(newSession.id)
+    // 在内置 Agent 会话里开一轮项目绑定的提交分析（外部 Claude 终端已移除）
+    const newSession = await ramChatApi.createSession({
+      projectPaths: [workingDirectory],
+      projectName: workingDirectory,
+      initialQuestion: prompt
+    })
 
     commitDialogVisible.value = false
-    // Navigate with sessionId as query parameter
-    await router.push({ name: 'ClaudeTerminal', query: { sessionId: newSession.id } })
+    await router.push({ name: 'RamChatSession', params: { sid: newSession.sessionId } })
   } catch (error) {
     ElMessage.error('创建分析会话失败')
   } finally {
@@ -1888,17 +1884,15 @@ const handleImpactAnalysis = async () => {
     const prompt = `分析以下 Git 提交的影响范围:\n\n${commitInfos}`
     const workingDirectory = getProjectPath(selectedProjectForCommit.value)
 
-    // Create session via workspaceStore
-    const newSession = await workspaceStore.createSession('impact-analysis', prompt, workingDirectory)
-
-    // Ensure the session is in the store before navigating
-    if (!workspaceStore.sessions.find(s => s.id === newSession.id)) {
-      workspaceStore.sessions.unshift(newSession)
-    }
-    workspaceStore.selectSession(newSession.id)
+    // 在内置 Agent 会话里开一轮项目绑定的影响分析（外部 Claude 终端已移除）
+    const newSession = await ramChatApi.createSession({
+      projectPaths: [workingDirectory],
+      projectName: workingDirectory,
+      initialQuestion: prompt
+    })
 
     commitDialogVisible.value = false
-    await router.push({ name: 'ClaudeTerminal', query: { sessionId: newSession.id } })
+    await router.push({ name: 'RamChatSession', params: { sid: newSession.sessionId } })
   } catch (error) {
     ElMessage.error('创建分析会话失败')
   } finally {

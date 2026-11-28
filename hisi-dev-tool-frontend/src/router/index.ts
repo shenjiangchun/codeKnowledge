@@ -20,18 +20,6 @@ const routes: RouteRecordRaw[] = [
     meta: { title: 'APM 调试' }
   },
   {
-    path: '/claude-session',
-    name: 'ClaudeSession',
-    component: () => import('@/views/claude-session/ClaudeSession.vue'),
-    meta: { title: 'Claude 会话' }
-  },
-  {
-    path: '/claude-terminal',
-    name: 'ClaudeTerminal',
-    component: () => import('@/views/claude-terminal/ClaudeTerminal.vue'),
-    meta: { title: 'Claude 终端' }
-  },
-  {
     path: '/log-analysis',
     name: 'LogAnalysis',
     component: () => import('@/views/log-analysis/LogQuery.vue'),
@@ -171,13 +159,13 @@ const routes: RouteRecordRaw[] = [
     path: '/ram/chat',
     name: 'RamChat',
     component: () => import('@/views/ram/RamChatView.vue'),
-    meta: { title: 'RAM 对话' }
+    meta: { title: 'Agent 会话' }
   },
   {
     path: '/ram/chat/:sid',
     name: 'RamChatSession',
     component: () => import('@/views/ram/RamChatView.vue'),
-    meta: { title: 'RAM 对话' }
+    meta: { title: 'Agent 会话' }
   },
   {
     path: '/merge-analysis',

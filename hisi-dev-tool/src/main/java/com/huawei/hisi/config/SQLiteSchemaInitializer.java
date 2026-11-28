@@ -45,40 +45,6 @@ public class SQLiteSchemaInitializer {
             """);
 
         jdbcTemplate.execute("""
-            CREATE TABLE IF NOT EXISTS claude_session (
-                id                   TEXT PRIMARY KEY,
-                title                TEXT,
-                scene                TEXT,
-                status               TEXT DEFAULT 'active',
-                metadata             TEXT,
-                working_directory    TEXT,
-                claude_session_code  TEXT,
-                created_at INTEGER DEFAULT (strftime('%s','now')),
-                updated_at INTEGER DEFAULT (strftime('%s','now'))
-            )
-            """);
-
-        jdbcTemplate.execute("""
-            CREATE TABLE IF NOT EXISTS claude_message (
-                id         INTEGER PRIMARY KEY AUTOINCREMENT,
-                session_id TEXT NOT NULL REFERENCES claude_session(id),
-                role       TEXT NOT NULL,
-                content    TEXT NOT NULL,
-                created_at INTEGER DEFAULT (strftime('%s','now'))
-            )
-            """);
-
-        jdbcTemplate.execute("""
-            CREATE TABLE IF NOT EXISTS workspace_session (
-                id             TEXT PRIMARY KEY,
-                project_path   TEXT,
-                initial_prompt TEXT,
-                status         TEXT DEFAULT 'active',
-                created_at     INTEGER DEFAULT (strftime('%s','now'))
-            )
-            """);
-
-        jdbcTemplate.execute("""
             CREATE TABLE IF NOT EXISTS prompt_template (
                 template_key TEXT PRIMARY KEY,
                 name         TEXT NOT NULL,
