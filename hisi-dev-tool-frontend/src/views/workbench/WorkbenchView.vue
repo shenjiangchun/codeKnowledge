@@ -5,9 +5,11 @@
  * 单条待办的决策上下文用原型 A 的右侧抽屉（为什么重要 → 证据 → 建议 → 自动修复）。
  */
 import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { Monitor, Refresh, VideoPlay } from '@element-plus/icons-vue'
 import { workbenchApi } from '@/api/workbench'
+import { pendingItems, runningItems, type CenterItem } from '@/api/center'
 import { useWorkbenchStore } from '@/stores/workbench'
 import type { WorkbenchItem, WorkbenchFixRun } from '@/types/workbench'
 import SparkLine from './components/SparkLine.vue'
@@ -179,12 +181,33 @@ function openMonitor(item: WorkbenchItem | undefined, run?: WorkbenchFixRun) {
   monitor.value = { runId: target.id, item: owner }
 }
 
+// 待确认中心 / 运行托盘的聚合计数（后端 /api/center，覆盖修复、需求、合入、图谱、向量、日志）
+const router = useRouter()
+const centerPending = ref<CenterItem[]>([])
+const centerRunning = ref<CenterItem[]>([])
+const kindLabel = (k: CenterItem['kind']) => ({
+  'fix-run': '修复', 'ram-demand': '需求分析', 'ram-demand-clarify': '澄清', 'ram-demand-hitl': '节点确认',
+  merge: '合入', phase2: '精准定位', 'kg-task': '图谱', 'vector-task': '向量', 'log-report': '日志',
+}[k] ?? k)
+async function loadCenter() {
+  try {
+    const [p, r] = await Promise.all([pendingItems(), runningItems()])
+    centerPending.value = p
+    centerRunning.value = r
+  } catch { /* 聚合接口不可用时徽章保持上一次的值 */ }
+}
+function goTo(url: string) {
+  router.push(url)
+}
+
 // 有运行在途时定时刷新列表与总览：流水线条和待办状态跟着变（确认、完成、失败），不用手动点刷新
 let pollTimer: ReturnType<typeof setInterval> | undefined
 onMounted(() => {
   load()
+  loadCenter()
   pollTimer = setInterval(() => {
     if (activeRuns.value.length) store.load(true)
+    loadCenter()
   }, 5000)
 })
 onUnmounted(() => clearInterval(pollTimer))
@@ -198,6 +221,39 @@ onUnmounted(() => clearInterval(pollTimer))
         <span class="wb-sub">技术债清零 · {{ today }}</span>
       </div>
       <div class="wb-actions">
+        <el-popover placement="bottom" width="460" trigger="click">
+          <template #reference>
+            <el-badge :value="centerPending.length" :hidden="!centerPending.length" type="warning">
+              <el-button size="small">待确认</el-button>
+            </el-badge>
+          </template>
+          <div class="center-list">
+            <div v-for="it in centerPending" :key="it.kind + ':' + it.id" class="center-row">
+              <span class="center-kind">{{ kindLabel(it.kind) }}</span>
+              <span class="center-title" :title="it.title">{{ it.title }}</span>
+              <el-button v-if="it.url" link size="small" @click="goTo(it.url)">去处理</el-button>
+            </div>
+            <div v-if="!centerPending.length" class="wb-muted center-empty">没有卡在你这里的事</div>
+          </div>
+        </el-popover>
+        <el-popover placement="bottom" width="460" trigger="click">
+          <template #reference>
+            <el-badge :value="centerRunning.length" :hidden="!centerRunning.length">
+              <el-button size="small">运行中</el-button>
+            </el-badge>
+          </template>
+          <div class="center-list">
+            <div v-for="it in centerRunning" :key="it.kind + ':' + it.id" class="center-row">
+              <span class="center-kind">{{ kindLabel(it.kind) }}</span>
+              <span class="center-title" :title="it.title">{{ it.title }}</span>
+              <span v-if="it.status === 'QUEUED' && it.progress?.queuePosition" class="center-queue">
+                排队 {{ it.progress.queuePosition }}/{{ it.progress.queuedTotal }}
+              </span>
+              <el-button v-if="it.url" link size="small" @click="goTo(it.url)">查看</el-button>
+            </div>
+            <div v-if="!centerRunning.length" class="wb-muted center-empty">现在没有后台任务</div>
+          </div>
+        </el-popover>
         <el-button size="small" :loading="syncing" @click="sync">立即聚合</el-button>
         <el-button size="small" :icon="Refresh" :loading="loading" @click="load(true)">刷新</el-button>
       </div>
@@ -224,7 +280,7 @@ onUnmounted(() => clearInterval(pollTimer))
         <span class="m-label">在途修复</span>
         <b>{{ summary?.running ?? 0 }}</b>
         <span class="m-note" :class="{ warn: summary?.waiting }">
-          {{ summary?.waiting ? `${summary?.waiting} 个方案等你确认` : '全部自动推进中' }}
+          {{ summary?.waiting ? `${summary?.waiting} 个方案等你确认` : '全部自动推进中' }}<template v-if="summary?.queued"> · {{ summary?.queued }} 个排队中</template>
         </span>
       </div>
       <div class="m-ring" :style="{ background: `conic-gradient(#2563eb ${donePercent}%, #e5e7eb 0)` }">
@@ -477,3 +533,11 @@ input[type='checkbox'] { accent-color: #2563eb; }
 .tile b { font-size: 12px; color: #1d4ed8; font-variant-numeric: tabular-nums; }
 @keyframes blink { 50% { opacity: 0.25; } }
 </style>
+
+.center-list { max-height: 360px; overflow: auto; }
+.center-row { display: flex; align-items: center; gap: 8px; padding: 6px 2px; border-bottom: 1px dashed #e5e7eb; }
+.center-row:last-child { border-bottom: 0; }
+.center-kind { flex: none; font-size: 12px; color: #6b7280; }
+.center-title { flex: 1; min-width: 0; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.center-queue { flex: none; font-size: 12px; color: #b45309; }
+.center-empty { padding: 12px 2px; }

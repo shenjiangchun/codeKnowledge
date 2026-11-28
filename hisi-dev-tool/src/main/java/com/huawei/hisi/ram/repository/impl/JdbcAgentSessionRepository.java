@@ -246,6 +246,28 @@ public class JdbcAgentSessionRepository implements AgentSessionRepository {
         return jdbc.query(LIST_RECENT_BY_SESSION_TYPE_EXCLUDING_USER_SQL, mapper, sessionType, excludeUserId, limit);
     }
 
+    @Override
+    public List<AgentSession> listByStatusesAndSessionType(List<String> statuses, String sessionType, int limit) {
+        if (statuses == null || statuses.isEmpty()) {
+            return List.of();
+        }
+        String placeholders = String.join(",", java.util.Collections.nCopies(statuses.size(), "?"));
+        String sql = """
+                SELECT id, user_id, plan_id, status, current_node, step_count,
+                       last_checkpoint_event_id, cache_key, uuid, intent, project_paths, rerun_from_node,
+                       source_branch, target_branch, session_type,
+                       version, created_at, updated_at
+                FROM agent_session WHERE status IN (%s) AND session_type = ? ORDER BY updated_at DESC LIMIT ?
+                """.formatted(placeholders);
+        Object[] args = new Object[statuses.size() + 2];
+        for (int i = 0; i < statuses.size(); i++) {
+            args[i] = statuses.get(i);
+        }
+        args[statuses.size()] = sessionType;
+        args[statuses.size() + 1] = limit;
+        return jdbc.query(sql, mapper, args);
+    }
+
     private static SessionType parseSessionType(String value) {
         if (value == null || value.isBlank()) {
             return SessionType.DEMAND; // backward compatibility

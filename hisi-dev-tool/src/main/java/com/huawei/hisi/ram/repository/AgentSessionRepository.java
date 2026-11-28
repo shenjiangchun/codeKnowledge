@@ -28,6 +28,9 @@ public interface AgentSessionRepository {
 
     List<AgentSession> listRecentBySessionTypeExcludingUserId(String sessionType, String excludeUserId, int limit);
 
+    /** 按状态集合 + 会话类型取最近会话（待确认中心 / 运行托盘聚合用；status 列有索引）。 */
+    List<AgentSession> listByStatusesAndSessionType(List<String> statuses, String sessionType, int limit);
+
     /**
      * Optimistic-locking update. Returns the new version on success or empty when
      * the in-memory version no longer matches the stored row.

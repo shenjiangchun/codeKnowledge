@@ -63,20 +63,22 @@ public class RamPhase2V2Controller {
     private final Phase2AnalysisNode phase2AnalysisNode;
     private final AgentLlmClient llm;
     private final ExecutorService asyncExecutor;
-    private final Map<Long, Progress> progressBySession = new ConcurrentHashMap<>();
+    private final com.huawei.hisi.ram.service.Phase2ProgressRegistry progressRegistry;
 
     public RamPhase2V2Controller(SessionMappingService sessionMappingService,
                                  AgentSessionRepository sessionRepository,
                                  AgentEventRepository eventRepository,
                                  ObjectMapper objectMapper,
                                  Phase2AnalysisNode phase2AnalysisNode,
-                                 AgentLlmClient llm) {
+                                 AgentLlmClient llm,
+                                 com.huawei.hisi.ram.service.Phase2ProgressRegistry progressRegistry) {
         this.sessionMappingService = sessionMappingService;
         this.sessionRepository = sessionRepository;
         this.eventRepository = eventRepository;
         this.objectMapper = objectMapper;
         this.phase2AnalysisNode = phase2AnalysisNode;
         this.llm = llm;
+        this.progressRegistry = progressRegistry;
         this.asyncExecutor = Executors.newFixedThreadPool(2, r -> {
             Thread t = new Thread(r, "ram-phase2-v2-async");
             t.setDaemon(true);
@@ -90,6 +92,7 @@ public class RamPhase2V2Controller {
     public record Phase2V2ReportResponse(String status, Map<String, Object> summaryLayer, Map<String, Object> detailLayer) {}
 
     private record Progress(int chainsTotal, int chainsCompleted, String currentChain) {}
+
 
     // ─────────────────────────── start ───────────────────────────
 
@@ -148,7 +151,7 @@ public class RamPhase2V2Controller {
         String status = sessionRepository.findById(backendId)
                 .map(s -> s.getStatus() == null ? "UNKNOWN" : s.getStatus().name())
                 .orElse("UNKNOWN");
-        Progress p = progressBySession.get(backendId);
+        var p = progressRegistry.get(backendId);
         Map<String, Object> progress = new LinkedHashMap<>();
         progress.put("chainsTotal", p == null ? 1 : p.chainsTotal());
         progress.put("chainsCompleted", p == null ? 0 : p.chainsCompleted());
@@ -196,7 +199,7 @@ public class RamPhase2V2Controller {
 
             // 2. 链路拆分
             List<Chain> chains = splitChains(context);
-            progressBySession.put(backendId, new Progress(chains.size(), 0, chains.isEmpty() ? "无链路" : chains.get(0).name()));
+            progressRegistry.put(backendId, new com.huawei.hisi.ram.service.Phase2ProgressRegistry.Progress(chains.size(), 0, chains.isEmpty() ? "无链路" : chains.get(0).name()));
             log.info("[RAM][phase2-v2] split {} chains backendId={}", chains.size(), backendId);
             if (chains.isEmpty()) {
                 fail(backendId, "图谱未定位到任何调用链");
@@ -206,11 +209,11 @@ public class RamPhase2V2Controller {
             // 3. 逐链分析（串行；每链一次 pi 一次性结构化调用）
             int completed = 0;
             for (Chain chain : chains) {
-                progressBySession.put(backendId, new Progress(chains.size(), completed, chain.name()));
+                progressRegistry.put(backendId, new com.huawei.hisi.ram.service.Phase2ProgressRegistry.Progress(chains.size(), completed, chain.name()));
                 ChainResult r = analyzeChain(chain, question, context, backendId);
                 chain.result = r;
                 completed++;
-                progressBySession.put(backendId, new Progress(chains.size(), completed, chain.name()));
+                progressRegistry.put(backendId, new com.huawei.hisi.ram.service.Phase2ProgressRegistry.Progress(chains.size(), completed, chain.name()));
             }
 
             // 4. 分层合并
@@ -218,7 +221,7 @@ public class RamPhase2V2Controller {
             appendCheckpoint(backendId, merged);
             sessionRepository.updateStatus(backendId, SessionStatus.DONE);
             // 终态保留最终进度（不删）：status 接口在 DONE 后仍给出有意义的完成态
-            progressBySession.put(backendId, new Progress(chains.size(), chains.size(), "全部完成"));
+            progressRegistry.put(backendId, new com.huawei.hisi.ram.service.Phase2ProgressRegistry.Progress(chains.size(), chains.size(), "全部完成"));
             log.info("[RAM][phase2-v2] done backendId={} chains={} keys={}", backendId, chains.size(), merged.keySet());
         } catch (Exception e) {
             log.error("[RAM][phase2-v2] failed backendId={} error={}", backendId, e.getMessage(), e);
