@@ -4,6 +4,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.huawei.hisi.knowledgegraph.controller.KnowledgeGraphController;
 import com.huawei.hisi.model.ApiResponse;
 import com.huawei.hisi.neo4j.controller.SemanticSearchController;
+import com.huawei.hisi.ram.kg.KgMcpClient;
+import com.huawei.hisi.ram.kg.dto.RemoteDep;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springaicommunity.mcp.annotation.McpTool;
@@ -69,13 +71,22 @@ public class KgQueryMcpTools {
     private final McpToolSupport support;
     private final KnowledgeGraphController knowledgeGraphController;
     private final SemanticSearchController semanticSearchController;
+    /** 跨服务依赖（CALLS_REMOTE 弱依赖边）的读取 */
+    private final KgMcpClient kgClient;
 
     public KgQueryMcpTools(McpToolSupport support,
                            KnowledgeGraphController knowledgeGraphController,
-                           SemanticSearchController semanticSearchController) {
+                           SemanticSearchController semanticSearchController,
+                           KgMcpClient kgClient) {
         this.support = support;
         this.knowledgeGraphController = knowledgeGraphController;
         this.semanticSearchController = semanticSearchController;
+        this.kgClient = kgClient;
+    }
+
+    /** crossService 入参缺省时按开启处理：跨服务调用链是默认口径，只有明确传 false 才只看项目内。 */
+    private static boolean crossService(Boolean flag) {
+        return flag == null || flag;
     }
 
     // ==================== 项目发现 ====================
@@ -146,13 +157,14 @@ public class KgQueryMcpTools {
     // ==================== 根入口点与下游调用树 ====================
 
     @McpTool(name = "kg_root_entries",
-            description = "查询指定方法的上游信息（合并接口），返回 rootEntries（根入口点：Controller/MQ/Feign/定时任务等）和 directCallers（直接调用方，含 callType/callLine）")
+            description = "查询指定方法的上游信息（合并接口），返回 rootEntries（根入口点：Controller/MQ/Feign/定时任务等）和 directCallers（直接调用方，含 callType/callLine）。默认沿跨服务弱依赖边反查：别的微服务隔着 Feign/Dubbo/HTTP/MQ 调进来的入口和调用方也会返回，带 serviceName / crossService / confidence，services 是涉及的微服务。crossService 传 false 只看项目内。")
     public Object kgRootEntries(
             McpSyncRequestContext ctx,
             @McpToolParam(description = "类名（全限定名）", required = true) String className,
             @McpToolParam(description = "方法名", required = true) String methodName,
             @McpToolParam(description = "项目路径列表（必填），支持多项目同时查询", required = true) List<String> projectPaths,
             @McpToolParam(description = "单项目路径（兼容旧调用，优先使用 projectPaths）", required = false) String projectPath,
+            @McpToolParam(description = "是否沿跨服务弱依赖边反查（默认 true）：别的微服务调进来的入口与调用方也返回；false 只看项目内", required = false) Boolean crossService,
             @McpToolParam(description = "编程语言过滤（不传则查询全部语言）", required = false) Language language) {
         McpToolSupport.BothScope scope = support.resolveBoth(ctx, projectPaths, projectPath, true);
         if (!scope.isSet()) {
@@ -163,11 +175,11 @@ public class KgQueryMcpTools {
         }
         List<String> paths = effectivePaths(scope);
         return call("kg_root_entries",
-                () -> knowledgeGraphController.getRootEntries(className, methodName, null, paths));
+                () -> knowledgeGraphController.getRootEntries(className, methodName, null, paths, crossService(crossService)));
     }
 
     @McpTool(name = "kg_callees_tree",
-            description = "获取方法的完整下游调用树（含深度、循环检测），返回带层级的节点和边。比 kg_downstream 更结构化，适合生成调用链路图。需要 className + methodName。")
+            description = "获取方法的完整下游调用树（含深度、循环检测），返回带层级的节点和边。比 kg_downstream 更结构化，适合生成调用链路图。需要 className + methodName。默认带出跨服务调用：被调到的别的微服务的方法也在树里（节点带 serviceName / projectPath，边带 remote=true、confidence、targetService、protocol），进到被调服务后继续往下展开；crossService 传 false 只看项目内。")
     public Object kgCalleesTree(
             McpSyncRequestContext ctx,
             @McpToolParam(description = "类名（全限定名）", required = true) String className,
@@ -175,6 +187,7 @@ public class KgQueryMcpTools {
             @McpToolParam(description = "最大追踪深度，默认10", required = false) Integer maxDepth,
             @McpToolParam(description = "项目路径列表（必填），支持多项目同时查询", required = true) List<String> projectPaths,
             @McpToolParam(description = "单项目路径（兼容旧调用，优先使用 projectPaths）", required = false) String projectPath,
+            @McpToolParam(description = "是否沿跨服务弱依赖边继续展开（默认 true）；false 只看项目内", required = false) Boolean crossService,
             @McpToolParam(description = "编程语言过滤（不传则查询全部语言）", required = false) Language language) {
         McpToolSupport.BothScope scope = support.resolveBoth(ctx, projectPaths, projectPath, true);
         if (!scope.isSet()) {
@@ -186,40 +199,45 @@ public class KgQueryMcpTools {
         int depth = maxDepth == null ? DEFAULT_MAX_DEPTH : maxDepth;
         List<String> paths = effectivePaths(scope);
         return call("kg_callees_tree",
-                () -> knowledgeGraphController.getCalleesTree(className, methodName, null, paths, depth));
+                () -> knowledgeGraphController.getCalleesTree(className, methodName, null, paths, depth, crossService(crossService)));
     }
 
     // ==================== 入口点 ====================
 
     @McpTool(name = "kg_entry_points",
-            description = "获取项目的入口点列表，如Controller、定时任务、消息监听器、Feign Client等。可按 entryType 过滤，用于了解项目的对外 API 面和入口架构。")
+            description = "获取项目的入口点列表，如Controller、定时任务、消息监听器、Feign Client等。可按 entryType 过滤，用于了解项目的对外 API 面和入口架构。支持分页：page 从 1 开始，pageSize 默认 20、最大 200。")
     public Object kgEntryPoints(
             McpSyncRequestContext ctx,
             @McpToolParam(description = "入口点类型（可选，默认ALL）", required = false) EntryType entryType,
             @McpToolParam(description = "项目路径列表（必填），支持多项目同时查询", required = true) List<String> projectPaths,
             @McpToolParam(description = "单项目路径（兼容旧调用，优先使用 projectPaths）", required = false) String projectPath,
+            @McpToolParam(description = "页码，从 1 开始，默认 1", required = false) Integer page,
+            @McpToolParam(description = "每页条数，默认 20，最大 200", required = false) Integer pageSize,
             @McpToolParam(description = "编程语言过滤（不传则查询全部语言）", required = false) Language language) {
         McpToolSupport.BothScope scope = support.resolveBoth(ctx, projectPaths, projectPath, true);
         if (!scope.isSet()) {
             return McpToolSupport.scopeNotSet("kg_entry_points");
         }
-        // Node 版只在传了且不是 ALL 时才带 entryType；分页固定取第 1 页、每页 20 条（接口默认值，Node 版从不传分页）
+        // Node 版只在传了且不是 ALL 时才带 entryType；不传分页时取第 1 页、每页 20 条（接口默认值，与 Node 版一致）
         String type = entryType == null || entryType == EntryType.ALL ? null : entryType.name();
+        int pageNo = page == null || page < 1 ? 1 : page;
+        int size = pageSize == null || pageSize < 1 ? 20 : Math.min(pageSize, 200);
         List<String> paths = effectivePaths(scope);
         return call("kg_entry_points",
-                () -> knowledgeGraphController.getEntryPoints(null, paths, type, 1, 20));
+                () -> knowledgeGraphController.getEntryPoints(null, paths, type, pageNo, size));
     }
 
     // ==================== 调用链 ====================
 
     @McpTool(name = "kg_downstream",
-            description = "获取节点的下游调用链，从指定节点向下游追踪调用关系（BFS）。返回层级化的节点和边，含调用类型（DIRECT/LAMBDA）和循环检测。适合问\"这个方法调了什么\"。需要 nodeId。")
+            description = "获取节点的下游调用链，从指定节点向下游追踪调用关系（BFS）。返回层级化的节点和边，含调用类型（DIRECT/LAMBDA）和循环检测。适合问\"这个方法调了什么\"。需要 nodeId。默认带出跨服务调用（边 remote=true，callType 为协议，带 confidence / targetService）；crossService 传 false 只看项目内。")
     public Object kgDownstream(
             McpSyncRequestContext ctx,
             @McpToolParam(description = "节点ID", required = true) String nodeId,
             @McpToolParam(description = "最大追踪深度（可选，默认10）", required = false) Integer maxDepth,
             @McpToolParam(description = "项目路径列表（必填），支持多项目同时查询", required = true) List<String> projectPaths,
             @McpToolParam(description = "单项目路径（兼容旧调用，优先使用 projectPaths）", required = false) String projectPath,
+            @McpToolParam(description = "是否沿跨服务弱依赖边继续展开（默认 true）；false 只看项目内", required = false) Boolean crossService,
             @McpToolParam(description = "编程语言过滤（不传则查询全部语言）", required = false) Language language) {
         McpToolSupport.BothScope scope = support.resolveBoth(ctx, projectPaths, projectPath, true);
         if (!scope.isSet()) {
@@ -230,17 +248,73 @@ public class KgQueryMcpTools {
         }
         int depth = maxDepth == null ? DEFAULT_MAX_DEPTH : maxDepth;
         List<String> paths = effectivePaths(scope);
-        return call("kg_downstream", () -> knowledgeGraphController.getDownstreamCallChain(nodeId, null, paths, depth));
+        return call("kg_downstream",
+                () -> knowledgeGraphController.getDownstreamCallChain(nodeId, null, paths, depth, crossService(crossService)));
+    }
+
+    @McpTool(name = "kg_upstream",
+            description = "获取节点的上游调用链：从指定方法往上追溯调用方，一直到入口（节点 depth 为负值，越负越靠上）。适合问\"改了这个方法，哪些接口会受影响\"。默认带出跨服务调用：别的微服务隔着 Feign/Dubbo/HTTP/MQ 调进来的调用方也会被追溯，并沿调用方的调用链到它的入口（边 remote=true，带 confidence / targetService，节点带 serviceName）。需要 nodeId。")
+    public Object kgUpstream(
+            McpSyncRequestContext ctx,
+            @McpToolParam(description = "节点ID", required = true) String nodeId,
+            @McpToolParam(description = "最大追踪深度（可选，默认10）", required = false) Integer maxDepth,
+            @McpToolParam(description = "项目路径列表（必填），支持多项目同时查询", required = true) List<String> projectPaths,
+            @McpToolParam(description = "单项目路径（兼容旧调用，优先使用 projectPaths）", required = false) String projectPath,
+            @McpToolParam(description = "是否沿跨服务弱依赖边追溯（默认 true）；false 只看项目内", required = false) Boolean crossService,
+            @McpToolParam(description = "编程语言过滤（不传则查询全部语言）", required = false) Language language) {
+        McpToolSupport.BothScope scope = support.resolveBoth(ctx, projectPaths, projectPath, true);
+        if (!scope.isSet()) {
+            return McpToolSupport.scopeNotSet("kg_upstream");
+        }
+        if (nodeId == null) {
+            return McpToolSupport.error("kg_upstream", "缺少必填参数 nodeId");
+        }
+        int depth = maxDepth == null ? DEFAULT_MAX_DEPTH : maxDepth;
+        List<String> paths = effectivePaths(scope);
+        return call("kg_upstream",
+                () -> knowledgeGraphController.getUpstreamCallChain(nodeId, null, paths, depth, crossService(crossService)));
+    }
+
+    @McpTool(name = "kg_cross_service_deps",
+            description = "查询某个方法的跨服务依赖（机机接口调用，CALLS_REMOTE 弱依赖边）：它调出去的（direction=OUT）和调进来的（direction=IN）别的微服务的方法。每条带 protocol（FEIGN/DUBBO/GRPC/HTTP/MQ）、confidence（EXACT=契约全限定名精确匹配 / INFERRED=服务名+路径推定 / AMBIGUOUS=多候选 / UNRESOLVED=目标未解析，external=true 表示是占位节点）、targetService、targetEndpoint、evidence。评估跨服务影响时 EXACT 可直接采信，INFERRED/AMBIGUOUS 需人工确认。")
+    public Object kgCrossServiceDeps(
+            McpSyncRequestContext ctx,
+            @McpToolParam(description = "节点ID", required = true) String nodeId,
+            @McpToolParam(description = "项目路径列表，用于确定查询范围", required = true) List<String> projectPaths,
+            @McpToolParam(description = "单项目路径（兼容旧调用，优先使用 projectPaths）", required = false) String projectPath,
+            @McpToolParam(description = "方向过滤：OUT=只看它调出去的，IN=只看调进来的；不传=全部", required = false) String direction,
+            @McpToolParam(description = "编程语言过滤（不传则查询全部语言）", required = false) Language language) {
+        McpToolSupport.BothScope scope = support.resolveBoth(ctx, projectPaths, projectPath, true);
+        if (!scope.isSet()) {
+            return McpToolSupport.scopeNotSet("kg_cross_service_deps");
+        }
+        if (nodeId == null) {
+            return McpToolSupport.error("kg_cross_service_deps", "缺少必填参数 nodeId");
+        }
+        return call("kg_cross_service_deps", () -> {
+            List<RemoteDep> deps = kgClient.crossServiceDeps(nodeId);
+            if ("OUT".equalsIgnoreCase(direction) || "IN".equalsIgnoreCase(direction)) {
+                deps = deps.stream().filter(d -> direction.equalsIgnoreCase(d.direction())).toList();
+            }
+            Map<String, Object> out = new LinkedHashMap<>();
+            out.put("nodeId", nodeId);
+            out.put("deps", deps);
+            out.put("outCount", deps.stream().filter(d -> "OUT".equals(d.direction())).count());
+            out.put("inCount", deps.stream().filter(d -> "IN".equals(d.direction())).count());
+            out.put("exactCount", deps.stream().filter(d -> "EXACT".equals(d.confidence())).count());
+            return out;
+        });
     }
 
     @McpTool(name = "kg_affecting",
-            description = "获取影响指定方法的上游调用链，找出哪些代码会影响到当前节点。反向追踪调用方，适合问\"改了这方法会影响谁\"。需要 className + methodName。")
+            description = "获取影响指定方法的上游调用链，找出哪些代码会影响到当前节点。反向追踪调用方，适合问\"改了这方法会影响谁\"。需要 className + methodName。默认跨服务：别的微服务里隔着机机接口调进来的入口也算受影响（每个结果带 projectPath / services，节点带 serviceName）；crossService 传 false 只看项目内。")
     public Object kgAffecting(
             McpSyncRequestContext ctx,
             @McpToolParam(description = "类名（全限定名）", required = true) String className,
             @McpToolParam(description = "方法名", required = true) String methodName,
             @McpToolParam(description = "项目路径列表（必填），支持多项目同时查询", required = true) List<String> projectPaths,
             @McpToolParam(description = "单项目路径（兼容旧调用，优先使用 projectPaths）", required = false) String projectPath,
+            @McpToolParam(description = "是否沿跨服务弱依赖边反查（默认 true）；false 只看项目内", required = false) Boolean crossService,
             @McpToolParam(description = "编程语言过滤（不传则查询全部语言）", required = false) Language language) {
         McpToolSupport.BothScope scope = support.resolveBoth(ctx, projectPaths, projectPath, true);
         if (!scope.isSet()) {
@@ -251,7 +325,7 @@ public class KgQueryMcpTools {
         }
         List<String> paths = effectivePaths(scope);
         return call("kg_affecting",
-                () -> knowledgeGraphController.getCallChainsAffecting(className, methodName, null, paths));
+                () -> knowledgeGraphController.getCallChainsAffecting(className, methodName, null, paths, crossService(crossService)));
     }
 
     // ==================== 混合检索 ====================

@@ -113,9 +113,10 @@ public class CrossServiceLinkScheduler {
                     + " UNRESOLVED=" + r.byConfidence().getOrDefault("UNRESOLVED", 0)
                     + " degraded=" + r.degraded() + " deleted=" + r.deleted();
             if (task != null) {
-                taskRepository.updateCompleted(task.getId(), 100, r.matched() + r.unresolved(), r.matched(), r.unresolved());
-                task.setErrorMessage(detail);
-                taskRepository.save(task);
+                // 写进去的边都算成功（没对上的也落了占位边，不算任务失败）；分布写进说明列做展示
+                int written = r.matched() + r.unresolved();
+                taskRepository.updateCompleted(task.getId(), 100, written, written, 0);
+                taskRepository.updateErrorMessage(task.getId(), detail);
             }
             log.info("[XService] 全局重连完成: {}", detail);
             return Map.of("status", "DONE", "trigger", trigger, "matched", r.matched(), "unresolved", r.unresolved(),

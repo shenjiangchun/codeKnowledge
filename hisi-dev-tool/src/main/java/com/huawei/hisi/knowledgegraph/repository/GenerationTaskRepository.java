@@ -135,6 +135,14 @@ public class GenerationTaskRepository {
     }
 
     /**
+     * 只更新说明列，不碰状态与计数：给「把结果摘要写进 error_message 做展示」的任务用。
+     * 不要为了写说明再 {@link #save} 一遍任务实体——内存里的实体还是插入时的状态，会把刚写好的完成状态覆盖回去。
+     */
+    public int updateErrorMessage(Long id, String message) {
+        return jdbcTemplate.update("UPDATE generation_task SET error_message = ? WHERE id = ?", message, id);
+    }
+
+    /**
      * Update progress counters (for in-progress tasks).
      */
     public int updateProgress(Long id, int progress, int successCount, int failCount) {
