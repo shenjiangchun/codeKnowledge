@@ -528,11 +528,6 @@ export const knowledgeGraphApi = {
       projectPath
     })
   },
-
-  crossServiceBuild(projectPaths: string[]) {
-    return request.post<{ taskId: number }>('/knowledge-graph/cross-service/build', { projectPaths })
-  },
-
   refresh(projectPath: string) {
     return request.post<{
       projectPath: string

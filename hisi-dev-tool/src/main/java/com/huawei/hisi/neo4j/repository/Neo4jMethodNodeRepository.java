@@ -1394,108 +1394,6 @@ public interface Neo4jMethodNodeRepository extends Neo4jRepository<MethodNode, S
         Integer callLine
     ) {}
 
-    // ==================== Cross-Service Linking (HttpRestLinkStrategy) ====================
-
-    /**
-     * Outbound HTTP call projection for cross-service linking.
-     */
-    interface OutboundHttpCall {
-        String getCallerNodeId();
-        String getCallerProjectPath();
-        String getTargetEndpoint();
-        String getHttpMethod();
-        Integer getCallLine();
-    }
-
-    /**
-     * HTTP entry point projection for cross-service linking.
-     */
-    interface HttpEntryInfo {
-        String getEntryKey();
-        String getMethodNodeId();
-        String getProjectPath();
-    }
-
-    /**
-     * Find outbound HTTP calls within the given project paths.
-     */
-    @Query("""
-        MATCH (caller:Method)-[r:CALLS]->(callee:Method)
-        WHERE caller.projectPath IN $projectPaths
-        AND r.bridgeType IN ['HTTP', 'FEIGN']
-        AND r.targetEndpoint IS NOT NULL
-        RETURN caller.nodeId AS callerNodeId,
-               caller.projectPath AS callerProjectPath,
-               r.targetEndpoint AS targetEndpoint,
-               r.callType AS httpMethod,
-               r.callLine AS callLine
-        """)
-    List<OutboundHttpCall> findOutboundHttpCalls(@Param("projectPaths") List<String> projectPaths);
-
-    /**
-     * Find HTTP entry points within the given project paths.
-     */
-    @Query("""
-        MATCH (entry:EntryPoint)
-        WHERE entry.projectPath IN $projectPaths
-        AND entry.entryType IN ['HTTP', 'FASTAPI_ROUTE', 'FLASK_ROUTE', 'DJANGO_URL']
-        AND entry.methodNodeId IS NOT NULL
-        RETURN entry.entryKey AS entryKey,
-               entry.methodNodeId AS methodNodeId,
-               entry.projectPath AS projectPath
-        """)
-    List<HttpEntryInfo> findHttpEntries(@Param("projectPaths") List<String> projectPaths);
-
-    // ==================== Cross-Service Linking (MqLinkStrategy) ====================
-
-    /**
-     * MQ producer call projection for cross-service linking.
-     */
-    interface MqProducerCall {
-        String getCallerNodeId();
-        String getCallerProjectPath();
-        String getTopic();
-        Integer getCallLine();
-    }
-
-    /**
-     * MQ consumer entry point projection for cross-service linking.
-     */
-    interface MqConsumerEntry {
-        String getEntryKey();
-        String getMethodNodeId();
-        String getProjectPath();
-    }
-
-    /**
-     * Find MQ producer calls within the given project paths.
-     */
-    @Query("""
-        MATCH (caller:Method)-[r:CALLS]->(callee:Method)
-        WHERE caller.projectPath IN $projectPaths
-        AND r.bridgeType = 'MQ'
-        AND r.targetEndpoint IS NOT NULL
-        RETURN caller.nodeId AS callerNodeId,
-               caller.projectPath AS callerProjectPath,
-               r.targetEndpoint AS topic,
-               r.callLine AS callLine
-        """)
-    List<MqProducerCall> findMqProducerCalls(@Param("projectPaths") List<String> projectPaths);
-
-    /**
-     * Find MQ consumer entry points within the given project paths.
-     */
-    @Query("""
-        MATCH (entry:EntryPoint)
-        WHERE entry.projectPath IN $projectPaths
-        AND entry.entryType = 'MQ_CONSUMER'
-        AND entry.methodNodeId IS NOT NULL
-        RETURN entry.entryKey AS entryKey,
-               entry.methodNodeId AS methodNodeId,
-               entry.projectPath AS projectPath
-        """)
-    List<MqConsumerEntry> findMqConsumerEntries(@Param("projectPaths") List<String> projectPaths);
-
     /**
      * 向量搜索结果 DTO (包含方法节点和相似度分数)
      * 注意：不包含 descriptionEmbedding/codeEmbedding 字段，避免 Spring Data Neo4j
@@ -1901,19 +1799,6 @@ public interface Neo4jMethodNodeRepository extends Neo4jRepository<MethodNode, S
         @Param("projectPaths") List<String> projectPaths,
         @Param("keyword") String keyword
     );
-
-    /**
-     * 删除指定项目路径之间的跨服务调用关系
-     * 匹配 :CALLS 关系中 callType='EXTERNAL_CALL' 的边（由 LinkStrategy 创建）
-     */
-    @Query("""
-        MATCH (a:Method)-[r:CALLS]->(b:Method)
-        WHERE a.projectPath IN $projectPaths AND b.projectPath IN $projectPaths
-          AND r.callType = 'EXTERNAL_CALL'
-        DELETE r
-        RETURN count(r) AS deleted
-        """)
-    long deleteExternalCallsBetween(@Param("projectPaths") List<String> projectPaths);
 
     // ==================== 批量多项目查询（N+1 优化） ====================
 

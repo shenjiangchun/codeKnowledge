@@ -405,6 +405,7 @@ public class Neo4jStorageService implements KnowledgeGraphStorageService {
                 map.put("rpcSignature", e.getRpcSignature());
                 map.put("rpcVersion", e.getRpcVersion());
                 map.put("rpcGroup", e.getRpcGroup());
+                map.put("topic", e.getTopic());
                 return map;
             })
             .toList();

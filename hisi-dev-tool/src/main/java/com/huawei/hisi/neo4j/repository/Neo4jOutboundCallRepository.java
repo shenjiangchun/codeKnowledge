@@ -52,6 +52,19 @@ public interface Neo4jOutboundCallRepository extends Neo4jRepository<com.huawei.
         """)
     void deleteByCallerMethodIds(@Param("methodNodeIds") List<String> methodNodeIds);
 
+    /** 全部出站调用（投影；全局重算用）。 */
+    @Query("""
+        MATCH (o:OutboundCall)
+        RETURN o.outboundId AS outboundId, o.projectPath AS projectPath,
+               o.callerMethodNodeId AS callerMethodNodeId, o.callerClassName AS callerClassName,
+               o.callerMethodName AS callerMethodName, o.protocol AS protocol,
+               o.targetInterface AS targetInterface, o.targetMethod AS targetMethod,
+               o.paramTypes AS paramTypes, o.version AS version, o.group AS group,
+               o.targetServiceName AS targetServiceName, o.httpMethod AS httpMethod,
+               o.path AS path, o.topic AS topic, o.callLine AS callLine, o.evidence AS evidence
+        """)
+    List<Map<String, Object>> findAllProjected();
+
     /** 某项目全部出站调用（投影）。 */
     @Query("""
         MATCH (o:OutboundCall) WHERE o.projectPath IN $projectPaths

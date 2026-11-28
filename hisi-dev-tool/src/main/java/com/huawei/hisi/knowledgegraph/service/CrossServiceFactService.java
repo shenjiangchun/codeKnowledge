@@ -140,6 +140,14 @@ public class CrossServiceFactService {
         for (com.huawei.hisi.neo4j.model.EntryPointNode e : entryPoints) {
             boolean http = com.huawei.hisi.neo4j.model.EntryPointNode.TYPE_HTTP.equals(e.getEntryType());
             boolean feign = com.huawei.hisi.neo4j.model.EntryPointNode.TYPE_FEIGN_CLIENT.equals(e.getEntryType());
+            if (com.huawei.hisi.neo4j.model.EntryPointNode.TYPE_MQ_CONSUMER.equals(e.getEntryType())) {
+                // entryKey 形如 "MQ:com.x.Listener:onOrder:order-events"：topic 是最后一个冒号之后的部分
+                String key = e.getEntryKey() == null ? "" : e.getEntryKey();
+                int c = key.lastIndexOf(':');
+                e.setTopic(c >= 0 && c < key.length() - 1 ? key.substring(c + 1).trim() : null);
+                e.setMicroService(serviceName);
+                continue;
+            }
             if (!http && !feign) continue;
             e.setMicroService(serviceName);
             // entryKey 形如 "GET /users/{id}"（Feign 为 "svc|GET /users/{id}"）

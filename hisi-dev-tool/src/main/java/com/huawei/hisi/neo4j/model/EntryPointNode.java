@@ -146,6 +146,12 @@ public class EntryPointNode {
     @Property("rpcGroup")
     private String rpcGroup;
 
+    /**
+     * MQ 消费者的 topic（RabbitMQ 为 exchange|queue）；从 entryKey 拆出，跨服务按 topic 精确匹配
+     */
+    @Property("topic")
+    private String topic;
+
     public static final String TYPE_HTTP = "HTTP";
     public static final String TYPE_SCHEDULED = "SCHEDULED";
     public static final String TYPE_MQ_CONSUMER = "MQ_CONSUMER";

@@ -1111,12 +1111,6 @@ const handleFullGenerate = async () => {
     // 立即刷新状态并开始轮询
     startPolling()
     startVectorPolling()
-    // 提示用户：全量生成会清除跨服务依赖关系
-    if (selectedProjectNames.value.length > 1) {
-      setTimeout(() => {
-        ElMessage.warning('全量生成完成后，请到项目管理页重新执行「跨服务依赖构建」以恢复跨项目调用关系')
-      }, 1500)
-    }
   } catch (error) {
     console.error('[KnowledgeGraph] Failed to start generate task:', error)
     ElMessage.error('启动生成任务失败')

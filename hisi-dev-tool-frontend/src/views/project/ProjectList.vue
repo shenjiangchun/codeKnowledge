@@ -74,14 +74,6 @@
                 克隆项目
               </el-button>
               <el-button
-                type="warning"
-                @click="handleCrossServiceBuild"
-                :disabled="selectedProjectsWithKg.length < 2"
-                :loading="crossServiceBuilding"
-              >
-                跨服务依赖构建 ({{ selectedProjectsWithKg.length }})
-              </el-button>
-              <el-button
                 type="primary"
                 @click="handleConfirmMultiSelect"
                 :disabled="selectedProjects.length === 0"
@@ -284,14 +276,6 @@
               <el-button @click="openGlossaryDialogForRemote">
                 <el-icon><EditPen /></el-icon>
                 术语配置
-              </el-button>
-              <el-button
-                type="warning"
-                @click="handleCrossServiceBuildRemote"
-                :disabled="selectedRemoteProjectsWithKg.length < 2"
-                :loading="crossServiceBuilding"
-              >
-                跨服务依赖构建 ({{ selectedRemoteProjectsWithKg.length }})
               </el-button>
               <el-button
                 type="success"
@@ -2137,7 +2121,6 @@ const handleArchitectureAnalysis = async (row: GitRepositoryInfo) => {
 // ============================================================
 const selectedProjects = ref<GitRepositoryInfo[]>([])
 const selectedRemoteProjects = ref<RemoteProject[]>([])
-const crossServiceBuilding = ref(false)
 
 /** 确认多选：将表格勾选的项目设置为全局选中 */
 function handleConfirmMultiSelect() {
@@ -2180,28 +2163,6 @@ const openGlossaryDialogForRemote = () => {
   if (glossaryProjectPath.value) loadGlossaryTerms()
 }
 
-// 跨服务构建 — 远端项目
-const selectedRemoteProjectsWithKg = computed(() =>
-  selectedRemoteProjects.value.filter((p: RemoteProject) => {
-    if (p.cloneStatus !== 'CLONED') return false
-    const status = knowledgeGraphStatusMap.value[normalizePath(p.localPath)]
-    return status && (status.status === 'generated' || status.status === 'completed')
-  })
-)
-
-const handleCrossServiceBuildRemote = async () => {
-  crossServiceBuilding.value = true
-  try {
-    const paths = selectedRemoteProjectsWithKg.value.map((p: RemoteProject) => normalizePath(p.localPath))
-    await knowledgeGraphApi.crossServiceBuild(paths)
-    ElMessage.success('跨服务依赖构建完成')
-  } catch {
-    ElMessage.error('跨服务依赖构建失败')
-  } finally {
-    crossServiceBuilding.value = false
-  }
-}
-
 // 批量生成图谱 — 远端项目
 const selectedRemoteClonedProjects = computed(() =>
   selectedRemoteProjects.value.filter((p: RemoteProject) => p.cloneStatus === 'CLONED')
@@ -2219,13 +2180,6 @@ const handleBatchGenerateKGRemote = async () => {
   genArchitecture.value = true
   generateDialogVisible.value = true
 }
-
-const selectedProjectsWithKg = computed(() =>
-  selectedProjects.value.filter(p => {
-    const status = knowledgeGraphStatusMap.value[normalizePath(p.path)]
-    return status && (status.status === 'generated' || status.status === 'completed')
-  })
-)
 
 const batchGeneratingKG = ref(false)
 
@@ -2271,19 +2225,6 @@ const doBatchGenerateKG = async () => {
     ElMessage.error(`批量生成入队失败: ${error.message || error}`)
   } finally {
     batchGeneratingKG.value = false
-  }
-}
-
-async function handleCrossServiceBuild() {
-  crossServiceBuilding.value = true
-  try {
-    const paths = selectedProjectsWithKg.value.map(p => p.path)
-    await knowledgeGraphApi.crossServiceBuild(paths)
-    ElMessage.success('跨服务依赖构建完成')
-  } catch (e: unknown) {
-    ElMessage.error('跨服务依赖构建失败')
-  } finally {
-    crossServiceBuilding.value = false
   }
 }
 

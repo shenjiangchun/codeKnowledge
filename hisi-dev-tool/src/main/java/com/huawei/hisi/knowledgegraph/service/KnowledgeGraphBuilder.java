@@ -1794,9 +1794,15 @@ public class KnowledgeGraphBuilder {
                     // 3. MQ 消费者入口点
                     else if (annotationName.equals("RabbitListener") ||
                              annotationName.equals("KafkaListener") ||
-                             annotationName.equals("RocketMQMessageListener")) {
+                             annotationName.equals("RocketMQMessageListener") ||
+                             annotationName.equals("JmsListener") ||
+                             annotationName.equals("StreamListener")) {
 
+                        // topic 解析不出（常量引用、SpEL）时退回方法全名：入口仍可被查到，只是不参与跨服务按 topic 匹配
                         String topic = extractTopicFromAnnotation(annotation);
+                        if (topic == null || topic.isBlank()) {
+                            topic = className + "." + method.getNameAsString();
+                        }
                         String entryKey = "MQ:" + className + "." + method.getNameAsString() + ":" + topic;
 
                         String entryId = projectPath + ":MQ_" + className + "." + method.getNameAsString();
@@ -2141,25 +2147,31 @@ public class KnowledgeGraphBuilder {
     }
 
     /**
-     * 从注解提取 Topic
+     * 从注解提取 Topic：认 Kafka 的 topics、RocketMQ 的 topic、RabbitMQ 的 queues、以及单成员写法；
+     * 数组取第一个；解析不出返回 null（调用方跳过，不把注解原文当 topic 落库）。
      */
     protected String extractTopicFromAnnotation(com.github.javaparser.ast.expr.AnnotationExpr annotation) {
-        if (annotation instanceof com.github.javaparser.ast.expr.SingleMemberAnnotationExpr) {
-            com.github.javaparser.ast.expr.SingleMemberAnnotationExpr singleMember =
-                (com.github.javaparser.ast.expr.SingleMemberAnnotationExpr) annotation;
-            return singleMember.getMemberValue().toString().replace("\"", "");
-        } else if (annotation instanceof com.github.javaparser.ast.expr.NormalAnnotationExpr) {
-            com.github.javaparser.ast.expr.NormalAnnotationExpr normalAnnotation =
-                (com.github.javaparser.ast.expr.NormalAnnotationExpr) annotation;
+        if (annotation instanceof com.github.javaparser.ast.expr.SingleMemberAnnotationExpr singleMember) {
+            return firstLiteral(singleMember.getMemberValue());
+        } else if (annotation instanceof com.github.javaparser.ast.expr.NormalAnnotationExpr normalAnnotation) {
             for (com.github.javaparser.ast.expr.MemberValuePair pair : normalAnnotation.getPairs()) {
-                if (pair.getNameAsString().equals("queues") ||
-                    pair.getNameAsString().equals("topics") ||
-                    pair.getNameAsString().equals("value")) {
-                    return pair.getValue().toString().replace("\"", "").replace("{", "").replace("}", "");
+                String name = pair.getNameAsString();
+                if (name.equals("queues") || name.equals("topics") || name.equals("topic") || name.equals("value")) {
+                    String topic = firstLiteral(pair.getValue());
+                    if (topic != null && !topic.isBlank()) return topic;
                 }
             }
         }
-        return annotation.toString();
+        return null;
+    }
+
+    /** 注解值 → 字符串：字面量去引号，数组取首个元素，其它（常量引用、SpEL）返回 null。 */
+    private static String firstLiteral(com.github.javaparser.ast.expr.Expression value) {
+        if (value instanceof com.github.javaparser.ast.expr.StringLiteralExpr s) return s.getValue();
+        if (value instanceof com.github.javaparser.ast.expr.ArrayInitializerExpr arr && !arr.getValues().isEmpty()) {
+            return firstLiteral(arr.getValues().get(0));
+        }
+        return null;
     }
 
     /**
