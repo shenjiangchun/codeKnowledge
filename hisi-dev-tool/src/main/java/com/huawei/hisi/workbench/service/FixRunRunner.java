@@ -58,6 +58,9 @@ public class FixRunRunner {
     /** 一个运行终态落库后回调（FixRunService 借此触发排队排水） */
     private volatile Consumer<Long> onRunFinished = id -> { };
 
+    /** 一个运行停进方案确认（执行槽位释放）后回调（FixRunService 借此触发排队排水） */
+    private volatile Consumer<Long> onConfirmParked = id -> { };
+
     private final ExecutorService pool;
 
     public FixRunRunner(WorkbenchRepository workbenchRepository,
@@ -100,6 +103,11 @@ public class FixRunRunner {
     /** 排队排水的钩子：FixRunService 在构造后注入。 */
     public void setOnRunFinished(Consumer<Long> onRunFinished) {
         this.onRunFinished = onRunFinished == null ? id -> { } : onRunFinished;
+    }
+
+    /** 停进方案确认（槽位释放）的钩子：FixRunService 在构造后注入。 */
+    public void setOnConfirmParked(Consumer<Long> onConfirmParked) {
+        this.onConfirmParked = onConfirmParked == null ? id -> { } : onConfirmParked;
     }
 
     /** 阶段链（来自统一声明的 wb-autofix 工作流）；回退目标（回归/E2E 失败回到开发）。 */
@@ -189,8 +197,14 @@ public class FixRunRunner {
                     case StageHandler.StageOutcome.WAIT -> {
                         events.checkpoint(run.getSessionId(), stageKey, outcome.output() == null ? Map.of() : outcome.output());
                         events.nodeComplete(run.getSessionId(), stageKey, Map.of());
+                        // 方案生成期间用户可能已经请求中止：先看取消标记，别再停进去等人确认
+                        if (cancelRegistry.isCurrentCancelled()) {
+                            throw new AgentFlowCancelledException();
+                        }
                         // 停在方案确认：状态落库后线程直接退出（不占执行线程），确认/驳回时由 FixRunService 重新提交
                         pauseForConfirm(run, item);
+                        // 执行槽位释放：让排队中的运行补位
+                        onConfirmParked.accept(run.getId());
                         return;
                     }
                     case StageHandler.StageOutcome.RETRY -> {

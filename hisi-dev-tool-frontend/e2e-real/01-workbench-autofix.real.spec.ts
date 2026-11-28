@@ -35,7 +35,10 @@ test('技术债看板聚合待办，自动修复流在监视器里确认方案�
 
   const targetRow = ITEM_TITLE
     ? page.locator('tbody tr', { hasText: ITEM_TITLE }).first()
-    : projectRows.filter({ hasText: '2026-11-27 10:00:00.000' }).first()
+    : projectRows
+        // 同一日志行历史重跑会产生多条 DONE 记录：只挑还能发起修复的行（自动修复/重试）
+        .filter({ has: page.locator('.c-actions .el-button', { hasText: /自动修复|重试/ }) })
+        .first()
   await expect(targetRow).toBeVisible()
 
   // ── 对这条待办点自动修复 ──

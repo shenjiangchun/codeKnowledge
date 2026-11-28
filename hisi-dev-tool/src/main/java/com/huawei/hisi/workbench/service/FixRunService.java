@@ -58,8 +58,9 @@ public class FixRunService {
         this.events = events;
         this.maxConcurrentRuns = maxConcurrentRuns;
         this.pushEnabled = pushEnabled;
-        // 任一运行终态落库后，让排队中的运行补位
+        // 任一运行终态落库、或停进方案确认（执行槽位释放）时，让排队中的运行补位
         this.runner.setOnRunFinished(id -> drain());
+        this.runner.setOnConfirmParked(id -> drain());
     }
 
     /** 后端重启：RUNNING 的运行不再有执行线程，标成 INTERRUPTED 等手动继续；排队行保留并重新排水。 */

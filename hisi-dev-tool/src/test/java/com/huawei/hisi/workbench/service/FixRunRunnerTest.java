@@ -24,6 +24,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Function;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -220,8 +221,38 @@ class FixRunRunnerTest {
     }
 
     @Test
-    void artifactsOfTakesTheLatestCheckpointAndIgnoresMalformedEvents() {
-        List<AgentEvent> events = List.of(
+    void abortWhileProposalIsBeingGeneratedFinishesAsAbortedNotWaiting() {
+        scripts.put("evidence", ctx -> StageHandler.StageOutcome.done(Map.of("anchors", anchors(2))));
+        scripts.put("proposal", ctx -> StageHandler.StageOutcome.wait(Map.of("options", List.of(Map.of("id", "A")))));
+
+        start(0);
+        // 方案生成期间用户点了中止：取消标记已立，方案出来后不许停进等待确认
+        cancelRegistry.requestCancel(9L);
+
+        assertEquals(WorkbenchFixRun.STATUS_ABORTED, awaitTerminalStatus());
+        assertFalse(savedStatuses.contains(WorkbenchFixRun.STATUS_WAITING_CONFIRM),
+                "中止后不应出现 WAITING_CONFIRM，落库状态：" + savedStatuses);
+    }
+
+    @Test
+    void parkingAtConfirmFiresTheSlotFreedCallback() {
+        scripts.put("evidence", ctx -> StageHandler.StageOutcome.done(Map.of("anchors", anchors(2))));
+        scripts.put("proposal", ctx -> StageHandler.StageOutcome.wait(Map.of("options", List.of(Map.of("id", "A")))));
+        java.util.concurrent.atomic.AtomicLong parked = new java.util.concurrent.atomic.AtomicLong();
+        runner = new FixRunRunner(workbenchRepository, runRepository, sessionRepository, eventRepository,
+                cancelRegistry, new WorkbenchEventSink(eventRepository, new ObjectMapper()),
+                handlers(), new ObjectMapper(), 2, 2);
+        runner.setOnConfirmParked(parked::set);
+        runner.submit(run(0));
+
+        for (int i = 0; i < 80 && parked.get() == 0; i++) {
+            try { Thread.sleep(100); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+        }
+        assertEquals(9L, parked.get(), "停进方案确认后应回调（槽位释放，触发排队排水）");
+    }
+
+    @Test
+    void artifactsOfTakesTheLatestCheckpointAndIgnoresMalformedEvents() {        List<AgentEvent> events = List.of(
                 checkpoint("a", "spec", "{\"goal\":\"v1\"}"),
                 checkpoint("b", "spec", "{\"goal\":\"v2\"}"),
                 checkpoint("c", "tasks", "不是 JSON"),
