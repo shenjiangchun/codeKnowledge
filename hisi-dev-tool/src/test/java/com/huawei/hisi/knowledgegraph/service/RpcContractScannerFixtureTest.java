@@ -201,6 +201,51 @@ class RpcContractScannerFixtureTest {
         assertTrue(entries.stream().noneMatch(e -> e.getEntryId().contains("PayController")), "自己有映射注解的方法不重复生成");
     }
 
+    @Test
+    @DisplayName("URL / topic 不是字面量：@Value 默认值、常量、局部变量、拼接、WebClient / RestClient 链式调用都能识别；localhost 与纯配置项不登记")
+    void variableUrlsAndFluentClients() throws IOException {
+        CombinedTypeSolver solver = solver();
+        RpcContractScanner scanner = new RpcContractScanner();
+        scanner.bind(solver, NODE_ID, "P");
+        RpcContractScanner.ContractIndex index = new RpcContractScanner.ContractIndex();
+        List<Loaded> units = loadAll(parser(solver));
+        for (Loaded u : units) scanner.collectContracts(u.cu(), u.project(), u.file(), index);
+        for (Loaded u : units) scanner.collectInheritedFeignContracts(u.cu(), u.project(), u.file(), index);
+        List<RpcFacts.OutboundCall> calls = new java.util.ArrayList<>();
+        for (Loaded u : units) calls.addAll(scanner.scanOutbound(u.cu(), u.project(), NODE_ID, index));
+
+        List<RpcFacts.OutboundCall> inv = calls.stream()
+                .filter(c -> "InventoryClient".equals(c.getCallerClassName().substring(c.getCallerClassName().lastIndexOf('.') + 1)))
+                .toList();
+        // queryStock 3 处 + release 2 处；localCalls 的两处（localhost、纯配置项）不登记
+        assertEquals(5, inv.size(), "InventoryClient 应识别出 5 处出站调用：" + describe(inv));
+        assertTrue(inv.stream().allMatch(c -> "order-service".equals(c.getProjectPath())));
+        assertTrue(inv.stream().noneMatch(c -> "localCalls".equals(c.getCallerMethodName())),
+                "localhost 与纯配置项不是跨服务调用：" + describe(inv));
+
+        // @Value 默认值 + 字面量路径 + 路径变量
+        RpcFacts.OutboundCall byBase = inv.stream().filter(c -> "/stock/{}".equals(c.getPath())).findFirst().orElseThrow();
+        assertEquals("HTTP", byBase.getProtocol());
+        assertEquals("inventory-service", byBase.getTargetServiceName(), "主机名取自 @Value 的默认值");
+        assertEquals("GET", byBase.getHttpMethod());
+        // 局部变量的完整 URL（带端口）
+        RpcFacts.OutboundCall byLocal = inv.stream().filter(c -> "/stock/all".equals(c.getPath())).findFirst().orElseThrow();
+        assertEquals("inventory-service", byLocal.getTargetServiceName(), "端口不算服务名的一部分");
+        assertEquals("GET", byLocal.getHttpMethod());
+        // WebClient 链：动词在 .post()，路径在 .uri()，baseUrl 在 create()
+        RpcFacts.OutboundCall webClient = inv.stream().filter(c -> "/reserve/{}".equals(c.getPath())).findFirst().orElseThrow();
+        assertEquals("HTTP", webClient.getProtocol());
+        assertEquals("POST", webClient.getHttpMethod());
+        assertEquals("inventory-service", webClient.getTargetServiceName());
+        // RestClient 链：动词在 .method(HttpMethod.X)，baseUrl 在 builder().baseUrl()
+        RpcFacts.OutboundCall restClient = inv.stream().filter(c -> "/api/reserve/{}".equals(c.getPath())).findFirst().orElseThrow();
+        assertEquals("DELETE", restClient.getHttpMethod());
+        assertEquals("inventory-service", restClient.getTargetServiceName());
+        // topic 是常量
+        RpcFacts.OutboundCall kafka = inv.stream().filter(c -> "MQ".equals(c.getProtocol())).findFirst().orElseThrow();
+        assertEquals("stock-reserve-events", kafka.getTopic());
+    }
+
     private static String describeEntries(List<com.huawei.hisi.neo4j.model.EntryPointNode> entries) {
         return entries.stream().map(e -> e.getEntryId() + " => " + e.getEntryKey()).toList().toString();
     }

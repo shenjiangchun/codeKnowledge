@@ -1,18 +1,23 @@
 package com.huawei.hisi.knowledgegraph.service;
 
 import com.github.javaparser.ast.CompilationUnit;
+import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
 import com.github.javaparser.ast.body.FieldDeclaration;
 import com.github.javaparser.ast.body.MethodDeclaration;
+import com.github.javaparser.ast.body.VariableDeclarator;
 import com.github.javaparser.ast.expr.AnnotationExpr;
 import com.github.javaparser.ast.expr.ArrayInitializerExpr;
+import com.github.javaparser.ast.expr.AssignExpr;
 import com.github.javaparser.ast.expr.BinaryExpr;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MemberValuePair;
 import com.github.javaparser.ast.expr.MethodCallExpr;
+import com.github.javaparser.ast.expr.NameExpr;
 import com.github.javaparser.ast.expr.NormalAnnotationExpr;
 import com.github.javaparser.ast.expr.SingleMemberAnnotationExpr;
 import com.github.javaparser.ast.expr.StringLiteralExpr;
+import com.github.javaparser.ast.expr.VariableDeclarationExpr;
 import com.github.javaparser.ast.nodeTypes.NodeWithAnnotations;
 import com.github.javaparser.ast.type.ClassOrInterfaceType;
 import com.github.javaparser.resolution.declarations.ResolvedMethodDeclaration;
@@ -452,24 +457,35 @@ public class RpcContractScanner {
             for (MethodDeclaration method : clazz.getMethods()) {
                 String nodeId = methodNodeIdOf.apply(classFqn, method);
                 for (MethodCallExpr call : method.findAll(MethodCallExpr.class)) {
-                    Optional<RpcFacts.OutboundCall> fact = classify(cu, call, fieldRpc, index);
-                    if (fact.isEmpty()) continue;
-                    RpcFacts.OutboundCall ob = fact.get();
-                    ob.setCallerMethodNodeId(nodeId);
-                    ob.setCallerClassName(classFqn);
-                    ob.setCallerMethodName(method.getNameAsString());
-                    ob.setProjectPath(projectPath);
-                    ob.setCallLine(String.valueOf(call.getBegin().map(p -> p.line).orElse(0)));
-                    String ev = call.toString().replaceAll("\\s+", " ").trim();
-                    ob.setEvidence(ev.length() > 200 ? ev.substring(0, 200) : ev);
-                    // 稳定 id：调用方方法 + 调用行 + 协议 + 目标，重建后幂等
-                    ob.setOutboundId(projectPath + ":" + nodeId.hashCode() + ":" + ob.getCallLine() + ":" + ob.getProtocol()
-                            + ":" + nz(ob.getTargetInterface()) + "." + nz(ob.getTargetMethod()));
-                    calls.add(ob);
+                    classify(cu, call, fieldRpc, index)
+                        .ifPresent(ob -> calls.add(locate(ob, call, projectPath, classFqn, method, nodeId)));
+                }
+                // WebClient / RestClient 的链式调用：URL 在 .uri(…) 里，动词在 .get()/.post() 里，上面的按接收者分类认不出来
+                for (Located chain : httpFluentChains(cu, method)) {
+                    calls.add(locate(chain.call(), chain.expr(), projectPath, classFqn, method, nodeId));
                 }
             }
         });
         return calls;
+    }
+
+    private record Located(RpcFacts.OutboundCall call, MethodCallExpr expr) {
+    }
+
+    /** 补上调用方与位置信息，得到一条完整的出站调用。 */
+    private static RpcFacts.OutboundCall locate(RpcFacts.OutboundCall ob, MethodCallExpr call, String projectPath,
+                                                String classFqn, MethodDeclaration method, String nodeId) {
+        ob.setCallerMethodNodeId(nodeId);
+        ob.setCallerClassName(classFqn);
+        ob.setCallerMethodName(method.getNameAsString());
+        ob.setProjectPath(projectPath);
+        ob.setCallLine(String.valueOf(call.getBegin().map(p -> p.line).orElse(0)));
+        String ev = call.toString().replaceAll("\\s+", " ").trim();
+        ob.setEvidence(ev.length() > 200 ? ev.substring(0, 200) : ev);
+        // 稳定 id：调用方方法 + 调用行 + 协议 + 目标，重建后幂等
+        ob.setOutboundId(projectPath + ":" + nodeId.hashCode() + ":" + ob.getCallLine() + ":" + ob.getProtocol()
+                + ":" + nz(ob.getTargetInterface()) + "." + nz(ob.getTargetMethod()));
+        return ob;
     }
 
     private Optional<RpcFacts.OutboundCall> classify(CompilationUnit cu, MethodCallExpr call,
@@ -574,16 +590,23 @@ public class RpcContractScanner {
     }
 
     private Optional<RpcFacts.OutboundCall> httpCall(MethodCallExpr call, String targetMethod) {
-        String url = extractStringArg(call, 0);
+        if (call.getArguments().isEmpty()) return Optional.empty();
+        String url = resolveStringExpr(call.getArgument(0), call, 0);
         if (url == null) return Optional.empty();
+        String host = extractHost(url);
+        // 解析不出服务名（相对路径、localhost、IP、只在配置里才有的地址）：不是跨服务调用，不登记，
+        // 免得落一条「调了外部服务但目标未知」的占位边制造噪音
+        if (host == null) return Optional.empty();
         return Optional.of(RpcFacts.OutboundCall.builder().protocol(PROTO_HTTP)
                 .targetMethod(targetMethod)
                 .httpMethod(inferHttpVerb(targetMethod, call)).path(normalizeTemplate(extractPath(url)))
-                .targetServiceName(extractHost(url)).build());
+                .targetServiceName(host).build());
     }
 
     private Optional<RpcFacts.OutboundCall> mqCall(MethodCallExpr call, String templateType, String targetMethod) {
-        String a0 = extractStringArg(call, 0), a1 = extractStringArg(call, 1);
+        if (call.getArguments().isEmpty()) return Optional.empty();
+        String a0 = resolveStringExpr(call.getArgument(0), call, 0);
+        String a1 = call.getArguments().size() > 1 ? resolveStringExpr(call.getArgument(1), call, 0) : null;
         String topic = null;
         if (templateType.contains("Rabbit")) {
             if (a0 == null) return Optional.empty();
@@ -848,18 +871,198 @@ public class RpcContractScanner {
 
     // ── HTTP URL 解析 ──
 
-    private static String extractStringArg(MethodCallExpr call, int idx) {
-        if (call.getArguments().size() <= idx) return null;
-        Expression e = call.getArguments().get(idx);
-        if (e instanceof StringLiteralExpr s) return s.getValue();
-        // 字符串拼接：只取字面前缀（"http://user-service/users/" + id → 前缀作为模板，变量部分由归一化补 {}）
-        if (e instanceof BinaryExpr be && be.getOperator() == BinaryExpr.Operator.PLUS && be.getLeft() instanceof StringLiteralExpr s) {
-            return s.getValue() + "{}";
+    /**
+     * 把 URL / topic 实参解析成字符串。字面量直接用；拼接把能解析的部分拼起来，解析不了的尾巴（变量、方法返回值）记成 {}；
+     * 变量按「调用点之前的方法内赋值 → 字段初始化 → {@code @Value("${key:default}")} 的默认值」找，只认能静态确定的值。
+     * 解析不出返回 null，不猜。
+     */
+    static String resolveStringExpr(Expression e, Node context, int depth) {
+        if (e == null || depth > 4) return null;
+        String direct = literalString(e);
+        if (direct != null) return direct;
+        if (e instanceof BinaryExpr be && be.getOperator() == BinaryExpr.Operator.PLUS) {
+            String left = resolveStringExpr(be.getLeft(), context, depth + 1);
+            if (left == null) return null;
+            String right = be.getRight() instanceof StringLiteralExpr s ? s.getValue() : "{}";
+            return left + right;
         }
+        if (e instanceof NameExpr name) {
+            return resolveVariableString(name.getNameAsString(), context, depth);
+        }
+        return null;
+    }
+
+    private static String literalString(Expression e) {
+        if (e instanceof StringLiteralExpr s) return s.getValue();
         // URI 变量：name("id")
         if (e instanceof MethodCallExpr mc && mc.getNameAsString().equals("name") && !mc.getArguments().isEmpty()
                 && mc.getArguments().get(0) instanceof StringLiteralExpr s) {
             return "{" + s.getValue() + "}";
+        }
+        return null;
+    }
+
+    private static String resolveVariableString(String name, Node context, int depth) {
+        int line = context.getBegin().map(p -> p.line).orElse(Integer.MAX_VALUE);
+        // 方法内：调用点之前最近的一次赋值（声明时初始化或之后重新赋值都算）
+        com.github.javaparser.ast.body.MethodDeclaration enclosing = context.findAncestor(com.github.javaparser.ast.body.MethodDeclaration.class).orElse(null);
+        if (enclosing != null) {
+            String best = null;
+            int bestLine = -1;
+            for (VariableDeclarationExpr decl : enclosing.findAll(VariableDeclarationExpr.class)) {
+                for (VariableDeclarator v : decl.getVariables()) {
+                    if (!v.getNameAsString().equals(name) || v.getInitializer().isEmpty()) continue;
+                    int l = decl.getBegin().map(p -> p.line).orElse(0);
+                    if (l >= line || l < bestLine) continue;
+                    String s = resolveStringExpr(v.getInitializer().get(), decl, depth + 1);
+                    if (s != null) {
+                        best = s;
+                        bestLine = l;
+                    }
+                }
+            }
+            for (AssignExpr assign : enclosing.findAll(AssignExpr.class)) {
+                if (!(assign.getTarget() instanceof NameExpr target) || !target.getNameAsString().equals(name)) continue;
+                int l = assign.getBegin().map(p -> p.line).orElse(0);
+                if (l >= line || l < bestLine) continue;
+                String s = resolveStringExpr(assign.getValue(), assign, depth + 1);
+                if (s != null) {
+                    best = s;
+                    bestLine = l;
+                }
+            }
+            if (best != null) return best;
+        }
+        // 字段：初始化的字面量 / 常量，或 @Value 里带默认值的
+        for (var v : fieldDeclarators(context, name)) {
+            if (v.getInitializer().isPresent()) {
+                String s = resolveStringExpr(v.getInitializer().get(), v, depth + 1);
+                if (s != null) return s;
+            }
+            if (v.getParentNode().filter(p -> p instanceof FieldDeclaration).isPresent()) {
+                AnnotationExpr value = annotation((FieldDeclaration) v.getParentNode().get(), "Value");
+                Matcher m = PLACEHOLDER_WITH_DEFAULT.matcher(nz(value == null ? null : annotationString(value)));
+                // 没有默认值的配置项运行时才知道指向谁，不登记；有默认值按默认值算（推理结果会标 INFERRED，不是精确命中）
+                if (m.matches() && !m.group(1).trim().isEmpty()) return m.group(1).trim();
+            }
+        }
+        return null;
+    }
+
+    /** 名字为 name 的字段声明（沿嵌套类链往外找）。 */
+    private static List<VariableDeclarator> fieldDeclarators(Node context, String name) {
+        List<VariableDeclarator> out = new ArrayList<>();
+        Node node = context;
+        while (node != null) {
+            var owner = node.findAncestor(com.github.javaparser.ast.body.ClassOrInterfaceDeclaration.class);
+            if (owner.isEmpty()) break;
+            for (FieldDeclaration field : owner.get().getFields()) {
+                for (VariableDeclarator v : field.getVariables()) {
+                    if (v.getNameAsString().equals(name)) out.add(v);
+                }
+            }
+            node = owner.get();
+        }
+        return out;
+    }
+
+    // ── WebClient / RestClient 链式调用 ──
+
+    /** URL 在 .uri(…) 里的 HTTP 客户端：动词取链上的 .get()/.post()/.method(HttpMethod.X)，baseUrl 取创建客户端时的字面量。 */
+    private static final Set<String> FLUENT_HTTP_CLIENT_TYPES = Set.of(
+            "org.springframework.web.reactive.function.client.WebClient", "org.springframework.web.client.RestClient");
+
+    private List<Located> httpFluentChains(CompilationUnit cu, MethodDeclaration method) {
+        List<Located> out = new ArrayList<>();
+        for (MethodCallExpr uriCall : method.findAll(MethodCallExpr.class)) {
+            if (!uriCall.getNameAsString().equals("uri") || uriCall.getArguments().isEmpty()) continue;
+            // 沿 scope 链往根走：webClient.post().uri("/x") 的根是变量 webClient；离根最近的动词调用生效
+            Expression node = uriCall;
+            String verb = null;
+            while (node instanceof MethodCallExpr mc) {
+                String v = chainVerb(mc);
+                if (v != null) verb = v;
+                node = mc.getScope().orElse(null);
+            }
+            if (!(node instanceof NameExpr root)) continue;
+            String rootType = declaredTypeOf(cu, method, root.getNameAsString());
+            if (rootType == null || !FLUENT_HTTP_CLIENT_TYPES.contains(rootType)) continue;
+            String target = resolveStringExpr(uriCall.getArgument(0), uriCall, 0);
+            if (target == null) continue;
+            // 相对路径要接在 baseUrl 后面：baseUrl 是完整 URL（含协议），不能走按路径拼接的 joinPath（它会补前导斜杠，把协议弄坏）
+            String url = URL_AUTHORITY.matcher(target).find() ? target
+                    : concatUrl(fluentClientBaseUrl(cu, method, root.getNameAsString()), target);
+            String host = extractHost(url);
+            // 相对路径且没有 baseUrl、或指向 localhost / IP：不是跨服务调用
+            if (host == null) continue;
+            String verbOrAny = verb == null ? "ANY" : verb;
+            out.add(new Located(RpcFacts.OutboundCall.builder().protocol(PROTO_HTTP)
+                    .targetMethod(verb == null ? "uri" : verbOrAny.toLowerCase(java.util.Locale.ROOT))
+                    .httpMethod(verbOrAny).path(normalizeTemplate(extractPath(url))).targetServiceName(host).build(), uriCall));
+        }
+        return out;
+    }
+
+    /** baseUrl（完整 URL）+ 相对路径；没有 baseUrl 时原样返回相对路径。 */
+    private static String concatUrl(String base, String path) {
+        if (base == null || base.isBlank()) return path;
+        return base.replaceAll("/+$", "") + "/" + path.replaceFirst("^/+", "");
+    }
+
+    private static String chainVerb(MethodCallExpr mc) {
+        String n = mc.getNameAsString();
+        switch (n) {
+            case "get": return "GET";
+            case "post": return "POST";
+            case "put": return "PUT";
+            case "delete": return "DELETE";
+            case "patch": return "PATCH";
+            case "head": return "HEAD";
+            default:
+                if (n.equals("method")) {
+                    for (Expression a : mc.getArguments()) {
+                        Matcher mm = Pattern.compile("HttpMethod\\.([A-Z]+)").matcher(a.toString());
+                        if (mm.find()) return mm.group(1);
+                    }
+                }
+                return null;
+        }
+    }
+
+    /** 变量的声明类型全限定名：方法参数、方法内局部变量、所在类的字段（沿嵌套类链）。 */
+    private static String declaredTypeOf(CompilationUnit cu, MethodDeclaration method, String name) {
+        for (com.github.javaparser.ast.body.Parameter param : method.getParameters()) {
+            if (param.getNameAsString().equals(name)) return qualifiedType(cu, param.getType());
+        }
+        for (VariableDeclarationExpr decl : method.findAll(VariableDeclarationExpr.class)) {
+            for (VariableDeclarator v : decl.getVariables()) {
+                if (v.getNameAsString().equals(name)) return qualifiedType(cu, v.getType());
+            }
+        }
+        for (VariableDeclarator v : fieldDeclarators(method, name)) return qualifiedType(cu, v.getType());
+        return null;
+    }
+
+    /** 创建 WebClient / RestClient 时写死的 baseUrl：create("http://svc") 或 builder().baseUrl("http://svc")。 */
+    private static String fluentClientBaseUrl(CompilationUnit cu, MethodDeclaration method, String name) {
+        VariableDeclarator declarator = null;
+        for (VariableDeclarationExpr decl : method.findAll(VariableDeclarationExpr.class)) {
+            for (VariableDeclarator v : decl.getVariables()) {
+                if (v.getNameAsString().equals(name)) declarator = v;
+            }
+        }
+        if (declarator == null) {
+            for (VariableDeclarator v : fieldDeclarators(method, name)) declarator = v;
+        }
+        if (declarator == null || declarator.getInitializer().isEmpty()) return null;
+        // findAll 不含初始化式自身（WebClient.create("…") 整个初始化式就是一个调用），所以自身也要看
+        List<MethodCallExpr> initCalls = new ArrayList<>();
+        if (declarator.getInitializer().get() instanceof MethodCallExpr rootCall) initCalls.add(rootCall);
+        initCalls.addAll(declarator.getInitializer().get().findAll(MethodCallExpr.class));
+        for (MethodCallExpr init : initCalls) {
+            if (!(init.getNameAsString().equals("create") || init.getNameAsString().equals("baseUrl")) || init.getArguments().isEmpty()) continue;
+            String base = resolveStringExpr(init.getArgument(0), init, 0);
+            if (base != null) return base;
         }
         return null;
     }
