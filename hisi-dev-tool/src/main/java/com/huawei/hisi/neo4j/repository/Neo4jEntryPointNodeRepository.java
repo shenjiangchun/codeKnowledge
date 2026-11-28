@@ -409,7 +409,8 @@ public interface Neo4jEntryPointNodeRepository extends Neo4jRepository<EntryPoin
             e.rpcSignature = n.rpcSignature,
             e.rpcVersion = n.rpcVersion,
             e.rpcGroup = n.rpcGroup,
-            e.topic = n.topic
+            e.topic = n.topic,
+            e.interfaceDeclared = n.interfaceDeclared
         """)
     void mergeAll(@Param("nodes") List<Map<String, Object>> nodes);
 }

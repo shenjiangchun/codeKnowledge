@@ -138,6 +138,9 @@ public class CrossServiceLinker {
     private List<Endpoint> loadEndpoints() {
         List<Endpoint> endpoints = new ArrayList<>();
         for (Map<String, Object> row : factReader.matchableEndpoints()) {
+            // 映射声明在接口上的 HTTP 入口（共享 API 的写法）只是契约，接口所在的模块不提供 HTTP 服务：
+            // 不当成提供方参与匹配，否则纯 API 包会被「按路径推定」误认成目标
+            if (Boolean.TRUE.equals(row.get("interfaceDeclared"))) continue;
             String topic = str(row.get("topic"));
             if (topic.isBlank() && "MQ_CONSUMER".equals(str(row.get("entryType")))) {
                 topic = topicOfEntryKey(str(row.get("entryKey")));

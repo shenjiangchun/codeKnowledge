@@ -1038,6 +1038,17 @@ public interface Neo4jMethodNodeRepository extends Neo4jRepository<MethodNode, S
     ) {}
 
     /**
+     * 跨服务的入口点信息 DTO：入口可能在别的项目/微服务里，带上所属项目与服务名
+     */
+    record CrossServiceEntryPointInfo(
+        String entryId,
+        String entryType,
+        String entryKey,
+        String projectPath,
+        String serviceName
+    ) {}
+
+    /**
      * 获取所有不同的项目路径
      * 用于替代旧的 callchain/projects 接口
      */
@@ -1868,6 +1879,21 @@ public interface Neo4jMethodNodeRepository extends Neo4jRepository<MethodNode, S
         @Param("nodeId") String nodeId,
         @Param("projectPaths") List<String> projectPaths
     );
+
+    /**
+     * 调用到指定方法的入口点，跨服务版：路径可以走 CALLS_REMOTE——别的微服务隔着 Feign / Dubbo / HTTP / MQ
+     * 调进来的入口也算受影响，入口不限定在 projectPaths 里。
+     * 从目标方法反向找全部祖先再关联入口（而不是从每个入口出发做变长遍历）；目标方法自己就是入口时也算。
+     */
+    @Query("""
+        MATCH (anc:Method)-[:CALLS|CALLS_REMOTE*1..40]->(target:Method {nodeId: $nodeId})
+        WITH collect(DISTINCT anc.nodeId) AS ancestors
+        MATCH (ep:EntryPoint)
+        WHERE ep.methodNodeId IN ancestors OR ep.methodNodeId = $nodeId
+        RETURN DISTINCT ep.entryId AS entryId, ep.entryType AS entryType, ep.entryKey AS entryKey,
+               ep.projectPath AS projectPath, ep.microService AS serviceName
+        """)
+    List<CrossServiceEntryPointInfo> findEntryPointsCallingMethodCrossService(@Param("nodeId") String nodeId);
 
     // ==================== 类继承关系 (EXTENDS) ====================
 

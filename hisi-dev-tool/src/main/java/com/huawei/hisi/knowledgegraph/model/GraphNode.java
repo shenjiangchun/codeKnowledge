@@ -69,4 +69,19 @@ public class GraphNode {
      * 纯方法调用链场景下为 null，向后兼容。
      */
     private String nodeType;
+
+    /**
+     * 节点所属项目（跨服务调用链里一个图会跨多个项目；单项目图里恒为入口所在项目）
+     */
+    private String projectPath;
+
+    /**
+     * 节点所属微服务（spring.application.name；项目没解析出服务身份时为 null）
+     */
+    private String serviceName;
+
+    /**
+     * 节点语言：java/python 等常规方法；external = 跨服务目标未解析时的占位节点（调用了外部服务，但目标服务没建图或没对上）
+     */
+    private String language;
 }

@@ -38,4 +38,29 @@ public class GraphEdge {
      * 是否是环边（构成环的边）
      */
     private Boolean isCycleEdge;
+
+    /**
+     * 桥接类型：MAPPER / JPA / MQ / HTTP / FEIGN_PROXY 等；跨服务弱依赖边恒为 REMOTE
+     */
+    private String bridgeType;
+
+    /**
+     * 是否是跨服务弱依赖边（CALLS_REMOTE）。false/null = 项目内调用（CALLS）
+     */
+    private Boolean remote;
+
+    /**
+     * 跨服务边的目标服务（spring.application.name 或调用方写的服务名）；项目内边为 null
+     */
+    private String targetService;
+
+    /**
+     * 跨服务边的置信度：EXACT / INFERRED / AMBIGUOUS / UNRESOLVED；项目内边为 null
+     */
+    private String confidence;
+
+    /**
+     * 跨服务边的匹配证据（如 contract:com.demo.api.UserApi#getUser、http:user-service GET /uc/users/{}）
+     */
+    private String evidence;
 }

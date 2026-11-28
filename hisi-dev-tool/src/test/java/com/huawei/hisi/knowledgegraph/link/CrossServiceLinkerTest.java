@@ -155,6 +155,23 @@ class CrossServiceLinkerTest {
         assertTrue(e.getMessage().contains("resolved 0/1"), e.getMessage());
     }
 
+    @Test
+    @DisplayName("映射声明在接口上的 HTTP 入口（共享 API 模块）不当成提供方：同路径形状不会把它推定成目标")
+    void interfaceDeclaredEntriesAreNotProviders() {
+        // shared-api 模块里的 UserApi 接口：GET /users/{}（无服务身份），与调用方的路径形状相同
+        Map<String, Object> apiOnly = endpoint("C:/p/shared-api", "shared-api", "api.getUser", "HTTP", "GET", "/users/{}", null);
+        apiOnly.put("interfaceDeclared", Boolean.TRUE);
+        endpoints(List.of(apiOnly));
+        outbounds(List.of(outbound(CALLER, "HTTP", null, "getForObject", null, "user-svc", "GET", "/users/{}", "39")));
+        existing(List.of(CALLER));
+
+        CrossServiceLinker.Result r = linker.relink(null);
+
+        assertEquals(0, r.matched(), "接口上的映射不是端点，不得被按路径推定成目标");
+        assertEquals(1, r.unresolved());
+        assertTrue(resolvedRows.isEmpty());
+    }
+
     // ── 夹具 ──
 
     void endpoints(List<Map<String, Object>> rows) {

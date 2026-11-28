@@ -152,6 +152,14 @@ public class EntryPointNode {
     @Property("topic")
     private String topic;
 
+    /**
+     * 这个 HTTP 映射是否声明在接口上（共享 API 的写法：接口方法带 @GetMapping，由提供方的 Controller 实现）。
+     * 接口上的映射只是契约，不是对外端点：接口所在的模块（user-api 之类的纯 API 包）不提供 HTTP 服务，
+     * 跨服务匹配时不当成提供方。null = 旧数据，未知。
+     */
+    @Property("interfaceDeclared")
+    private Boolean interfaceDeclared;
+
     public static final String TYPE_HTTP = "HTTP";
     public static final String TYPE_SCHEDULED = "SCHEDULED";
     public static final String TYPE_MQ_CONSUMER = "MQ_CONSUMER";

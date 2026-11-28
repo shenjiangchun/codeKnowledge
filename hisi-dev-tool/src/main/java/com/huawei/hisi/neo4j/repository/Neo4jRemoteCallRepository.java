@@ -100,25 +100,6 @@ public interface Neo4jRemoteCallRepository extends Neo4jRepository<com.huawei.hi
         """)
     void deleteAll();
 
-    /** 某方法的跨服务出边（带目标方法信息），供调用链下游带出。 */
-    @Query("""
-        MATCH (a:Method {nodeId: $nodeId})-[r:CALLS_REMOTE]->(b:Method)
-        RETURN b.nodeId AS nodeId, b.className AS className, b.methodName AS methodName,
-               b.signature AS signature, b.filePath AS filePath, b.startLine AS startLine,
-               b.description AS description, b.projectPath AS projectPath, b.language AS language,
-               r.protocol AS callType, r.callLine AS callLine, r.confidence AS confidence,
-               r.evidence AS evidence, r.targetService AS targetService, 'REMOTE' AS bridgeType
-        """)
-    List<Map<String, Object>> findRemoteCallees(@Param("nodeId") String nodeId);
-
-    /** 某方法的跨服务入边（上游消费方），供影响面/上游遍历带出。 */
-    @Query("""
-        MATCH (a:Method)-[r:CALLS_REMOTE]->(b:Method {nodeId: $nodeId})
-        RETURN a.nodeId AS nodeId, a.className AS className, a.methodName AS methodName,
-               a.signature AS signature, a.filePath AS filePath, a.startLine AS startLine,
-               a.description AS description, a.projectPath AS projectPath, a.language AS language,
-               r.protocol AS callType, r.callLine AS callLine, r.confidence AS confidence,
-               r.evidence AS evidence, r.targetService AS targetService, 'REMOTE' AS bridgeType
-        """)
-    List<Map<String, Object>> findRemoteCallers(@Param("nodeId") String nodeId);
+    // 读接口（调用链遍历用的出入边、多跳上下游、服务依赖图）在 CrossServiceFactReader 里：
+    // Spring Data Neo4j 对返回 Map 的查询方法会抛转换异常，那边用 Neo4jClient 显式执行。
 }

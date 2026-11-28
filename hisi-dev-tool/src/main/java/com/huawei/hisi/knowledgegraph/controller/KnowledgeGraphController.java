@@ -104,6 +104,8 @@ public class KnowledgeGraphController {
     private final Neo4jClassNodeRepository neo4jClassNodeRepository;
     private final ArchitectureAnalysisService architectureAnalysisService;
     private final com.huawei.hisi.knowledgegraph.binding.service.ProjectBindingService projectBindingService;
+    /** 跨服务事实读取：服务身份、CALLS_REMOTE 出入边（调用链带出跨服务关系时用） */
+    private final com.huawei.hisi.knowledgegraph.link.CrossServiceFactReader crossServiceFactReader;
 
     // ============================================================
     // 任务管理接口（异步生成）
@@ -732,7 +734,19 @@ public class KnowledgeGraphController {
             @RequestParam String methodName,
             @RequestParam(required = false) String projectPath,
             @RequestParam(required = false) List<String> projectPaths,
-            @RequestParam(defaultValue = "10") int maxDepth) {
+            @RequestParam(defaultValue = "10") int maxDepth,
+            @RequestParam(defaultValue = "true") boolean crossService) {
+        return calleesTree(className, methodName, projectPath, projectPaths, maxDepth, crossService);
+    }
+
+    /** 项目内调用链（不跟跨服务弱依赖边）：内部调用方（架构图、智能体工具）保持原语义。 */
+    public ApiResponse<CallChainGraphResponse> getCalleesTree(String className, String methodName, String projectPath,
+                                                               List<String> projectPaths, int maxDepth) {
+        return calleesTree(className, methodName, projectPath, projectPaths, maxDepth, false);
+    }
+
+    private ApiResponse<CallChainGraphResponse> calleesTree(String className, String methodName, String projectPath,
+                                                             List<String> projectPaths, int maxDepth, boolean crossService) {
 
         // 标准化单个 projectPath
         if (projectPath != null) {
@@ -842,21 +856,12 @@ public class KnowledgeGraphController {
         Set<String> nodesInCycle = new HashSet<>();
         List<CallCycleInfo> cycles = new ArrayList<>();
 
-        buildDownstreamGraph(startNode.getNodeId(), resolvedPath, 0, maxDepth,
+        XsContext xs = xsContext(crossService);
+        buildDownstreamGraph(startNode.getNodeId(), xs, 0, maxDepth,
             visitedNodes, graphNodes, graphEdges, nodesInCycle, cycles, null, new HashSet<>());
 
-        CallChainGraphResponse response = CallChainGraphResponse.builder()
-            .entryId(startNode.getNodeId())
-            .entryType("METHOD")
-            .entryKey(className + "." + methodName)
-            .maxDepth(graphNodes.stream().mapToInt(n -> n.getDepth() != null ? n.getDepth() : 0).max().orElse(0))
-            .totalNodes(graphNodes.size())
-            .nodes(graphNodes)
-            .edges(graphEdges)
-            .cycles(cycles)
-            .cycleCount(cycles.size())
-            .nodesInCycle(nodesInCycle)
-            .build();
+        CallChainGraphResponse response = graphResponse(startNode.getNodeId(), "METHOD",
+                className + "." + methodName, "DOWNSTREAM", graphNodes, graphEdges, cycles, nodesInCycle, xs);
 
         log.info("[KG CalleesTree] {}#{} -> {} nodes, maxDepth={}",
             className, methodName, graphNodes.size(), response.getMaxDepth());
@@ -967,29 +972,32 @@ public class KnowledgeGraphController {
             @RequestParam String entryKey,
             @RequestParam(required = false) String projectPath,
             @RequestParam(required = false) List<String> projectPaths) {
+        return getCallChainByKey(entryKey, projectPath, projectPaths, true);
+    }
+
+    /**
+     * @param crossService 是否沿跨服务弱依赖边（CALLS_REMOTE）继续展开：链路里会出现被调到的别的微服务的方法，
+     *                     节点带 projectPath / serviceName，边带 remote / confidence / targetService
+     */
+    public ApiResponse<Map<String, Object>> getCallChainByKey(String entryKey, String projectPath, List<String> projectPaths,
+                                                               boolean crossService) {
 
         List<String> paths = ProjectPathResolver.resolve(projectPath, projectPaths);
         if (paths.isEmpty()) {
             return ApiResponse.error(400, "projectPath or projectPaths required");
         }
 
-        // 使用 Neo4j 图遍历获取调用链节点
         int maxDepth = 50;
-        List<Neo4jMethodNodeRepository.GraphTraversalResult> traversalNodes =
-            getCallChainNodes(entryKey, paths, maxDepth);
-
-        if (traversalNodes.isEmpty()) {
+        ChainTraversal traversal = traverseCallChain(entryKey, paths, maxDepth, crossService);
+        if (traversal.nodes().isEmpty()) {
             return ApiResponse.error(404, "未找到入口: " + entryKey);
         }
 
-        // 使用 Neo4j 图遍历获取调用链边
-        List<Neo4jMethodNodeRepository.GraphEdgeResult> traversalEdges =
-            getCallChainEdges(entryKey, paths, maxDepth);
-
-        log.info("[KG CallChain] entryKey={}, nodes={}, edges={}", entryKey, traversalNodes.size(), traversalEdges.size());
+        log.info("[KG CallChain] entryKey={}, nodes={}, edges={}, crossService={}",
+                entryKey, traversal.nodes().size(), traversal.edges().size(), crossService);
 
         // 构建链路视图
-        Map<String, Object> result = buildChainViewFromNeo4j(traversalNodes, traversalEdges, entryKey, String.join(",", paths));
+        Map<String, Object> result = buildChainViewFromNeo4j(traversal, entryKey, xsContext(crossService));
         return ApiResponse.success(result);
     }
 
@@ -1001,7 +1009,8 @@ public class KnowledgeGraphController {
     public ApiResponse<List<Map<String, Object>>> getCallChainsByType(
             @RequestParam String entryType,
             @RequestParam(required = false) String projectPath,
-            @RequestParam(required = false) List<String> projectPaths) {
+            @RequestParam(required = false) List<String> projectPaths,
+            @RequestParam(defaultValue = "true") boolean crossService) {
 
         List<String> paths = ProjectPathResolver.resolve(projectPath, projectPaths);
         if (paths.isEmpty()) {
@@ -1010,19 +1019,15 @@ public class KnowledgeGraphController {
 
         List<Map<String, Object>> results = new ArrayList<>();
         int maxDepth = 50;
+        XsContext xs = xsContext(crossService);
 
         List<EntryPointNode> entryPoints = neo4jEntryPointNodeRepository
             .findByProjectPathsAndEntryType(paths, entryType);
 
         for (EntryPointNode ep : entryPoints) {
-            List<Neo4jMethodNodeRepository.GraphTraversalResult> traversalNodes =
-                getCallChainNodes(ep.getEntryKey(), List.of(ep.getProjectPath()), maxDepth);
-            List<Neo4jMethodNodeRepository.GraphEdgeResult> traversalEdges =
-                getCallChainEdges(ep.getEntryKey(), List.of(ep.getProjectPath()), maxDepth);
-
-            if (!traversalNodes.isEmpty()) {
-                results.add(buildChainViewFromNeo4j(traversalNodes, traversalEdges,
-                    ep.getEntryKey(), ep.getProjectPath()));
+            ChainTraversal traversal = traverseCallChain(ep.getEntryKey(), List.of(ep.getProjectPath()), maxDepth, crossService);
+            if (!traversal.nodes().isEmpty()) {
+                results.add(buildChainViewFromNeo4j(traversal, ep.getEntryKey(), xs));
             }
         }
 
@@ -1038,7 +1043,8 @@ public class KnowledgeGraphController {
             @RequestParam String className,
             @RequestParam String methodName,
             @RequestParam(required = false) String projectPath,
-            @RequestParam(required = false) List<String> projectPaths) {
+            @RequestParam(required = false) List<String> projectPaths,
+            @RequestParam(defaultValue = "true") boolean crossService) {
 
         List<String> paths = ProjectPathResolver.resolve(projectPath, projectPaths);
         if (paths.isEmpty()) {
@@ -1047,34 +1053,53 @@ public class KnowledgeGraphController {
 
         List<Map<String, Object>> results = new ArrayList<>();
 
-        log.info("[KG Affecting] Query: className={}, methodName={}, projectPaths={}", className, methodName, paths);
+        log.info("[KG Affecting] Query: className={}, methodName={}, projectPaths={}, crossService={}",
+                className, methodName, paths, crossService);
 
         List<MethodNode> nodes = neo4jMethodNodeRepository.findByProjectPathsAndClassName(paths, className);
+        XsContext xs = xsContext(crossService);
+        int maxDepth = 50;
 
         for (MethodNode node : nodes) {
-            if (node.getMethodName().equals(methodName)) {
-                // dispatch 边已物化为 CALLS，findEntryPointsCallingMethodByPaths
-                // 通过 (entry)-[:CALLS*]->(target) 自动穿透 FEIGN_BRIDGE 边，无需额外反向查找
-                List<Neo4jMethodNodeRepository.EntryPointInfo> callingEntries =
-                    neo4jMethodNodeRepository.findEntryPointsCallingMethodByPaths(node.getNodeId(), paths);
+            if (!node.getMethodName().equals(methodName)) continue;
 
-                int maxDepth = 50;
-                for (Neo4jMethodNodeRepository.EntryPointInfo entry : callingEntries) {
-                    List<Neo4jMethodNodeRepository.GraphTraversalResult> traversalNodes =
-                        getCallChainNodes(entry.entryKey(), List.of(node.getProjectPath()), maxDepth);
-                    List<Neo4jMethodNodeRepository.GraphEdgeResult> traversalEdges =
-                        getCallChainEdges(entry.entryKey(), List.of(node.getProjectPath()), maxDepth);
-
-                    if (!traversalNodes.isEmpty()) {
-                        results.add(buildChainViewFromNeo4j(traversalNodes, traversalEdges,
-                            entry.entryKey(), node.getProjectPath()));
+            if (crossService) {
+                // 跨服务：别的微服务隔着 Feign / Dubbo / HTTP / MQ 调进来的入口也算受影响，不限定在 projectPaths 里。
+                // 每个入口按它自己所属的项目展开（入口可能在别的项目里）
+                for (Neo4jMethodNodeRepository.CrossServiceEntryPointInfo entry
+                        : neo4jMethodNodeRepository.findEntryPointsCallingMethodCrossService(node.getNodeId())) {
+                    String entryProject = entry.projectPath() != null ? entry.projectPath() : node.getProjectPath();
+                    ChainTraversal traversal = traverseCallChain(entry.entryKey(), List.of(entryProject), maxDepth, true);
+                    if (!traversal.nodes().isEmpty()) {
+                        Map<String, Object> view = buildChainViewFromNeo4j(traversal, entry.entryKey(), xs);
+                        view.put("affectedMethodNodeId", node.getNodeId());
+                        results.add(view);
                     }
+                }
+                continue;
+            }
+
+            // 项目内：dispatch 边已物化为 CALLS，findEntryPointsCallingMethodByPaths
+            // 通过 (entry)-[:CALLS*]->(target) 自动穿透 FEIGN_BRIDGE 边，无需额外反向查找
+            List<Neo4jMethodNodeRepository.EntryPointInfo> callingEntries =
+                neo4jMethodNodeRepository.findEntryPointsCallingMethodByPaths(node.getNodeId(), paths);
+
+            for (Neo4jMethodNodeRepository.EntryPointInfo entry : callingEntries) {
+                ChainTraversal traversal = traverseCallChain(entry.entryKey(), List.of(node.getProjectPath()), maxDepth, false);
+                if (!traversal.nodes().isEmpty()) {
+                    results.add(buildChainViewFromNeo4j(traversal, entry.entryKey(), xs));
                 }
             }
         }
 
         log.info("[KG Affecting] Returning {} results", results.size());
         return ApiResponse.success(results);
+    }
+
+    /** 项目内受影响入口（不跨服务）：内部调用方保持原语义。 */
+    public ApiResponse<List<Map<String, Object>>> getCallChainsAffecting(String className, String methodName, String projectPath,
+                                                                         List<String> projectPaths) {
+        return getCallChainsAffecting(className, methodName, projectPath, projectPaths, false);
     }
 
     /**
@@ -1108,14 +1133,44 @@ public class KnowledgeGraphController {
             @RequestParam String nodeId,
             @RequestParam(required = false) String projectPath,
             @RequestParam(required = false) List<String> projectPaths,
-            @RequestParam(defaultValue = "10") int maxDepth) {
+            @RequestParam(defaultValue = "10") int maxDepth,
+            @RequestParam(defaultValue = "true") boolean crossService) {
+        return methodChain(nodeId, projectPath, projectPaths, maxDepth, crossService, "DOWNSTREAM");
+    }
+
+    /**
+     * 向上调用链查询：从某个方法往上追溯调用者，一直到入口；跨服务时别的微服务隔着 Feign / Dubbo / HTTP / MQ
+     * 调进来的调用方也会被追溯到（影响面分析的跨服务入口就靠这个）。
+     * GET /api/knowledge-graph/call-chain/upstream
+     * 参数: nodeId (必填), projectPath (必填), maxDepth (可选，默认10), crossService (可选，默认 true)
+     */
+    @GetMapping("/call-chain/upstream")
+    public ApiResponse<CallChainGraphResponse> getUpstreamCallChain(
+            @RequestParam String nodeId,
+            @RequestParam(required = false) String projectPath,
+            @RequestParam(required = false) List<String> projectPaths,
+            @RequestParam(defaultValue = "10") int maxDepth,
+            @RequestParam(defaultValue = "true") boolean crossService) {
+        return methodChain(nodeId, projectPath, projectPaths, maxDepth, crossService, "UPSTREAM");
+    }
+
+    /** 项目内下游调用链（不跟跨服务弱依赖边）：内部调用方保持原语义。 */
+    public ApiResponse<CallChainGraphResponse> getDownstreamCallChain(String nodeId, String projectPath,
+                                                                       List<String> projectPaths, int maxDepth) {
+        return methodChain(nodeId, projectPath, projectPaths, maxDepth, false, "DOWNSTREAM");
+    }
+
+    /** 从某个方法出发的调用链图：方向为 DOWNSTREAM 时往下，UPSTREAM 时往上（节点深度用负值）。 */
+    private ApiResponse<CallChainGraphResponse> methodChain(String nodeId, String projectPath, List<String> projectPaths,
+                                                             int maxDepth, boolean crossService, String direction) {
         List<String> paths = ProjectPathResolver.resolve(projectPath, projectPaths);
         if (paths.isEmpty()) {
             return ApiResponse.error(400, "projectPath or projectPaths required");
         }
         String resolvedPath = paths.get(0);
 
-        log.info("[KG Downstream] Query: nodeId={}, projectPath={}, maxDepth={}", nodeId, resolvedPath, maxDepth);
+        log.info("[KG {}] Query: nodeId={}, projectPath={}, maxDepth={}, crossService={}",
+                direction, nodeId, resolvedPath, maxDepth, crossService);
 
         // 查找起始节点 - 使用 Neo4j
         Optional<MethodNode> startNodeOpt = neo4jMethodNodeRepository.findByNodeId(nodeId);
@@ -1131,25 +1186,46 @@ public class KnowledgeGraphController {
         Set<String> visitedNodes = new HashSet<>();
         Set<String> nodesInCycle = new HashSet<>();
         List<CallCycleInfo> cycles = new ArrayList<>();
+        XsContext xs = xsContext(crossService);
 
         // 递归遍历调用链
-        buildDownstreamGraph(nodeId, resolvedPath, 0, maxDepth, visitedNodes, nodes, edges, nodesInCycle, cycles, null, new HashSet<>());
+        if ("UPSTREAM".equals(direction)) {
+            buildUpstreamGraph(nodeId, xs, 0, maxDepth, visitedNodes, nodes, edges, nodesInCycle, null, new HashSet<>());
+        } else {
+            buildDownstreamGraph(nodeId, xs, 0, maxDepth, visitedNodes, nodes, edges, nodesInCycle, cycles, null, new HashSet<>());
+        }
 
-        // 构建响应
-        CallChainGraphResponse response = CallChainGraphResponse.builder()
-            .entryId(nodeId)
-            .entryType("METHOD")
-            .entryKey(startNode.getClassName() + "." + startNode.getMethodName())
-            .maxDepth(nodes.stream().mapToInt(n -> n.getDepth() != null ? n.getDepth() : 0).max().orElse(0))
+        CallChainGraphResponse response = graphResponse(nodeId, "METHOD",
+                startNode.getClassName() + "." + startNode.getMethodName(), direction, nodes, edges, cycles, nodesInCycle, xs);
+
+        return ApiResponse.success(response);
+    }
+
+    /** 调用链图响应：补上方向、是否跨服务、涉及的服务、跨服务边数。 */
+    private CallChainGraphResponse graphResponse(String entryId, String entryType, String entryKey, String direction,
+                                                 List<GraphNode> nodes, List<GraphEdge> edges, List<CallCycleInfo> cycles,
+                                                 Set<String> nodesInCycle, XsContext xs) {
+        List<String> services = nodes.stream()
+            .map(GraphNode::getServiceName)
+            .filter(Objects::nonNull)
+            .distinct()
+            .collect(Collectors.toList());
+        return CallChainGraphResponse.builder()
+            .entryId(entryId)
+            .entryType(entryType)
+            .entryKey(entryKey)
+            .maxDepth(nodes.stream().mapToInt(n -> n.getDepth() != null ? Math.abs(n.getDepth()) : 0).max().orElse(0))
             .totalNodes(nodes.size())
             .nodes(nodes)
             .edges(edges)
             .cycles(cycles)
             .cycleCount(cycles.size())
             .nodesInCycle(nodesInCycle)
+            .direction(direction)
+            .crossService(xs.crossService())
+            .services(services)
+            .remoteEdgeCount((int) edges.stream().filter(e -> Boolean.TRUE.equals(e.getRemote())).count())
             .build();
-
-        return ApiResponse.success(response);
     }
 
     /**
@@ -1163,14 +1239,16 @@ public class KnowledgeGraphController {
             @RequestParam(required = false) String projectPath,
             @RequestParam(required = false) List<String> projectPaths,
             @RequestParam(defaultValue = "true") boolean includeCycles,
-            @RequestParam(defaultValue = "50") int maxDepth) {
+            @RequestParam(defaultValue = "50") int maxDepth,
+            @RequestParam(defaultValue = "true") boolean crossService) {
         long startTime = System.currentTimeMillis();
         List<String> paths = ProjectPathResolver.resolve(projectPath, projectPaths);
         if (paths.isEmpty()) {
             return ApiResponse.error(400, "projectPath or projectPaths required");
         }
 
-        log.info("[KG Graph] Query: entryKey={}, projectPaths={}, includeCycles={}, maxDepth={}", entryKey, paths, includeCycles, maxDepth);
+        log.info("[KG Graph] Query: entryKey={}, projectPaths={}, includeCycles={}, maxDepth={}, crossService={}",
+                entryKey, paths, includeCycles, maxDepth, crossService);
 
         // 首先找到入口点对应的方法节点（跨所有项目路径搜索）
         List<EntryPointNode> entryPoints = neo4jEntryPointNodeRepository.findByProjectPathsAndEntryKey(paths, entryKey);
@@ -1197,9 +1275,10 @@ public class KnowledgeGraphController {
         Set<String> visitedNodes = new HashSet<>();
         Set<String> nodesInCycle = new HashSet<>();
         List<CallCycleInfo> cycles = new ArrayList<>();
+        XsContext xs = xsContext(crossService);
 
-        // 递归遍历调用链（projectPath 参数在 buildDownstreamGraph 内部未用于过滤，传空即可）
-        buildDownstreamGraph(methodNodeId, null, 0, maxDepth, visitedNodes, nodes, edges, nodesInCycle, cycles, null, new HashSet<>());
+        // 递归遍历调用链（跟 CALLS；开启跨服务时同时跟 CALLS_REMOTE，进到被调服务后继续往下）
+        buildDownstreamGraph(methodNodeId, xs, 0, maxDepth, visitedNodes, nodes, edges, nodesInCycle, cycles, null, new HashSet<>());
 
         // 检测环
         if (includeCycles) {
@@ -1207,24 +1286,22 @@ public class KnowledgeGraphController {
         }
 
         long costTime = System.currentTimeMillis() - startTime;
-        log.info("[KG Graph] Complete: nodes={}, edges={}, cycles={}, cost={}ms (recursive traversal)",
-                nodes.size(), edges.size(), cycles.size(), costTime);
+        log.info("[KG Graph] Complete: nodes={}, edges={}, remoteEdges={}, cycles={}, cost={}ms (recursive traversal)",
+                nodes.size(), edges.size(),
+                edges.stream().filter(e -> Boolean.TRUE.equals(e.getRemote())).count(),
+                cycles.size(), costTime);
 
         // 构建响应
-        CallChainGraphResponse response = CallChainGraphResponse.builder()
-            .entryId(methodNodeId)
-            .entryType(entryPoint.getEntryType())
-            .entryKey(entryKey)
-            .maxDepth(nodes.stream().mapToInt(n -> n.getDepth() != null ? n.getDepth() : 0).max().orElse(0))
-            .totalNodes(nodes.size())
-            .nodes(nodes)
-            .edges(edges)
-            .cycles(cycles)
-            .cycleCount(cycles.size())
-            .nodesInCycle(nodesInCycle)
-            .build();
+        CallChainGraphResponse response = graphResponse(methodNodeId, entryPoint.getEntryType(), entryKey,
+                "DOWNSTREAM", nodes, edges, cycles, nodesInCycle, xs);
 
         return ApiResponse.success(response);
+    }
+
+    /** 项目内入口调用链图（不跟跨服务弱依赖边）：内部调用方保持原语义。 */
+    public ApiResponse<CallChainGraphResponse> getCallChainGraph(String entryKey, String projectPath, List<String> projectPaths,
+                                                                 boolean includeCycles, int maxDepth) {
+        return getCallChainGraph(entryKey, projectPath, projectPaths, includeCycles, maxDepth, false);
     }
 
     /**
@@ -1250,12 +1327,10 @@ public class KnowledgeGraphController {
 
         // 根据过滤条件获取调用关系 - 使用 Neo4j
         if (entryKey != null && !entryKey.isEmpty()) {
-            // 根据入口Key过滤 - 使用 Neo4j 图遍历获取节点
+            // 根据入口Key过滤 - 使用 Neo4j 图遍历获取节点（环检测只看项目内的 CALLS 边）
             int maxDepth = 50;
-            List<Neo4jMethodNodeRepository.GraphTraversalResult> traversalNodes =
-                getCallChainNodes(entryKey, paths, maxDepth);
-            Set<String> entryNodeIds = traversalNodes.stream()
-                .map(Neo4jMethodNodeRepository.GraphTraversalResult::nodeId)
+            Set<String> entryNodeIds = traverseCallChain(entryKey, paths, maxDepth, false).nodes().stream()
+                .map(ChainNode::nodeId)
                 .filter(Objects::nonNull)
                 .collect(Collectors.toSet());
             targetNodes.addAll(entryNodeIds);
@@ -1317,9 +1392,11 @@ public class KnowledgeGraphController {
      *       （前端 FlowDag/dagre/mergeGraphs 依赖 id 唯一）；
      *   <li>{@code pathAncestors} 当前递归路径——重访节点在路径上才是真环（标记环节点+回边），
      *       跨分支重访（菱形汇合）只是共享，不标环。</li>
-     * </ul>
+     * <p>跨服务：{@code xs.crossService()} 为 true 时同时跟 {@code CALLS_REMOTE} 弱依赖边——被调到的别的微服务的方法
+     * 出现在同一张图里（节点带 projectPath / serviceName，边带 remote / confidence / targetService），
+     * 进到被调服务后继续沿它的 CALLS 往下，调用链不再断在 Feign / Dubbo 代理方法上。
      */
-    private void buildDownstreamGraph(String nodeId, String projectPath, int currentDepth, int maxDepth,
+    private void buildDownstreamGraph(String nodeId, XsContext xs, int currentDepth, int maxDepth,
                                       Set<String> visitedNodes, List<GraphNode> nodes, List<GraphEdge> edges,
                                       Set<String> nodesInCycle, List<CallCycleInfo> cycles,
                                       String incomingCallType, Set<String> pathAncestors) {
@@ -1329,11 +1406,7 @@ public class KnowledgeGraphController {
         if (visitedNodes.contains(nodeId)) {
             if (pathAncestors.contains(nodeId)) {
                 // 真环：回访当前路径上的节点
-                nodesInCycle.add(nodeId);
-                nodes.stream()
-                    .filter(n -> nodeId.equals(n.getId()))
-                    .findFirst()
-                    .ifPresent(n -> n.setInCycle(true));
+                markCycle(nodeId, nodesInCycle, nodes);
             }
             // 否则是菱形汇合（跨分支共享），边已由调用方添加，静默返回
             return;
@@ -1347,60 +1420,54 @@ public class KnowledgeGraphController {
             return;
         }
 
-        MethodNode method = methodOpt.get();
-
         // 添加节点
-        GraphNode graphNode = GraphNode.builder()
-            .id(nodeId)
-            .name(method.getMethodName())
-            .className(method.getClassName())
-            .depth(currentDepth)
-            .inCycle(false)
-            .callType(incomingCallType)
-            .signature(method.getSignature())
-            .filePath(method.getFilePath())
-            .startLine(method.getStartLine())
-            .description(method.getDescription())
-            .build();
-        nodes.add(graphNode);
+        nodes.add(graphNodeOf(methodOpt.get(), currentDepth, incomingCallType, xs));
 
-        // 获取调用关系 - 使用 Neo4j
-        // dispatch 边（IMPL_DISPATCH / FEIGN_BRIDGE）已在 KG 生成阶段物化为 CALLS 边，
-        // 所以 findCalleesWithRelation 直接返回所有下游关系，无需 IMPLEMENTS fallback。
-        List<Neo4jMethodNodeRepository.CalleeWithRelation> relations = neo4jMethodNodeRepository.findCalleesWithRelation(nodeId);
+        // 获取调用关系：CALLS + 跨服务时的 CALLS_REMOTE
+        List<GraphLink> links = outgoingLinks(nodeId, xs);
 
         pathAncestors.add(nodeId);
         try {
-            for (Neo4jMethodNodeRepository.CalleeWithRelation relation : relations) {
+            for (GraphLink link : links) {
                 // 回边（callee 在当前路径上）即环边，前端渲染为虚线
-                boolean isCycleEdge = pathAncestors.contains(relation.calleeId());
-                // 添加边
-                GraphEdge edge = GraphEdge.builder()
-                    .source(nodeId)
-                    .target(relation.calleeId())
-                    .callType(relation.callType())
-                    .callLine(relation.callLine())
-                    .isCycleEdge(isCycleEdge)
-                    .build();
-                edges.add(edge);
+                boolean isCycleEdge = pathAncestors.contains(link.otherId());
+                edges.add(edgeOf(link, nodeId, link.otherId(), isCycleEdge));
 
                 // 递归处理被调用方
-                buildDownstreamGraph(relation.calleeId(), projectPath, currentDepth + 1, maxDepth,
-                    visitedNodes, nodes, edges, nodesInCycle, cycles, relation.callType(), pathAncestors);
+                buildDownstreamGraph(link.otherId(), xs, currentDepth + 1, maxDepth,
+                    visitedNodes, nodes, edges, nodesInCycle, cycles, link.callType(), pathAncestors);
             }
         } finally {
             pathAncestors.remove(nodeId);
         }
     }
 
+    private static void markCycle(String nodeId, Set<String> nodesInCycle, List<GraphNode> nodes) {
+        nodesInCycle.add(nodeId);
+        nodes.stream()
+            .filter(n -> nodeId.equals(n.getId()))
+            .findFirst()
+            .ifPresent(n -> n.setInCycle(true));
+    }
+
     /**
      * 递归构建上游调用图（反向遍历 CALLS 边）
-     * 镜像 buildDownstreamGraph，方向相反：从 nodeId 向上追溯调用者
+     * 镜像 buildDownstreamGraph，方向相反：从 nodeId 向上追溯调用者。
+     *
+     * <p>跨服务：别的微服务隔着 Feign / Dubbo / HTTP / MQ 调进来的调用方也会被追溯到，并继续沿调用方的 CALLS 往上
+     * 到它的入口——「改了提供方的一个方法，哪些服务的哪些接口受影响」就是这条路径。
+     * 环的判定与下游一致（当前递归路径上重访才是真环）。
      */
-    private void buildUpstreamGraph(String nodeId, String projectPath, int currentDepth, int maxDepth,
+    private void buildUpstreamGraph(String nodeId, XsContext xs, int currentDepth, int maxDepth,
                                     Set<String> visitedNodes, List<GraphNode> nodes, List<GraphEdge> edges,
-                                    String incomingCallType) {
-        if (currentDepth > maxDepth || visitedNodes.contains(nodeId)) {
+                                    Set<String> nodesInCycle, String incomingCallType, Set<String> pathAncestors) {
+        if (currentDepth > maxDepth) {
+            return;
+        }
+        if (visitedNodes.contains(nodeId)) {
+            if (pathAncestors.contains(nodeId)) {
+                markCycle(nodeId, nodesInCycle, nodes);
+            }
             return;
         }
 
@@ -1411,42 +1478,135 @@ public class KnowledgeGraphController {
             return;
         }
 
-        MethodNode method = methodOpt.get();
-
         // 上游节点深度用负值表示（bridge 点为 0，上游为 -1, -2, ...）
-        GraphNode graphNode = GraphNode.builder()
-            .id(nodeId)
+        nodes.add(graphNodeOf(methodOpt.get(), -currentDepth, incomingCallType, xs));
+
+        // 向上追溯：谁调用了当前节点（CALLS + 跨服务时的 CALLS_REMOTE）
+        List<GraphLink> links = incomingLinks(nodeId, xs);
+
+        pathAncestors.add(nodeId);
+        try {
+            for (GraphLink link : links) {
+                // 边方向仍然保持 caller → callee（正向）
+                boolean isCycleEdge = pathAncestors.contains(link.otherId());
+                edges.add(edgeOf(link, link.otherId(), nodeId, isCycleEdge));
+
+                // 递归向上
+                buildUpstreamGraph(link.otherId(), xs, currentDepth + 1, maxDepth,
+                    visitedNodes, nodes, edges, nodesInCycle, link.callType(), pathAncestors);
+            }
+        } finally {
+            pathAncestors.remove(nodeId);
+        }
+    }
+
+    // ============================================================
+    // 跨服务调用链的遍历上下文
+    // ============================================================
+
+    /** 一次遍历的跨服务上下文：是否跟跨服务弱依赖边，以及 projectPath → 微服务名。 */
+    private record XsContext(boolean crossService, Map<String, String> serviceByProject) {
+        static final XsContext OFF = new XsContext(false, Map.of());
+
+        String serviceOf(String projectPath) {
+            return projectPath == null ? null : serviceByProject.get(projectPath);
+        }
+    }
+
+    /** 遍历用的一条边：项目内 CALLS 与跨服务 CALLS_REMOTE 统一成一个形状（方向由调用方决定）。 */
+    private record GraphLink(String otherId, String callType, Integer callLine, String bridgeType,
+                             String targetService, String confidence, String evidence, boolean remote) {
+    }
+
+    private XsContext xsContext(boolean crossService) {
+        if (!crossService) {
+            return XsContext.OFF;
+        }
+        Map<String, String> services = new HashMap<>();
+        for (Map<String, Object> row : crossServiceFactReader.serviceNames()) {
+            services.put(String.valueOf(row.get("projectPath")), String.valueOf(row.get("serviceName")));
+        }
+        return new XsContext(true, services);
+    }
+
+    /** 某方法的全部出边。 */
+    private List<GraphLink> outgoingLinks(String nodeId, XsContext xs) {
+        List<GraphLink> links = new ArrayList<>();
+        // dispatch 边（IMPL_DISPATCH / FEIGN_BRIDGE）已在 KG 生成阶段物化为 CALLS 边，
+        // 所以 findCalleesWithRelation 直接返回所有项目内下游关系，无需 IMPLEMENTS fallback。
+        for (Neo4jMethodNodeRepository.CalleeWithRelation r : neo4jMethodNodeRepository.findCalleesWithRelation(nodeId)) {
+            links.add(new GraphLink(r.calleeId(), r.callType(), r.callLine(), r.bridgeType(), r.targetService(), null, null, false));
+        }
+        if (xs.crossService()) {
+            for (Map<String, Object> row : crossServiceFactReader.remoteCallees(nodeId)) {
+                links.add(remoteLink(row));
+            }
+        }
+        return links;
+    }
+
+    /** 某方法的全部入边。 */
+    private List<GraphLink> incomingLinks(String nodeId, XsContext xs) {
+        List<GraphLink> links = new ArrayList<>();
+        for (Neo4jMethodNodeRepository.CallerWithRelation r : neo4jMethodNodeRepository.findCallersWithRelation(nodeId)) {
+            links.add(new GraphLink(r.callerId(), r.callType(), r.callLine(), r.bridgeType(), r.targetService(), null, null, false));
+        }
+        if (xs.crossService()) {
+            for (Map<String, Object> row : crossServiceFactReader.remoteCallers(nodeId)) {
+                links.add(remoteLink(row));
+            }
+        }
+        return links;
+    }
+
+    private static GraphLink remoteLink(Map<String, Object> row) {
+        return new GraphLink(str(row.get("otherId")), str(row.get("protocol")), intOf(row.get("callLine")), "REMOTE",
+            str(row.get("targetService")), str(row.get("confidence")), str(row.get("evidence")), true);
+    }
+
+    private static GraphNode graphNodeOf(MethodNode method, int depth, String incomingCallType, XsContext xs) {
+        // language = external：跨服务目标没解析出来时的占位节点。它没有项目，projectPath 属性上存的是调用方写的目标服务名
+        boolean external = "external".equals(method.getLanguage());
+        String targetService = external ? method.getProjectPath() : null;
+        return GraphNode.builder()
+            .id(method.getNodeId())
             .name(method.getMethodName())
             .className(method.getClassName())
-            .depth(-currentDepth)
+            .depth(depth)
             .inCycle(false)
             .callType(incomingCallType)
             .signature(method.getSignature())
             .filePath(method.getFilePath())
             .startLine(method.getStartLine())
             .description(method.getDescription())
+            .projectPath(external ? null : method.getProjectPath())
+            .serviceName(external ? ("external".equals(targetService) ? null : targetService) : xs.serviceOf(method.getProjectPath()))
+            .language(method.getLanguage())
+            .nodeType(external ? "ExternalService" : null)
             .build();
-        nodes.add(graphNode);
+    }
 
-        // 向上追溯：查询谁调用了当前节点
-        List<Neo4jMethodNodeRepository.CallerWithRelation> callers =
-            neo4jMethodNodeRepository.findCallersWithRelation(nodeId);
+    private static GraphEdge edgeOf(GraphLink link, String source, String target, boolean isCycleEdge) {
+        return GraphEdge.builder()
+            .source(source)
+            .target(target)
+            .callType(link.callType())
+            .callLine(link.callLine())
+            .isCycleEdge(isCycleEdge)
+            .bridgeType(link.bridgeType())
+            .remote(link.remote())
+            .targetService(link.targetService())
+            .confidence(link.confidence())
+            .evidence(link.evidence())
+            .build();
+    }
 
-        for (Neo4jMethodNodeRepository.CallerWithRelation caller : callers) {
-            // 边方向仍然保持 caller → callee（正向）
-            GraphEdge edge = GraphEdge.builder()
-                .source(caller.callerId())
-                .target(nodeId)
-                .callType(caller.callType())
-                .callLine(caller.callLine())
-                .isCycleEdge(false)
-                .build();
-            edges.add(edge);
+    private static String str(Object o) {
+        return o == null ? null : String.valueOf(o);
+    }
 
-            // 递归向上
-            buildUpstreamGraph(caller.callerId(), projectPath, currentDepth + 1, maxDepth,
-                visitedNodes, nodes, edges, caller.callType());
-        }
+    private static Integer intOf(Object o) {
+        return o instanceof Number n ? n.intValue() : null;
     }
 
     /**
@@ -1913,11 +2073,11 @@ public class KnowledgeGraphController {
 
             for (Neo4jMethodNodeRepository.CallRelationWithNodes bridge : matchedBridges) {
                 // 上游：从 FeignClient 方法向上追溯
-                buildUpstreamGraph(bridge.callerId(), resolvedPath, 0, maxDepth,
-                    globalVisited, allNodes, allEdges, null);
+                buildUpstreamGraph(bridge.callerId(), XsContext.OFF, 0, maxDepth,
+                    globalVisited, allNodes, allEdges, nodesInCycle, null, new HashSet<>());
 
                 // 下游：从 ServiceImpl 方法向下追溯
-                buildDownstreamGraph(bridge.calleeId(), resolvedPath, 0, maxDepth,
+                buildDownstreamGraph(bridge.calleeId(), XsContext.OFF, 0, maxDepth,
                     globalVisited, allNodes, allEdges, nodesInCycle, cycles, null, new HashSet<>());
 
                 // 确保 bridge 边本身存在
@@ -2028,11 +2188,11 @@ public class KnowledgeGraphController {
 
             for (Neo4jMethodNodeRepository.CallRelationWithNodes bridge : matchedBridges) {
                 // 上游：从 Producer 方法向上追溯
-                buildUpstreamGraph(bridge.callerId(), resolvedPath, 0, maxDepth,
-                    globalVisited, allNodes, allEdges, null);
+                buildUpstreamGraph(bridge.callerId(), XsContext.OFF, 0, maxDepth,
+                    globalVisited, allNodes, allEdges, nodesInCycle, null, new HashSet<>());
 
                 // 下游：从 Consumer 方法向下追溯
-                buildDownstreamGraph(bridge.calleeId(), resolvedPath, 0, maxDepth,
+                buildDownstreamGraph(bridge.calleeId(), XsContext.OFF, 0, maxDepth,
                     globalVisited, allNodes, allEdges, nodesInCycle, cycles, null, new HashSet<>());
 
                 // 确保 bridge 边本身存在
@@ -2262,38 +2422,57 @@ public class KnowledgeGraphController {
         return com.huawei.hisi.utils.PathUtils.normalize(path);
     }
 
+    /** Driver 遍历得到的节点；跨服务时 projectPath / language 用来标注节点属于哪个微服务。 */
+    private record ChainNode(String nodeId, String className, String methodName, String signature,
+                             String filePath, Integer startLine, Integer depth, String description,
+                             String projectPath, String language) {
+    }
+
+    /** Driver 遍历得到的边；remote = 跨服务弱依赖边（CALLS_REMOTE），带置信度与目标服务。 */
+    private record ChainEdge(String sourceId, String targetId, String callType, Integer callLine,
+                             boolean remote, String confidence, String targetService) {
+    }
+
+    private record ChainTraversal(List<ChainNode> nodes, List<ChainEdge> edges) {
+    }
+
     /**
-     * 使用 Neo4j Driver 执行图遍历获取调用链节点
-     * 注意：变长路径不支持参数绑定，必须使用字符串拼接
-     * 使用 min(length(path)) 对每个节点只保留最小深度，避免重复
+     * 使用 Neo4j Driver 从入口做一次变长遍历，拿到调用链的全部节点与边。
+     * 注意：变长路径不支持参数绑定，必须使用字符串拼接。
+     * 使用 min(length(path)) 对每个节点只保留最小深度，避免重复。
+     *
+     * <p>跨服务时关系类型是 CALLS 与 CALLS_REMOTE 的并集：被调到的别的微服务的方法出现在同一条链路里，
+     * 节点带所属项目，弱依赖边带 confidence / targetService。
      */
-    private List<Neo4jMethodNodeRepository.GraphTraversalResult> getCallChainNodes(String entryKey, List<String> projectPaths, int maxDepth) {
-        List<Neo4jMethodNodeRepository.GraphTraversalResult> results = new ArrayList<>();
+    private ChainTraversal traverseCallChain(String entryKey, List<String> projectPaths, int maxDepth, boolean crossService) {
+        String relTypes = crossService ? "CALLS|CALLS_REMOTE" : "CALLS";
+        List<ChainNode> nodes = new ArrayList<>();
+        List<ChainEdge> edges = new ArrayList<>();
+        Map<String, Object> params = Map.of(
+            "entryKey", entryKey,
+            "projectPaths", projectPaths
+        );
 
         try (Session session = neo4jDriver.session(neo4jSessionConfig)) {
             // 使用聚合查询，每个 nodeId 只返回一次（取最小深度）
-            String query = """
+            String nodeQuery = """
                 MATCH (ep:EntryPoint)
                 WHERE ep.entryKey = $entryKey AND ep.projectPath IN $projectPaths
                 WITH ep.methodNodeId as entryMethodId
                 MATCH (entry:Method {nodeId: entryMethodId})
-                MATCH path = (entry)-[:CALLS*0..%d]->(m:Method)
+                MATCH path = (entry)-[:%s*0..%d]->(m:Method)
                 WITH m, min(length(path)) as depth
                 RETURN m.nodeId as nodeId, m.className as className,
                        m.methodName as methodName, m.signature as signature,
                        m.filePath as filePath, m.startLine as startLine,
-                       m.description as description, depth
+                       m.description as description, depth,
+                       m.projectPath as projectPath, m.language as language
                 ORDER BY depth, nodeId
-                """.formatted(maxDepth);
-
-            var result = session.run(query, Map.of(
-                "entryKey", entryKey,
-                "projectPaths", projectPaths
-            ));
-
-            while (result.hasNext()) {
-                Record record = result.next();
-                results.add(new Neo4jMethodNodeRepository.GraphTraversalResult(
+                """.formatted(relTypes, maxDepth);
+            var nodeResult = session.run(nodeQuery, params);
+            while (nodeResult.hasNext()) {
+                Record record = nodeResult.next();
+                nodes.add(new ChainNode(
                     record.get("nodeId").asString(""),
                     record.get("className").asString(""),
                     record.get("methodName").asString(""),
@@ -2301,70 +2480,65 @@ public class KnowledgeGraphController {
                     record.get("filePath").asString(""),
                     record.get("startLine").asInt(0),
                     record.get("depth").asInt(0),
-                    record.get("description").isNull() ? null : record.get("description").asString()
+                    record.get("description").isNull() ? null : record.get("description").asString(),
+                    record.get("projectPath").isNull() ? null : record.get("projectPath").asString(),
+                    record.get("language").isNull() ? null : record.get("language").asString()
                 ));
             }
-        }
 
-        return results;
-    }
-
-    /**
-     * 使用 Neo4j Driver 执行图遍历获取调用链边
-     * 注意：变长路径不支持参数绑定，必须使用字符串拼接
-     */
-    private List<Neo4jMethodNodeRepository.GraphEdgeResult> getCallChainEdges(String entryKey, List<String> projectPaths, int maxDepth) {
-        List<Neo4jMethodNodeRepository.GraphEdgeResult> results = new ArrayList<>();
-
-        try (Session session = neo4jDriver.session(neo4jSessionConfig)) {
-            String query = """
+            String edgeQuery = """
                 MATCH (ep:EntryPoint)
                 WHERE ep.entryKey = $entryKey AND ep.projectPath IN $projectPaths
                 WITH ep.methodNodeId as entryMethodId
                 MATCH (entry:Method {nodeId: entryMethodId})
-                MATCH path = (entry)-[:CALLS*1..%d]->(method:Method)
+                MATCH path = (entry)-[:%s*1..%d]->(method:Method)
                 UNWIND relationships(path) as r
                 RETURN DISTINCT startNode(r).nodeId as sourceId,
                        endNode(r).nodeId as targetId,
-                       r.callType as callType, r.callLine as callLine
-                """.formatted(maxDepth);
-
-            var result = session.run(query, Map.of(
-                "entryKey", entryKey,
-                "projectPaths", projectPaths
-            ));
-
-            while (result.hasNext()) {
-                Record record = result.next();
-                results.add(new Neo4jMethodNodeRepository.GraphEdgeResult(
+                       coalesce(r.callType, r.protocol) as callType, r.callLine as callLine,
+                       type(r) = 'CALLS_REMOTE' as remote,
+                       r.confidence as confidence, r.targetService as targetService
+                """.formatted(relTypes, maxDepth);
+            var edgeResult = session.run(edgeQuery, params);
+            while (edgeResult.hasNext()) {
+                Record record = edgeResult.next();
+                edges.add(new ChainEdge(
                     record.get("sourceId").asString(""),
                     record.get("targetId").asString(""),
-                    record.get("callType").asString(""),
-                    record.get("callLine").asInt(0)
+                    record.get("callType").isNull() ? null : record.get("callType").asString(),
+                    record.get("callLine").isNull() ? null : record.get("callLine").asInt(0),
+                    record.get("remote").isTrue(),
+                    record.get("confidence").isNull() ? null : record.get("confidence").asString(),
+                    record.get("targetService").isNull() ? null : record.get("targetService").asString()
                 ));
             }
         }
 
-        return results;
+        return new ChainTraversal(nodes, edges);
     }
 
     /**
      * 从 Neo4j 图遍历结果构建调用链视图
      * 返回格式兼容前端 CallChainView 接口
      */
-    private Map<String, Object> buildChainViewFromNeo4j(
-            List<Neo4jMethodNodeRepository.GraphTraversalResult> nodes,
-            List<Neo4jMethodNodeRepository.GraphEdgeResult> edges,
-            String entryKey,
-            String projectPath) {
+    private Map<String, Object> buildChainViewFromNeo4j(ChainTraversal traversal, String entryKey, XsContext xs) {
+        List<ChainNode> nodes = traversal.nodes();
+        List<ChainEdge> edges = traversal.edges();
 
         Map<String, Object> result = new HashMap<>();
         result.put("entryKey", entryKey);
-        result.put("projectPath", projectPath);
+        result.put("crossService", xs.crossService());
+        // 入口所属项目 = 深度 0 的那个节点所属的项目（原来把多个 projectPath 拼成一个串当项目路径，入口信息查不到）
+        String entryProject = nodes.stream()
+            .filter(n -> n.depth() == 0 && n.projectPath() != null)
+            .map(ChainNode::projectPath)
+            .findFirst()
+            .orElse(null);
+        result.put("projectPath", entryProject);
 
         // 构建 nodeId -> node 映射
-        Map<String, Neo4jMethodNodeRepository.GraphTraversalResult> nodeMap = new HashMap<>();
-        for (Neo4jMethodNodeRepository.GraphTraversalResult node : nodes) {
+        Map<String, ChainNode> nodeMap = new HashMap<>();
+        for (ChainNode node : nodes) {
             nodeMap.put(node.nodeId(), node);
         }
 
@@ -2372,14 +2546,14 @@ public class KnowledgeGraphController {
         Map<String, List<String>> adjacencyList = new HashMap<>();
         Map<String, String> callerMap = new HashMap<>();
 
-        for (Neo4jMethodNodeRepository.GraphEdgeResult edge : edges) {
+        for (ChainEdge edge : edges) {
             adjacencyList.computeIfAbsent(edge.sourceId(), k -> new ArrayList<>()).add(edge.targetId());
         }
 
         // 从入口点开始 BFS 计算正确的深度
         // 入口点是深度0的节点（nodes中depth=0的那个）
         String entryNodeId = null;
-        for (Neo4jMethodNodeRepository.GraphTraversalResult node : nodes) {
+        for (ChainNode node : nodes) {
             if (node.depth() == 0) {
                 entryNodeId = node.nodeId();
                 break;
@@ -2419,12 +2593,18 @@ public class KnowledgeGraphController {
             entryNodeId, correctDepth.size(), depthDistribution);
 
         // 查询入口点信息
-        List<EntryPointNode> entryPoints = neo4jEntryPointNodeRepository
-            .findByProjectPathAndEntryKey(projectPath, entryKey);
-        if (!entryPoints.isEmpty()) {
-            EntryPointNode ep = entryPoints.get(0);
-            result.put("entryId", ep.getEntryId());
-            result.put("entryType", ep.getEntryType());
+        if (entryProject != null) {
+            List<EntryPointNode> entryPoints = neo4jEntryPointNodeRepository
+                .findByProjectPathsAndEntryKey(List.of(entryProject), entryKey);
+            if (!entryPoints.isEmpty()) {
+                EntryPointNode ep = entryPoints.get(0);
+                result.put("entryId", ep.getEntryId());
+                result.put("entryType", ep.getEntryType());
+                result.put("entryService", xs.serviceOf(entryProject));
+            } else {
+                result.put("entryId", entryKey.hashCode() + "");
+                result.put("entryType", "HTTP");
+            }
         } else {
             result.put("entryId", entryKey.hashCode() + "");
             result.put("entryType", "HTTP");
@@ -2435,7 +2615,7 @@ public class KnowledgeGraphController {
         int maxDepth = 0;
         int reachableNodes = 0;
 
-        for (Neo4jMethodNodeRepository.GraphTraversalResult node : nodes) {
+        for (ChainNode node : nodes) {
             // 使用 BFS 计算的深度，如果没有则跳过（不可达节点）
             Integer depth = correctDepth.get(node.nodeId());
             if (depth == null) {
@@ -2459,6 +2639,7 @@ public class KnowledgeGraphController {
             nodeData.put("complexity", 1); // 默认值
             nodeData.put("methodBody", ""); // 简化处理
             nodeData.put("thrownExceptions", new ArrayList<String>()); // 简化处理
+            putService(nodeData, node, xs);
 
             chain.computeIfAbsent(depth, k -> new ArrayList<>()).add(nodeData);
         }
@@ -2472,7 +2653,7 @@ public class KnowledgeGraphController {
 
         // 同时保留 nodes 和 edges 用于图展示（也使用正确深度）
         List<Map<String, Object>> nodeList = new ArrayList<>();
-        for (Neo4jMethodNodeRepository.GraphTraversalResult node : nodes) {
+        for (ChainNode node : nodes) {
             Integer depth = correctDepth.get(node.nodeId());
             if (depth == null) {
                 continue; // 跳过不可达节点
@@ -2486,13 +2667,14 @@ public class KnowledgeGraphController {
             nodeData.put("startLine", node.startLine());
             nodeData.put("depth", depth);
             nodeData.put("description", node.description());
+            putService(nodeData, node, xs);
             nodeList.add(nodeData);
         }
         result.put("nodes", nodeList);
 
         // 只保留可达节点之间的边
         List<Map<String, Object>> edgeList = new ArrayList<>();
-        for (Neo4jMethodNodeRepository.GraphEdgeResult edge : edges) {
+        for (ChainEdge edge : edges) {
             // 只添加两端都在可达节点中的边
             if (correctDepth.containsKey(edge.sourceId()) && correctDepth.containsKey(edge.targetId())) {
                 Map<String, Object> edgeMap = new HashMap<>();
@@ -2500,13 +2682,37 @@ public class KnowledgeGraphController {
                 edgeMap.put("target", edge.targetId());
                 edgeMap.put("callType", edge.callType());
                 edgeMap.put("callLine", edge.callLine());
+                if (edge.remote()) {
+                    edgeMap.put("remote", true);
+                    edgeMap.put("bridgeType", "REMOTE");
+                    edgeMap.put("confidence", edge.confidence());
+                    edgeMap.put("targetService", edge.targetService());
+                }
                 edgeList.add(edgeMap);
             }
         }
         result.put("edges", edgeList);
         result.put("totalEdges", edgeList.size());
+        result.put("remoteEdgeCount", edgeList.stream().filter(e -> Boolean.TRUE.equals(e.get("remote"))).count());
+        result.put("services", nodeList.stream()
+            .map(n -> n.get("serviceName"))
+            .filter(Objects::nonNull)
+            .distinct()
+            .collect(Collectors.toList()));
 
         return result;
+    }
+
+    /** 链路节点带上所属项目与微服务（跨服务时前端据此分组/打服务徽标；占位节点只有目标服务名）。 */
+    private static void putService(Map<String, Object> nodeData, ChainNode node, XsContext xs) {
+        boolean external = "external".equals(node.language());
+        nodeData.put("projectPath", external ? null : node.projectPath());
+        nodeData.put("serviceName", external
+            ? ("external".equals(node.projectPath()) ? null : node.projectPath())
+            : xs.serviceOf(node.projectPath()));
+        if (external) {
+            nodeData.put("nodeType", "ExternalService");
+        }
     }
 
     // ==================== 聚合视图端点（multi-perspective-platform Phase 2） ====================
@@ -3504,6 +3710,77 @@ public class KnowledgeGraphController {
         return ApiResponse.success(generationTaskRepository.findLatestByProjectPaths(paths, "ARCH_ANALYSIS"));
     }
 
+    /**
+     * 微服务粒度的拓扑：节点 = :Service 身份（spring.application.name），目标没解析出来的用占位节点；
+     * 边 = CALLS_REMOTE 按 调用方服务 × 目标服务 × 协议 聚合，带置信度分布。
+     * 与这些项目相关的弱依赖边一条都没有时返回 null，调用方退回按类名聚合的旧口径。
+     */
+    private Map<String, Object> microserviceTopology(List<String> paths) {
+        List<Map<String, Object>> rows = crossServiceFactReader.remoteEdgesAggregated(paths);
+        if (rows.isEmpty()) {
+            return null;
+        }
+        Map<String, String> serviceOf = new HashMap<>();
+        crossServiceFactReader.serviceNames().forEach(
+            r -> serviceOf.put(String.valueOf(r.get("projectPath")), String.valueOf(r.get("serviceName"))));
+
+        // 拓扑节点：key = 项目路径；占位节点 key = "svc:" + 目标服务名
+        Map<String, Map<String, Object>> nodes = new LinkedHashMap<>();
+        java.util.function.Function<String, String> nodeName = key -> {
+            if (key.startsWith("svc:")) {
+                return key.substring(4);
+            }
+            String name = serviceOf.get(key);
+            return name != null ? name : key.substring(key.replace('\\', '/').lastIndexOf('/') + 1);
+        };
+        Map<String, Map<String, Object>> edges = new LinkedHashMap<>();
+        for (Map<String, Object> row : rows) {
+            boolean placeholder = "external".equals(String.valueOf(row.get("calleeLanguage")));
+            String callerProject = String.valueOf(row.get("callerProject"));
+            String calleeKey = placeholder
+                ? "svc:" + (row.get("targetService") != null ? row.get("targetService") : row.get("calleeProject"))
+                : String.valueOf(row.get("calleeProject"));
+            nodes.computeIfAbsent(callerProject, k -> {
+                Map<String, Object> n = new HashMap<>();
+                n.put("name", nodeName.apply(k));
+                n.put("projectPath", k);
+                n.put("placeholder", false);
+                n.put("language", "java");
+                n.put("framework", "");
+                return n;
+            });
+            nodes.computeIfAbsent(calleeKey, k -> {
+                Map<String, Object> n = new HashMap<>();
+                n.put("name", nodeName.apply(k));
+                // 占位节点（目标没解析出来）没有项目；对上的目标节点是真实项目
+                n.put("projectPath", placeholder ? null : k);
+                n.put("placeholder", placeholder);
+                n.put("language", placeholder ? "external" : "java");
+                n.put("framework", "");
+                return n;
+            });
+            String edgeKey = callerProject + "\u0001" + calleeKey + "\u0001" + row.get("protocol");
+            Map<String, Object> edge = edges.computeIfAbsent(edgeKey, k -> {
+                Map<String, Object> e = new HashMap<>();
+                e.put("source", nodeName.apply(callerProject));
+                e.put("target", nodeName.apply(calleeKey));
+                e.put("type", String.valueOf(row.get("protocol")));
+                e.put("weight", 0);
+                e.put("confidence", new HashMap<String, Integer>());
+                return e;
+            });
+            edge.put("weight", ((Integer) edge.get("weight")) + ((Number) row.get("count")).intValue());
+            ((Map<String, Integer>) edge.get("confidence")).merge(String.valueOf(row.get("confidence")),
+                ((Number) row.get("count")).intValue(), Integer::sum);
+        }
+
+        Map<String, Object> result = new HashMap<>();
+        result.put("level", "microservice");
+        result.put("services", new ArrayList<>(nodes.values()));
+        result.put("edges", new ArrayList<>(edges.values()));
+        return result;
+    }
+
     @GetMapping("/service-topology")
     public ApiResponse<Map<String, Object>> getServiceTopology(
             @RequestParam(required = false) String projectPath,
@@ -3511,6 +3788,11 @@ public class KnowledgeGraphController {
             @RequestParam(required = false) String language) {
         List<String> paths = ProjectPathResolver.resolve(projectPath, projectPaths);
         if (paths.isEmpty()) return ApiResponse.error(400, "projectPath or projectPaths required");
+
+        // 跨服务：存在 CALLS_REMOTE 弱依赖边时返回微服务粒度的拓扑（:Service 身份 + 弱依赖边按协议聚合）；
+        // 没有弱依赖边（单体 / 还没接入别的服务）时退回下面按类名聚合的旧口径
+        Map<String, Object> micro = microserviceTopology(paths);
+        if (micro != null) return ApiResponse.success(micro);
 
         try (Session session = neo4jDriver.session(neo4jSessionConfig)) {
             var svcRecs = session.run(
@@ -3569,7 +3851,23 @@ public class KnowledgeGraphController {
             @PathVariable String nodeId,
             @RequestParam(defaultValue = "5") int maxDepth,
             @RequestParam(required = false) String projectPath,
-            @RequestParam(required = false) List<String> projectPaths) {
+            @RequestParam(required = false) List<String> projectPaths,
+            @RequestParam(defaultValue = "true") boolean crossService) {
+        return blastRadius(nodeId, maxDepth, projectPath, projectPaths, crossService);
+    }
+
+    /** 项目内爆炸半径（不含跨服务弱依赖边）：内部调用方保持原语义。 */
+    public ApiResponse<Map<String, Object>> getBlastRadius(String nodeId, int maxDepth, String projectPath,
+                                                           List<String> projectPaths) {
+        return blastRadius(nodeId, maxDepth, projectPath, projectPaths, false);
+    }
+
+    /**
+     * 爆炸半径。跨服务时上游/下游都沿 CALLS_REMOTE 多算一层：别的微服务隔着 Feign / Dubbo / HTTP / MQ
+     * 依赖到这个方法的方法也算进来，受影响入口点按各自所属项目统计。
+     */
+    private ApiResponse<Map<String, Object>> blastRadius(String nodeId, int maxDepth, String projectPath,
+                                                         List<String> projectPaths, boolean crossService) {
         List<String> paths = ProjectPathResolver.resolve(projectPath, projectPaths);
         if (paths.isEmpty()) return ApiResponse.error(400, "projectPath or projectPaths required");
 
@@ -3578,24 +3876,67 @@ public class KnowledgeGraphController {
             var node = neo4jMethodNodeRepository.findByNodeId(nodeId);
             if (node.isEmpty()) return ApiResponse.error(404, "Method not found: " + nodeId);
             MethodNode m = node.get();
+            XsContext xs = xsContext(crossService);
 
             Map<String, Object> center = new HashMap<>();
             center.put("nodeId", m.getNodeId());
             center.put("className", m.getClassName());
             center.put("methodName", m.getMethodName());
+            center.put("projectPath", m.getProjectPath());
+            center.put("serviceName", xs.serviceOf(m.getProjectPath()));
             result.put("centerNode", center);
 
+            int depth = Math.min(maxDepth, 10);
             // 下游调用链 (maxDepth from repo already capped)
-            var callees = neo4jMethodNodeRepository.findCalleesUpToDepth(nodeId, Math.min(maxDepth, 10));
-            result.put("downstream", Map.of("totalAffectedMethods", callees.size(), "maxDepth", maxDepth));
-
+            List<MethodNode> callees = new ArrayList<>(neo4jMethodNodeRepository.findCalleesUpToDepth(nodeId, depth));
             // 上游调用者
-            var callers = neo4jMethodNodeRepository.findCallersUpToDepth(nodeId, Math.min(maxDepth, 10));
-            result.put("upstream", Map.of("totalCallers", callers.size(), "maxDepth", maxDepth));
+            List<MethodNode> callers = new ArrayList<>(neo4jMethodNodeRepository.findCallersUpToDepth(nodeId, depth));
+            Set<String> calleeIds = callees.stream().map(MethodNode::getNodeId).collect(Collectors.toSet());
+            Set<String> callerIds = callers.stream().map(MethodNode::getNodeId).collect(Collectors.toSet());
+
+            // 跨服务：沿 CALLS_REMOTE 再走 depth 跳（跳数混在项目内那部分的深度里，这里只做并集去重）
+            int remoteCallees = 0, remoteCallers = 0;
+            if (crossService) {
+                List<MethodNode> remoteCalleeNodes = new ArrayList<>(), remoteCallerNodes = new ArrayList<>();
+                for (Map<String, Object> row : crossServiceFactReader.remoteDescendants(nodeId, depth)) {
+                    if (calleeIds.add(String.valueOf(row.get("nodeId")))) {
+                        MethodNode n = asMethodNode(row);
+                        callees.add(n);
+                        remoteCalleeNodes.add(n);
+                        remoteCallees++;
+                    }
+                }
+                for (Map<String, Object> row : crossServiceFactReader.remoteAncestors(nodeId, depth)) {
+                    if (callerIds.add(String.valueOf(row.get("nodeId")))) {
+                        MethodNode n = asMethodNode(row);
+                        callers.add(n);
+                        remoteCallerNodes.add(n);
+                        remoteCallers++;
+                    }
+                }
+                // 弱依赖边对面那个方法在它自己项目里的上游/下游也要算进来：
+                // 「调用方服务的哪个接口会调到我」靠的是对面方法往上到它的入口这一段
+                for (MethodNode n : remoteCallerNodes) {
+                    for (MethodNode c : neo4jMethodNodeRepository.findCallersUpToDepth(n.getNodeId(), depth)) {
+                        if (c.getNodeId() != null && callerIds.add(c.getNodeId())) callers.add(c);
+                    }
+                }
+                for (MethodNode n : remoteCalleeNodes) {
+                    if ("external".equals(n.getLanguage())) continue; // 占位节点没有下游
+                    for (MethodNode c : neo4jMethodNodeRepository.findCalleesUpToDepth(n.getNodeId(), depth)) {
+                        if (c.getNodeId() != null && calleeIds.add(c.getNodeId())) callees.add(c);
+                    }
+                }
+            }
+            result.put("downstream", Map.of("totalAffectedMethods", callees.size(), "maxDepth", maxDepth,
+                "crossServiceMethods", remoteCallees));
+            result.put("upstream", Map.of("totalCallers", callers.size(), "maxDepth", maxDepth,
+                "crossServiceCallers", remoteCallers));
 
             // 受影响入口点 — 真实匹配：上游调用者（含中心方法自身）中有 EntryPoint 指向的方法数。
             // 历史实现把"上游调用者数量"当成了入口点数（与 totalCallers 重复、名不副实）。
-            Map<String, Set<String>> idsByPath = new HashMap<>();
+            // 跨服务时上游方法分布在多个项目里，按各自的项目分别查入口。
+            Map<String, Set<String>> idsByPath = new LinkedHashMap<>();
             if (m.getNodeId() != null) {
                 idsByPath.computeIfAbsent(m.getProjectPath() != null ? m.getProjectPath() : paths.get(0),
                         k -> new HashSet<>()).add(m.getNodeId());
@@ -3607,20 +3948,40 @@ public class KnowledgeGraphController {
                 }
             }
             int entryCount = 0;
+            Map<String, Integer> entriesByService = new LinkedHashMap<>();
             for (Map.Entry<String, Set<String>> e : idsByPath.entrySet()) {
-                entryCount += neo4jEntryPointNodeRepository
-                        .findByMethodNodeIds(e.getKey(), new ArrayList<>(e.getValue())).size();
+                // 同一个方法可能既有 HTTP 入口又登记了机机接口契约（提供方实现共享 API）：受影响的是同一个端点，按方法去重
+                List<EntryPointNode> entries = neo4jEntryPointNodeRepository
+                        .findByMethodNodeIds(e.getKey(), new ArrayList<>(e.getValue()));
+                int n = (int) entries.stream()
+                        .map(ep -> ep.getMethodNodeId() != null ? ep.getMethodNodeId() : ep.getEntryId())
+                        .distinct().count();
+                entryCount += n;
+                entriesByService.merge(xs.serviceOf(e.getKey()) != null ? xs.serviceOf(e.getKey()) : e.getKey(), n, Integer::sum);
             }
             result.put("affectedEntryPoints", entryCount);
+            result.put("affectedEntryPointsByService", entriesByService);
+
+            Set<String> affectedServices = new LinkedHashSet<>();
+            affectedServices.add(xs.serviceOf(m.getProjectPath()));
+            callees.forEach(c -> affectedServices.add(xs.serviceOf(c.getProjectPath())));
+            callers.forEach(c -> affectedServices.add(xs.serviceOf(c.getProjectPath())));
+            affectedServices.remove(null);
+            result.put("affectedServices", new ArrayList<>(affectedServices));
+            result.put("crossService", crossService && (remoteCallees + remoteCallers) > 0);
 
             Map<String, Object> riskSummary = new HashMap<>();
             int totalImpact = callees.size() + callers.size();
             riskSummary.put("overallRisk", totalImpact > 100 ? "HIGH" : totalImpact > 30 ? "MEDIUM" : "LOW");
-            riskSummary.put("reasons", List.of(
-                "影响 " + callees.size() + " 个下游方法",
-                "被 " + callers.size() + " 个上游调用者依赖",
-                "涉及约 " + entryCount + " 个上游入口点"
-            ));
+            List<String> reasons = new ArrayList<>();
+            reasons.add("影响 " + callees.size() + " 个下游方法");
+            reasons.add("被 " + callers.size() + " 个上游调用者依赖");
+            reasons.add("涉及约 " + entryCount + " 个上游入口点");
+            if (remoteCallees + remoteCallers > 0) {
+                reasons.add("跨服务波及 " + remoteCallers + " 个上游方法 / " + remoteCallees + " 个下游方法（弱依赖边，"
+                    + "涉及服务 " + String.join("、", affectedServices) + "）");
+            }
+            riskSummary.put("reasons", reasons);
             result.put("riskSummary", riskSummary);
             result.put("suggestedTests", deriveSuggestedTests(m, callees.size(), callers.size(), entryCount));
 
@@ -3628,6 +3989,18 @@ public class KnowledgeGraphController {
         } catch (Exception e) {
             return ApiResponse.error(500, "Blast radius query failed: " + e.getMessage());
         }
+    }
+
+    /** 把 Neo4jClient 读出来的一行方法信息包成 MethodNode（爆炸半径的跨服务并集用）。 */
+    private static MethodNode asMethodNode(Map<String, Object> row) {
+        MethodNode n = new MethodNode();
+        n.setNodeId(str(row.get("nodeId")));
+        n.setClassName(str(row.get("className")));
+        n.setMethodName(str(row.get("methodName")));
+        n.setSignature(str(row.get("signature")));
+        n.setProjectPath(str(row.get("projectPath")));
+        n.setLanguage(str(row.get("language")));
+        return n;
     }
 
     /**

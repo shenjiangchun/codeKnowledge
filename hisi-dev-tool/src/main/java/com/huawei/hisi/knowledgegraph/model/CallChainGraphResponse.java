@@ -66,4 +66,24 @@ public class CallChainGraphResponse {
      * 在环中的节点ID集合
      */
     private Set<String> nodesInCycle;
+
+    /**
+     * 遍历方向：DOWNSTREAM（默认，从入口往下）/ UPSTREAM（从某方法往上追溯调用者）
+     */
+    private String direction;
+
+    /**
+     * 是否带出了跨服务弱依赖边
+     */
+    private Boolean crossService;
+
+    /**
+     * 图里出现过的微服务（去重，按出现顺序）；单项目图为空或只有一个
+     */
+    private List<String> services;
+
+    /**
+     * 跨服务弱依赖边数量
+     */
+    private Integer remoteEdgeCount;
 }

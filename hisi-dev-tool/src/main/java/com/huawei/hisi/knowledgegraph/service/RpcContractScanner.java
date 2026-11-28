@@ -212,6 +212,8 @@ public class RpcContractScanner {
                         .entryInfo(null)
                         .projectPath(projectPath)
                         .methodNodeId(nodeIdOf.apply(classFqn, m))
+                        // 实现类上的入口是真实端点（映射虽然声明在父接口上）
+                        .interfaceDeclared(false)
                         .build());
             }
         }

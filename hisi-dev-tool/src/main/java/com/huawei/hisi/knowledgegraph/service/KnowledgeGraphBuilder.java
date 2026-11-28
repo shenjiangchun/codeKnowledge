@@ -1717,6 +1717,7 @@ public class KnowledgeGraphBuilder {
                             annName.equals("PutMapping") || annName.equals("DeleteMapping") ||
                             annName.equals("PatchMapping") || annName.equals("RequestMapping")) {
                             httpMethod = extractHttpMethod(ann);
+                            if (httpMethod == null) httpMethod = extractHttpMethod(annName);
                             methodPath = extractMethodLevelPath(ann);
                             break;
                         }
@@ -1738,6 +1739,7 @@ public class KnowledgeGraphBuilder {
                         .projectPath(projectPath)
                         .methodNodeId(nodeId)
                         .serviceName(feignServiceName)
+                        .interfaceDeclared(true)
                         .build();
                     entryPoints.add(entry);
 
@@ -1778,6 +1780,8 @@ public class KnowledgeGraphBuilder {
                             .entryInfo(buildEntryInfo(className, method))
                             .projectPath(projectPath)
                             .methodNodeId(nodeId)
+                            // 映射声明在接口上（共享 API）：只是契约，不是对外端点，跨服务匹配不当成提供方
+                            .interfaceDeclared(clazz.isInterface())
                             .build();
 
                         entryPoints.add(entry);
@@ -2110,7 +2114,8 @@ public class KnowledgeGraphBuilder {
             case "PutMapping" -> "PUT";
             case "DeleteMapping" -> "DELETE";
             case "PatchMapping" -> "PATCH";
-            default -> "GET"; // RequestMapping 默认 GET
+            // @RequestMapping 不写 method 时接受任意动词；单个成员的写法（@RequestMapping("/x")）不走上面的注解解析，会落到这里
+            default -> "ANY";
         };
     }
 

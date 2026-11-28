@@ -198,6 +198,8 @@ public class CrossServiceFactService {
         e.put("rpcSignature", signature);
         e.put("rpcVersion", nz(c.getVersion()));
         e.put("rpcGroup", nz(c.getGroup()));
+        // 提供方契约是真实端点（不是接口上的映射声明）
+        e.put("interfaceDeclared", false);
         return e;
     }
 

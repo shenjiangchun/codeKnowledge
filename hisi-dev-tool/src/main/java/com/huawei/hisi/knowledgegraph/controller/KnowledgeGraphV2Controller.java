@@ -69,8 +69,9 @@ public class KnowledgeGraphV2Controller {
             @RequestParam String className,
             @RequestParam String methodName,
             @RequestParam List<String> projectPaths,
-            @RequestParam(defaultValue = "10") int maxDepth) {
-        return v1.getCalleesTree(className, methodName, null, projectPaths, maxDepth);
+            @RequestParam(defaultValue = "10") int maxDepth,
+            @RequestParam(defaultValue = "true") boolean crossService) {
+        return v1.getCalleesTree(className, methodName, null, projectPaths, maxDepth, crossService);
     }
 
     @GetMapping("/entry-types")
@@ -88,11 +89,15 @@ public class KnowledgeGraphV2Controller {
         return v1.getEntryPoints(null, projectPaths, entryType, page, pageSize);
     }
 
+    /**
+     * @param crossService 是否沿跨服务弱依赖边（CALLS_REMOTE）展开，默认开启；传 false 只看项目内调用
+     */
     @GetMapping("/call-chain/by-key")
     public ApiResponse<Map<String, Object>> getCallChainByKey(
             @RequestParam String entryKey,
-            @RequestParam List<String> projectPaths) {
-        return v1.getCallChainByKey(entryKey, null, projectPaths);
+            @RequestParam List<String> projectPaths,
+            @RequestParam(defaultValue = "true") boolean crossService) {
+        return v1.getCallChainByKey(entryKey, null, projectPaths, crossService);
     }
 
     @GetMapping("/call-chain/graph")
@@ -100,8 +105,56 @@ public class KnowledgeGraphV2Controller {
             @RequestParam String entryKey,
             @RequestParam List<String> projectPaths,
             @RequestParam(defaultValue = "true") boolean includeCycles,
-            @RequestParam(defaultValue = "50") int maxDepth) {
-        return v1.getCallChainGraph(entryKey, null, projectPaths, includeCycles, maxDepth);
+            @RequestParam(defaultValue = "50") int maxDepth,
+            @RequestParam(defaultValue = "true") boolean crossService) {
+        return v1.getCallChainGraph(entryKey, null, projectPaths, includeCycles, maxDepth, crossService);
+    }
+
+    /** 向上调用链：从某方法往上追溯到入口；跨服务时别的微服务调进来的调用方也会带出来。 */
+    @GetMapping("/call-chain/upstream")
+    public ApiResponse<CallChainGraphResponse> getUpstreamCallChain(
+            @RequestParam String nodeId,
+            @RequestParam List<String> projectPaths,
+            @RequestParam(defaultValue = "10") int maxDepth,
+            @RequestParam(defaultValue = "true") boolean crossService) {
+        return v1.getUpstreamCallChain(nodeId, null, projectPaths, maxDepth, crossService);
+    }
+
+    @GetMapping("/call-chain/downstream")
+    public ApiResponse<CallChainGraphResponse> getDownstreamCallChain(
+            @RequestParam String nodeId,
+            @RequestParam List<String> projectPaths,
+            @RequestParam(defaultValue = "10") int maxDepth,
+            @RequestParam(defaultValue = "true") boolean crossService) {
+        return v1.getDownstreamCallChain(nodeId, null, projectPaths, maxDepth, crossService);
+    }
+
+    /** 哪些入口会调用指定方法；跨服务时别的微服务的入口也算受影响。 */
+    @GetMapping("/call-chain/affecting")
+    public ApiResponse<List<Map<String, Object>>> getCallChainsAffecting(
+            @RequestParam String className,
+            @RequestParam String methodName,
+            @RequestParam List<String> projectPaths,
+            @RequestParam(defaultValue = "true") boolean crossService) {
+        return v1.getCallChainsAffecting(className, methodName, null, projectPaths, crossService);
+    }
+
+    /**
+     * 爆炸半径。nodeId 含路径分隔符（项目路径在前缀里），放路径变量里要么没法编码要么被路由截断，所以用查询参数。
+     */
+    @GetMapping("/blast-radius")
+    public ApiResponse<Map<String, Object>> getBlastRadiusByQuery(
+            @RequestParam String nodeId,
+            @RequestParam List<String> projectPaths,
+            @RequestParam(defaultValue = "5") int maxDepth,
+            @RequestParam(defaultValue = "true") boolean crossService) {
+        return v1.getBlastRadius(nodeId, maxDepth, null, projectPaths, crossService);
+    }
+
+    /** 服务拓扑：有跨服务弱依赖边时是微服务粒度（:Service + CALLS_REMOTE），否则退回按类名聚合。 */
+    @GetMapping("/service-topology")
+    public ApiResponse<Map<String, Object>> getServiceTopology(@RequestParam List<String> projectPaths) {
+        return v1.getServiceTopology(null, projectPaths, null);
     }
 
     @GetMapping("/method/search")
