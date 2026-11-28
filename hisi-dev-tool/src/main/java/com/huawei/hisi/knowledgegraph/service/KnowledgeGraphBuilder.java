@@ -100,6 +100,9 @@ public class KnowledgeGraphBuilder {
     // 跨服务事实（服务身份 / RPC 契约 / 出站调用）
     protected final CrossServiceFactService crossServiceFactService;
 
+    // 出站调用节点仓储（增量重建时先清掉被重建方法的旧出站调用）
+    protected final com.huawei.hisi.neo4j.repository.Neo4jOutboundCallRepository outboundCallRepository;
+
     // Git 状态服务（用于增量更新）
     protected final GitStatusService gitStatusService;
 
@@ -155,9 +158,11 @@ public class KnowledgeGraphBuilder {
             CodegraphSqliteReader codegraphSqliteReader,
             CodegraphToNeo4jTransformer codegraphTransformer,
             AggregationPipeline aggregationPipeline,
-            CrossServiceFactService crossServiceFactService) {
+            CrossServiceFactService crossServiceFactService,
+            com.huawei.hisi.neo4j.repository.Neo4jOutboundCallRepository outboundCallRepository) {
         this.coreService = coreService;
         this.crossServiceFactService = crossServiceFactService;
+        this.outboundCallRepository = outboundCallRepository;
         this.globalCache = globalCache;
         this.storageService = storageService;
         this.neo4jSqlNodeRepository = neo4jSqlNodeRepository;
@@ -435,6 +440,13 @@ public class KnowledgeGraphBuilder {
                     return firstSlash > 0 ? rel.substring(0, firstSlash) : "(root)";
                 }, Collectors.counting()));
             log.info("[KG] 各模块文件数: {}", moduleFileCounts);
+        }
+
+        // 跨服务：全量重建前清掉本项目的出站调用节点（CALLS_REMOTE 边由 relink 重建）
+        try {
+            outboundCallRepository.deleteByProjectPath(projectPath);
+        } catch (Exception e) {
+            log.warn("[XService] 清理旧出站调用失败（不影响构建）: {}", e.getMessage());
         }
 
         // 跨服务事实会话：解析服务清单，并把 Method 节点 nodeId 的算法交给契约扫描器（保证两边公式一致）

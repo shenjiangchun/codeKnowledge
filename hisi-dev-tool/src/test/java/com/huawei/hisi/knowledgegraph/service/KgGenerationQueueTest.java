@@ -45,13 +45,15 @@ class KgGenerationQueueTest {
     private GenerationTaskRepository taskRepository;
     @Mock
     private AggregationPipeline aggregationPipeline;
+    @Mock
+    private CrossServiceLinkScheduler crossServiceLinkScheduler;
 
     private KgGenerationQueue queue;
 
     @BeforeEach
     void setUp() {
         queue = new KgGenerationQueue(knowledgeGraphBuilder, incrementalBuilder,
-                taskRepository, aggregationPipeline);
+                taskRepository, aggregationPipeline, crossServiceLinkScheduler);
     }
 
     @AfterEach

@@ -261,6 +261,31 @@ public class IncrementalKnowledgeGraphBuilder {
         Set<String> rebuiltNodeIds = new HashSet<>();
         List<EntryPointNode> allEntryPoints = new ArrayList<>();
 
+        // ── 跨服务事实（增量）──
+        // 契约索引必须覆盖全项目：变更文件可能调用一个没改动的 Feign/Dubbo 接口，只扫变更文件会对不上。
+        // 所以契约登记对全部 Java 文件做（只解析，不重建节点），出站调用只对变更文件做。
+        final String xsProject = projectPath;
+        java.util.function.BiFunction<String, com.github.javaparser.ast.body.MethodDeclaration, String> xsNodeIdOf =
+            (classFqn, m) -> xsProject + ":" + classFqn + "." + m.getNameAsString() + "."
+                + kgb.signatureHash(m.getSignature().toString());
+        CrossServiceFactService.Session xsSession = kgb.crossServiceFactService.begin(
+                projectPath, kgb.globalCache.getTypeSolver(), xsNodeIdOf);
+        List<CompilationUnit> xsAllUnits = new ArrayList<>();
+        try {
+            for (File javaFile : kgb.coreService.findJavaFiles(projectPath, null)) {
+                CompilationUnit cu = kgb.coreService.parseFile(javaFile, javaParser);
+                if (cu == null) continue;
+                String fp = PathUtils.normalize(javaFile.getAbsolutePath());
+                kgb.crossServiceFactService.collect(xsSession, cu, fp);
+                xsAllUnits.add(cu);
+            }
+            for (int i = 0; i < xsAllUnits.size(); i++) {
+                kgb.crossServiceFactService.collectInherited(xsSession, xsAllUnits.get(i), "inherited");
+            }
+        } catch (Exception e) {
+            log.warn("[IncRefresh] 跨服务契约登记失败（不影响增量构建）: {}", e.getMessage());
+        }
+
         // Pre-load ALL existing nodeId mappings (needed for Phase D cross-file resolution)
         Map<String, String> methodSignatureToNodeId = new HashMap<>();
         Map<String, String> methodFullKeyToNodeId = new HashMap<>();
@@ -308,15 +333,28 @@ public class IncrementalKnowledgeGraphBuilder {
 
                 // Update GlobalCache implementation map
                 kgb.coreService.buildImplementationMap(cu);
+
+                // 跨服务：这个文件里的出站调用
+                kgb.crossServiceFactService.collectOutbound(xsSession, cu, xsNodeIdOf);
             }
 
             // Save method nodes via storageService (15 fields complete)
             kgb.storageService.saveMethodNodes(allRebuiltNodes);
             log.info("[IncRefresh] Java: {} method nodes rebuilt", allRebuiltNodes.size());
 
+            // 跨服务：入口点补服务身份/契约属性后保存；清掉被重建方法的旧出站调用再落新的
+            kgb.crossServiceFactService.annotateEntryPoints(allEntryPoints, xsSession);
             // Save entry points
             kgb.storageService.saveEntryPoints(allEntryPoints);
             log.info("[IncRefresh] Java: {} entry points rebuilt", allEntryPoints.size());
+            try {
+                if (!rebuiltNodeIds.isEmpty()) {
+                    kgb.outboundCallRepository.deleteByCallerMethodIds(new ArrayList<>(rebuiltNodeIds));
+                }
+                kgb.crossServiceFactService.persist(xsSession);
+            } catch (Exception e) {
+                log.warn("[IncRefresh] 跨服务事实落库失败（不影响增量构建）: {}", e.getMessage());
+            }
         }
 
         // Python: scan changed files

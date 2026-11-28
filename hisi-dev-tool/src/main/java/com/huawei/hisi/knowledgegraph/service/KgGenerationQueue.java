@@ -45,6 +45,7 @@ public class KgGenerationQueue {
     private final IncrementalKnowledgeGraphBuilder incrementalBuilder;
     private final GenerationTaskRepository taskRepository;
     private final com.huawei.hisi.knowledgegraph.aggregation.AggregationPipeline aggregationPipeline;
+    private final CrossServiceLinkScheduler crossServiceLinkScheduler;
 
     private final LinkedBlockingQueue<QueueItem> queue = new LinkedBlockingQueue<>();
     private Thread consumerThread;
@@ -55,11 +56,13 @@ public class KgGenerationQueue {
     public KgGenerationQueue(KnowledgeGraphBuilder knowledgeGraphBuilder,
                              IncrementalKnowledgeGraphBuilder incrementalBuilder,
                              GenerationTaskRepository taskRepository,
-                             com.huawei.hisi.knowledgegraph.aggregation.AggregationPipeline aggregationPipeline) {
+                             com.huawei.hisi.knowledgegraph.aggregation.AggregationPipeline aggregationPipeline,
+                             CrossServiceLinkScheduler crossServiceLinkScheduler) {
         this.knowledgeGraphBuilder = knowledgeGraphBuilder;
         this.incrementalBuilder = incrementalBuilder;
         this.taskRepository = taskRepository;
         this.aggregationPipeline = aggregationPipeline;
+        this.crossServiceLinkScheduler = crossServiceLinkScheduler;
     }
 
     // ==================== 内部队列项 ====================
@@ -339,6 +342,13 @@ public class KgGenerationQueue {
         long kgTime = System.currentTimeMillis() - startTime;
         log.info("[KG Queue] {} completed: projectPath={}, costMs={}",
                 item.incremental() ? "Incremental" : "KG", item.projectPath(), kgTime);
+
+        // 跨服务弱依赖边：这个项目的出站调用/入口变了，立刻重算它发出去的跨服务边（不等 0 点）
+        try {
+            crossServiceLinkScheduler.relinkFor(item.projectPath());
+        } catch (Exception e) {
+            log.warn("[KG Queue] 跨服务局部重连异常（不阻断，0 点任务会补）: {}", e.getMessage());
+        }
 
         // 等待向量生成完成（仅当需要生成向量时才等待，否则直接跳过，避免白等 ~29s）
         if (item.generateVector()) {
