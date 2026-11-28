@@ -3,7 +3,7 @@
 export type Severity = 'P0' | 'P1' | 'P2'
 export type ItemStatus = 'NEW' | 'RUNNING' | 'WAITING' | 'DONE' | 'FAILED' | 'IGNORED'
 export type ItemSource = 'log' | 'arch_rule' | 'arch_ai'
-export type RunStatus = 'RUNNING' | 'WAITING_CONFIRM' | 'DONE' | 'FAILED' | 'ABORTED' | 'INTERRUPTED'
+export type RunStatus = 'RUNNING' | 'WAITING_CONFIRM' | 'QUEUED' | 'DONE' | 'FAILED' | 'ABORTED' | 'INTERRUPTED'
 
 export interface WorkbenchSummary {
   total: number
@@ -17,6 +17,8 @@ export interface WorkbenchSummary {
   p1: number
   p2: number
   cleared7d: number
+  /** 排队中的修复运行数（待办仍是 NEW，单独计） */
+  queued: number
   byProject: Record<string, { total?: number; done?: number; open?: number }>
 }
 

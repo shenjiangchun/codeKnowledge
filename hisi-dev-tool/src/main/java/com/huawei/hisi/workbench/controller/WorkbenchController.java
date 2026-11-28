@@ -102,6 +102,8 @@ public class WorkbenchController {
             summary.put("p1", p1);
             summary.put("p2", p2);
             summary.put("cleared7d", cleared7d);
+            // 排队中的修复运行：待办仍是 NEW（未真正开始），单独给一个看板大数
+            summary.put("queued", runRepository.countByStatus(WorkbenchFixRun.STATUS_QUEUED));
             summary.put("byProject", byProject);
             return ApiResponse.success(summary);
         } catch (Exception e) {

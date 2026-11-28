@@ -125,8 +125,8 @@ class FixRunRunnerTest {
     /** 脚本就位后再建 runner 并提交：阶段处理器在构造时取脚本。 */
     private void start(int stageIndex) {
         runner = new FixRunRunner(workbenchRepository, runRepository, sessionRepository, eventRepository,
-                cancelRegistry, new WorkbenchEventSink(eventRepository, new ObjectMapper()), new ConfirmGate(),
-                handlers(), new ObjectMapper(), 2);
+                cancelRegistry, new WorkbenchEventSink(eventRepository, new ObjectMapper()),
+                handlers(), new ObjectMapper(), 2, 2);
         runner.submit(run(stageIndex));
     }
 

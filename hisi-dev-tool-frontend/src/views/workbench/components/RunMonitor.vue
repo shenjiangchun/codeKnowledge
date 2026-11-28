@@ -31,6 +31,7 @@ const checkpoints = computed<Record<string, any>>(() => run.value?.checkpoints ?
 const logTail = computed(() => run.value?.logTail ?? [])
 const currentStageIndex = computed(() => run.value?.stageIndex ?? 0)
 const waiting = computed(() => run.value?.status === 'WAITING_CONFIRM')
+const queued = computed(() => run.value?.status === 'QUEUED')
 const finished = computed(() => !!run.value && ['DONE', 'FAILED', 'ABORTED'].includes(run.value.status))
 
 /** 选中的阶段跟着运行走到前沿；用户点过某一阶段后尊重用户的选择，但到了方案确认门一定回到方案确认。 */
@@ -42,12 +43,15 @@ watch([() => run.value?.stageIndex ?? 0, waiting], ([index, isWaiting]) => {
   }
 }, { immediate: true })
 
+/** 排队中的运行还没有事件，不建事件流；启动后由轮询接力建流。 */
+let streamUuid: string | null = null
 async function load() {
   stream.stop()
+  streamUuid = null
   run.value = await workbenchApi.runDetail(props.runId)
-  // 只对没结束的运行建立事件流
-  if (run.value && run.value.sessionUuid && !finished.value) {
+  if (run.value && run.value.sessionUuid && !finished.value && !queued.value) {
     stream.start(run.value.sessionUuid)
+    streamUuid = run.value.sessionUuid
   }
 }
 
@@ -56,7 +60,14 @@ onMounted(() => {
   load()
   // 阶段切换不产生事件（只有阶段完成才有 CHECKPOINT）：定时拉一次详情兜底，进度条和日志才是活的
   pollTimer = setInterval(() => {
-    if (run.value && !finished.value) void stream.refreshDetail()
+    if (run.value && !finished.value) {
+      void stream.refreshDetail()
+      // 排队中 → 已启动：补建事件流
+      if (run.value.status === 'RUNNING' && streamUuid !== run.value.sessionUuid) {
+        stream.start(run.value.sessionUuid)
+        streamUuid = run.value.sessionUuid
+      }
+    }
   }, 3000)
 })
 onBeforeUnmount(() => {
@@ -146,10 +157,10 @@ watch(() => props.runId, () => {
     <header class="mo-head">
       <b>运行监视</b>
       <StageDots :run="run" :checkpoints="checkpoints" />
-      <span class="mo-status" :class="run.status">{{ waiting ? '等你确认方案' : run.status }}</span>
+      <span class="mo-status" :class="run.status">{{ waiting ? '等你确认方案' : queued ? '排队中，尚未开始' : run.status }}</span>
       <span class="spacer" />
       <span class="wb-muted mo-hint">流程在后台运行，关闭监视器不会中断 · Esc 关闭</span>
-      <el-button v-if="run.status === 'RUNNING'" size="small" type="danger" plain :loading="busy" @click="abortRun">中止</el-button>
+      <el-button v-if="run.status === 'RUNNING' || run.status === 'QUEUED'" size="small" type="danger" plain :loading="busy" @click="abortRun">中止</el-button>
       <el-button v-if="run.status === 'INTERRUPTED' || run.status === 'FAILED'" size="small" type="primary" :loading="busy" @click="resumeRun">继续</el-button>
       <el-button circle :icon="Close" @click="emit('close')" />
     </header>

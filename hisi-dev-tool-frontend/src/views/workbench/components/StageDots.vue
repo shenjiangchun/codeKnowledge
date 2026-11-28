@@ -11,6 +11,7 @@ const states = computed(() => {
     if (i < props.run.stageIndex) return 'done'
     if (i === props.run.stageIndex) {
       if (props.run.status === 'WAITING_CONFIRM') return 'waiting'
+      if (props.run.status === 'QUEUED') return 'queued'
       if (props.run.status === 'FAILED' || props.run.status === 'ABORTED') return 'failed'
       return 'active'
     }
@@ -41,5 +42,6 @@ const states = computed(() => {
 .wb-dot.done { background: #2563eb; }
 .wb-dot.active { background: linear-gradient(to right, #2563eb 40%, #e5e7eb 40%); }
 .wb-dot.waiting { background: #f59e0b; }
+.wb-dot.queued { background: #9ca3af; }
 .wb-dot.failed { background: #dc2626; }
 </style>

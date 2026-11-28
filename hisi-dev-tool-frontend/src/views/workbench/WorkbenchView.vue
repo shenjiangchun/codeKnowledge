@@ -66,10 +66,11 @@ const rows = computed(() => {
         || b.lastSeenAt - a.lastSeenAt
     })
 })
-const selectable = computed(() => rows.value.filter(r => r.status === 'NEW'))
+const selectable = computed(() => rows.value.filter(r => r.status === 'NEW' && runOf(r)?.status !== 'QUEUED'))
 const allChecked = computed(() => selectable.value.length > 0 && selectable.value.every(r => selectedIds.value.includes(r.id)))
 
-const activeRuns = computed(() => runs.value.filter(r => r.status === 'RUNNING' || r.status === 'WAITING_CONFIRM'))
+// 在途 = 进行中 + 等确认 + 排队：三者都让 5 秒轮询保持运转，排队启动、状态变化才不会漏
+const activeRuns = computed(() => runs.value.filter(r => ['RUNNING', 'WAITING_CONFIRM', 'QUEUED'].includes(r.status)))
 const runOf = (item: WorkbenchItem) => runs.value.find(r => r.itemKey === item.itemKey)
 const runPercent = (item?: WorkbenchItem) => {
   if (!item) return 0
@@ -85,6 +86,7 @@ const donePercent = computed(() => {
 /** 8 个阶段的名字（与后端 WorkbenchStages 一致）。待办列表里的运行不带阶段清单，进度列用这份静态名字。 */
 const STAGE_NAMES = ['代码实证', '方案确认', 'Spec 生成', '任务拆分', '迭代开发', '用例回归', '全链路 E2E', '提交推送']
 const stageLabelOf = (stageIndex: number, status: string, stages?: { label: string }[]) => {
+  if (status === 'QUEUED') return '排队中…'
   if (status === 'WAITING_CONFIRM') return '等你确认方案'
   if (status === 'DONE') return '完成'
   if (status === 'FAILED') return '失败'
@@ -139,13 +141,13 @@ function openDetail(item: WorkbenchItem) {
 async function autofix(item: WorkbenchItem, quiet = false) {
   try {
     const run = await workbenchApi.autofix(item.id, false)
-    if (!quiet) ElMessage.success('已在后台启动自动修复')
+    if (!quiet) ElMessage.success(run.status === 'QUEUED' ? '在途修复已满，已加入排队' : '已在后台启动自动修复')
     store.applyRun(run)
-    // 立刻把这行标成进行中：不等列表刷新，用户也不会再对它点一次「自动修复」
+    // 立刻把这行标成进行中：不等列表刷新，用户也不会再对它点一次「自动修复」；排队中的待办保持待处理
     const row = items.value.find(i => i.itemKey === run.itemKey)
     if (row) {
       row.currentRunId = run.id
-      row.status = run.status === 'WAITING_CONFIRM' ? 'WAITING' : 'RUNNING'
+      row.status = run.status === 'WAITING_CONFIRM' ? 'WAITING' : run.status === 'QUEUED' ? 'NEW' : 'RUNNING'
     }
     await load(true)
   } catch (e: any) {
@@ -329,10 +331,12 @@ onUnmounted(() => clearInterval(pollTimer))
                     <div class="prog"><i :style="{ width: runPercent(item) + '%' }" /></div>
                     <span>{{ stageLabelOf(runOf(item)?.stageIndex ?? 0, item.status) }}</span>
                   </template>
+                  <span v-else-if="runOf(item)?.status === 'QUEUED'" class="wb-tag st-queued">排队中</span>
                   <span v-else class="wb-tag" :class="['st-' + item.status]">{{ STATUS_LABEL[item.status] }}</span>
                 </td>
                 <td class="c-actions">
-                  <el-button v-if="item.status === 'NEW'" type="primary" link size="small" :icon="VideoPlay" @click="autofix(item)">自动修复</el-button>
+                  <el-button v-if="item.status === 'NEW' && runOf(item)?.status !== 'QUEUED'" type="primary" link size="small" :icon="VideoPlay" @click="autofix(item)">自动修复</el-button>
+                  <el-button v-else-if="item.status === 'NEW'" type="warning" link size="small" @click="openMonitor(item)">查看排队</el-button>
                   <el-button v-else-if="item.status === 'FAILED'" type="primary" plain link size="small" :icon="VideoPlay" @click="autofix(item)">重试</el-button>
                   <el-button v-else-if="item.status === 'WAITING' || item.status === 'RUNNING'" type="warning" link size="small" @click="openMonitor(item)">查看进展</el-button>
                   <el-button v-else link size="small" @click="openMonitor(item)">记录</el-button>
@@ -351,7 +355,7 @@ onUnmounted(() => clearInterval(pollTimer))
           v-for="run in activeRuns"
           :key="run.id"
           class="tile"
-          :class="{ waiting: run.status === 'WAITING_CONFIRM' }"
+          :class="{ waiting: run.status === 'WAITING_CONFIRM', queued: run.status === 'QUEUED' }"
           @click="openMonitor(undefined, run)"
         >
           <i class="tile-dot" />
@@ -392,6 +396,7 @@ onUnmounted(() => clearInterval(pollTimer))
 .st-WAITING { background: #fef3c7; color: #b45309; }
 .st-DONE { background: #dcfce7; color: #15803d; }
 .st-FAILED, .st-ABORTED { background: #fee2e2; color: #b91c1c; }
+.st-queued { background: #f3f4f6; color: #6b7280; }
 .st-IGNORED { background: #f3f4f6; color: #9ca3af; }
 .iter { background: #eef2ff; color: #4338ca; }
 .pulse { animation: pulse 1.6s ease-in-out infinite; }
@@ -463,8 +468,10 @@ input[type='checkbox'] { accent-color: #2563eb; }
 }
 .tile { display: grid; grid-template-columns: auto minmax(0, 170px) auto; align-items: center; gap: 3px 8px; padding: 5px 10px; border: 1px solid #e5e7eb; border-radius: 8px; background: #fff; cursor: pointer; text-align: left; flex-shrink: 0; max-width: 100%; }
 .tile.waiting { border-color: #f59e0b; background: #fffbeb; }
+.tile.queued { border-color: #9ca3af; background: #f9fafb; }
 .tile-dot { width: 7px; height: 7px; border-radius: 50%; background: #2563eb; }
 .tile.waiting .tile-dot { background: #f59e0b; animation: blink 1.4s infinite; }
+.tile.queued .tile-dot { background: #9ca3af; }
 .tile-title { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #111827; }
 .tile-stage { grid-column: 2; font-size: 12px; color: #6b7280; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .tile b { font-size: 12px; color: #1d4ed8; font-variant-numeric: tabular-nums; }

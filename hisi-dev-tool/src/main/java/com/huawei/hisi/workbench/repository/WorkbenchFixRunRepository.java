@@ -102,10 +102,10 @@ public class WorkbenchFixRunRepository {
         return rows.isEmpty() ? Optional.empty() : Optional.of(rows.get(0));
     }
 
-    /** 待办当前活跃的运行（RUNNING 或 WAITING_CONFIRM），没有则为空。 */
+    /** 待办当前活跃的运行（RUNNING、WAITING_CONFIRM 或 QUEUED），没有则为空。 */
     public Optional<WorkbenchFixRun> findActiveByItemKey(String itemKey) {
         List<WorkbenchFixRun> rows = jdbcTemplate.query(
-            "SELECT * FROM workbench_fix_run WHERE item_key = ? AND status IN ('RUNNING','WAITING_CONFIRM') ORDER BY id DESC LIMIT 1",
+            "SELECT * FROM workbench_fix_run WHERE item_key = ? AND status IN ('RUNNING','WAITING_CONFIRM','QUEUED') ORDER BY id DESC LIMIT 1",
             ROW_MAPPER, itemKey);
         return rows.isEmpty() ? Optional.empty() : Optional.of(rows.get(0));
     }
@@ -114,15 +114,41 @@ public class WorkbenchFixRunRepository {
         return jdbcTemplate.query("SELECT * FROM workbench_fix_run ORDER BY id DESC", ROW_MAPPER);
     }
 
+    /** 在途（含排队）：重启恢复与防重复入队用。 */
     public List<WorkbenchFixRun> listActive() {
         return jdbcTemplate.query(
-            "SELECT * FROM workbench_fix_run WHERE status IN ('RUNNING','WAITING_CONFIRM') ORDER BY id DESC",
+            "SELECT * FROM workbench_fix_run WHERE status IN ('RUNNING','WAITING_CONFIRM','QUEUED') ORDER BY id DESC",
             ROW_MAPPER);
     }
 
     public long countActive() {
         Long count = jdbcTemplate.queryForObject(
-            "SELECT COUNT(*) FROM workbench_fix_run WHERE status IN ('RUNNING','WAITING_CONFIRM')", Long.class);
+            "SELECT COUNT(*) FROM workbench_fix_run WHERE status IN ('RUNNING','WAITING_CONFIRM','QUEUED')", Long.class);
         return count == null ? 0L : count;
+    }
+
+    /** 正在执行的运行数（方案确认不再占执行线程，槽位只算 RUNNING）。 */
+    public long countExecuting() {
+        Long count = jdbcTemplate.queryForObject(
+            "SELECT COUNT(*) FROM workbench_fix_run WHERE status = 'RUNNING'", Long.class);
+        return count == null ? 0L : count;
+    }
+
+    public long countByStatus(String status) {
+        Long count = jdbcTemplate.queryForObject(
+            "SELECT COUNT(*) FROM workbench_fix_run WHERE status = ?", Long.class, status);
+        return count == null ? 0L : count;
+    }
+
+    public List<WorkbenchFixRun> listByStatus(String status) {
+        return jdbcTemplate.query(
+            "SELECT * FROM workbench_fix_run WHERE status = ? ORDER BY id DESC", ROW_MAPPER, status);
+    }
+
+    /** 排队最早的运行（FIFO）。 */
+    public Optional<WorkbenchFixRun> findOldestQueued() {
+        List<WorkbenchFixRun> rows = jdbcTemplate.query(
+            "SELECT * FROM workbench_fix_run WHERE status = 'QUEUED' ORDER BY id ASC LIMIT 1", ROW_MAPPER);
+        return rows.isEmpty() ? Optional.empty() : Optional.of(rows.get(0));
     }
 }

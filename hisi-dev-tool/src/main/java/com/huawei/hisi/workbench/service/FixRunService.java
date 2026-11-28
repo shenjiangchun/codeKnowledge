@@ -15,17 +15,15 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 import jakarta.annotation.PostConstruct;
-import java.util.List;
 import java.util.UUID;
-import java.util.concurrent.TimeUnit;
 
 /**
  * 修复运行的状态机服务。运行由 {@link FixRunRunner} 在线程池上推进；
- * 本类负责创建会话与运行、确认/驳回/中止/继续的入口校验，以及后端重启后的状态恢复。
+ * 本类负责创建会话与运行、确认/驳回/中止/继续的入口校验、排队排水，以及后端重启后的状态恢复。
  *
- * <p>确认等待用 {@code CompletableFuture} 传递：runner 停在「方案确认」后
- * {@code awaitConfirm}，确认或驳回时由这里完成它；不存在未来时（例如重启后）
- * 直接把运行标回 RUNNING 并重新提交 runner。
+ * <p>方案确认不再占执行线程：runner 停在「方案确认」后落库并退出，确认或驳回时
+ * 由这里把运行重新提交给 runner，从当前阶段继续。在途修复满员时，新运行进入
+ * QUEUED 排队，等一个执行槽位空出来按先来后到启动。
  */
 @Slf4j
 @Service
@@ -37,12 +35,10 @@ public class FixRunService {
     private final SessionMappingService sessionMappingService;
     private final AgentFlowCancelRegistry cancelRegistry;
     private final FixRunRunner runner;
-    private final ConfirmGate confirmGate;
+    private final WorkbenchEventSink events;
 
     private final int maxConcurrentRuns;
     private final boolean pushEnabled;
-
-    public record ConfirmResult(String optionId, String feedback) {}
 
     public FixRunService(WorkbenchRepository workbenchRepository,
                          WorkbenchFixRunRepository runRepository,
@@ -50,7 +46,7 @@ public class FixRunService {
                          SessionMappingService sessionMappingService,
                          AgentFlowCancelRegistry cancelRegistry,
                          FixRunRunner runner,
-                         ConfirmGate confirmGate,
+                         WorkbenchEventSink events,
                          @Value("${workbench.fix.max-concurrent-runs:2}") int maxConcurrentRuns,
                          @Value("${workbench.fix.push-enabled:true}") boolean pushEnabled) {
         this.workbenchRepository = workbenchRepository;
@@ -59,12 +55,14 @@ public class FixRunService {
         this.sessionMappingService = sessionMappingService;
         this.cancelRegistry = cancelRegistry;
         this.runner = runner;
-        this.confirmGate = confirmGate;
+        this.events = events;
         this.maxConcurrentRuns = maxConcurrentRuns;
         this.pushEnabled = pushEnabled;
+        // 任一运行终态落库后，让排队中的运行补位
+        this.runner.setOnRunFinished(id -> drain());
     }
 
-    /** 后端重启：RUNNING 的运行不再有执行线程，标成 INTERRUPTED 等手动继续。 */
+    /** 后端重启：RUNNING 的运行不再有执行线程，标成 INTERRUPTED 等手动继续；排队行保留并重新排水。 */
     @PostConstruct
     public void recoverAfterRestart() {
         int interrupted = 0;
@@ -78,9 +76,14 @@ public class FixRunService {
         if (interrupted > 0) {
             log.info("[WorkbenchFix] 重启恢复：{} 个运行标为 INTERRUPTED，等待手动继续", interrupted);
         }
+        // 被中断的运行让出了执行槽位，排队中的按先来后到补位
+        drain();
     }
 
-    /** 启动一次自动修复。返回 null 表示校验失败（原因通过 resultCode 表达）。 */
+    /**
+     * 启动一次自动修复。在途（RUNNING）满员时创建 QUEUED 运行行排队，
+     * 槽位空出来后由 {@link #drain()} 启动。返回 null 表示校验失败。
+     */
     public StartResult start(String itemKey, boolean pushRequested) {
         WorkbenchItem item = workbenchRepository.findByKey(itemKey);
         if (item == null) {
@@ -88,9 +91,6 @@ public class FixRunService {
         }
         if (runRepository.findActiveByItemKey(itemKey).isPresent()) {
             return StartResult.error("该待办已有正在进行的修复");
-        }
-        if (runRepository.countActive() >= maxConcurrentRuns) {
-            return StartResult.error("同时运行的修复已达上限（" + maxConcurrentRuns + "），请稍后再试");
         }
 
         AgentSession session = sessionRepository.save(
@@ -102,18 +102,27 @@ public class FixRunService {
         sessionRepository.update(session);
         sessionMappingService.register(uuid, sessionId);
 
+        boolean queued = runRepository.countExecuting() >= maxConcurrentRuns;
         WorkbenchFixRun run = WorkbenchFixRun.builder()
                 .itemKey(itemKey)
                 .sessionUuid(uuid)
                 .sessionId(sessionId)
                 .projectPath(item.getProjectPath())
-                .status(WorkbenchFixRun.STATUS_RUNNING)
+                .status(queued ? WorkbenchFixRun.STATUS_QUEUED : WorkbenchFixRun.STATUS_RUNNING)
                 .currentStage(null)
                 .stageIndex(0)
                 .iteration(1)
                 .pushRequested(pushRequested && pushEnabled)
                 .build();
         runRepository.save(run);
+
+        if (queued) {
+            // 待办保持待处理，由排队中的运行行表达「排队中」；行上仍挂着运行 id 供跳转
+            item.setCurrentRunId(run.getId());
+            workbenchRepository.updateStatus(item.getId(), WorkbenchItem.STATUS_NEW, run.getId());
+            log.info("[WorkbenchFix] 在途已满（{}），runId={} 进入排队 item={}", maxConcurrentRuns, run.getId(), itemKey);
+            return StartResult.ok(run);
+        }
 
         item.setStatus(WorkbenchItem.STATUS_RUNNING);
         item.setCurrentRunId(run.getId());
@@ -122,6 +131,24 @@ public class FixRunService {
         log.info("[WorkbenchFix] 启动自动修复 runId={} item={} uuid={}", run.getId(), itemKey, uuid);
         runner.submit(run);
         return StartResult.ok(run);
+    }
+
+    /**
+     * 排队排水：执行槽位有空缺时，把最早的 QUEUED 运行置为 RUNNING 并提交。
+     * 触发点：启动、中止、任一运行终态落库（runner 回调）、重启恢复。
+     */
+    public synchronized void drain() {
+        while (runRepository.countExecuting() < maxConcurrentRuns) {
+            WorkbenchFixRun next = runRepository.findOldestQueued().orElse(null);
+            if (next == null) {
+                return;
+            }
+            next.setStatus(WorkbenchFixRun.STATUS_RUNNING);
+            runRepository.save(next);
+            syncItemStatus(next.getItemKey(), WorkbenchItem.STATUS_RUNNING, next.getId());
+            log.info("[WorkbenchFix] 排队排水：runId={} 开始执行 item={}", next.getId(), next.getItemKey());
+            runner.submit(next);
+        }
     }
 
     public record StartResult(boolean ok, String error, WorkbenchFixRun run) {
@@ -144,14 +171,13 @@ public class FixRunService {
         run.setChosenOption(optionId);
         run.setPushRequested(pushRequested && pushEnabled);
         run.setStatus(WorkbenchFixRun.STATUS_RUNNING);
+        // 方案已确认：跳过方案阶段，从 Spec 继续（重新提交的执行循环按 stageIndex 起步）
+        run.setStageIndex(run.getStageIndex() + 1);
         runRepository.save(run);
         syncItemStatus(run.getItemKey(), WorkbenchItem.STATUS_RUNNING, run.getId());
 
-        if (!confirmGate.complete(runId, new ConfirmResult(optionId, null))) {
-            // 重启后恢复：runner 线程不在等待，重新提交（从 stageIndex 继续）
-            log.info("[WorkbenchFix] 重启后确认 runId={}，重新提交 runner", runId);
-            runner.submit(run);
-        }
+        // 等待确认不占执行线程：确认时直接重新提交，runner 从当前阶段继续
+        runner.submit(run);
         return ConfirmOutcome.ok(run);
     }
 
@@ -167,23 +193,44 @@ public class FixRunService {
         run.setStatus(WorkbenchFixRun.STATUS_RUNNING);
         runRepository.save(run);
         syncItemStatus(run.getItemKey(), WorkbenchItem.STATUS_RUNNING, run.getId());
-
-        if (!confirmGate.complete(runId, new ConfirmResult(null, feedback == null ? "" : feedback))) {
-            runner.submit(run);
+        if (run.getSessionId() != null) {
+            events.rejectFeedback(run.getSessionId(), feedback == null ? "" : feedback);
         }
+
+        runner.submit(run);
         return ConfirmOutcome.ok(run);
     }
 
-    /** 中止运行：登记取消标记并结束已登记的子进程；最终状态由 runner 落成 ABORTED。 */
+    /** 中止运行：排队/等待确认的直接落 ABORTED；执行中的登记取消标记并结束子进程，由 runner 收尾。 */
     public boolean abort(long runId) {
         WorkbenchFixRun run = runRepository.findById(runId).orElse(null);
         if (run == null || !run.isActive()) {
             return false;
         }
+        if (WorkbenchFixRun.STATUS_QUEUED.equals(run.getStatus())) {
+            run.setStatus(WorkbenchFixRun.STATUS_ABORTED);
+            runRepository.save(run);
+            syncItemStatus(run.getItemKey(), WorkbenchItem.STATUS_NEW, run.getId());
+            if (run.getSessionId() != null) {
+                sessionRepository.updateStatus(run.getSessionId(), SessionStatus.ABORTED);
+            }
+            log.info("[WorkbenchFix] 已中止排队中的 runId={}", runId);
+            drain();
+            return true;
+        }
+        if (WorkbenchFixRun.STATUS_WAITING_CONFIRM.equals(run.getStatus())) {
+            run.setStatus(WorkbenchFixRun.STATUS_ABORTED);
+            runRepository.save(run);
+            syncItemStatus(run.getItemKey(), WorkbenchItem.STATUS_NEW, run.getId());
+            if (run.getSessionId() != null) {
+                sessionRepository.updateStatus(run.getSessionId(), SessionStatus.ABORTED);
+            }
+            log.info("[WorkbenchFix] 已中止等待确认的 runId={}", runId);
+            drain();
+            return true;
+        }
         cancelRegistry.requestCancel(runId);
         runner.killProcesses(runId);
-        // 停在等待确认时没有执行线程在跑：完成等待让 runner 感知取消后收尾
-        confirmGate.complete(runId, new ConfirmResult(null, null));
         log.info("[WorkbenchFix] 已请求中止 runId={}", runId);
         return true;
     }
@@ -212,11 +259,6 @@ public class FixRunService {
     }
 
     // ──────────────────────────── 给 runner 用的通道 ────────────────────────────
-
-    /** runner 停在方案确认时调用：阻塞直到确认（返回选项）或驳回（返回反馈）。 */
-    FixRunService.ConfirmResult awaitConfirm(long runId, long timeout, TimeUnit unit) {
-        return confirmGate.await(runId, timeout, unit);
-    }
 
     /** runner 结束时把待办状态同步回来。 */
     void syncItemStatus(String itemKey, String status, Long runId) {

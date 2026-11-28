@@ -26,7 +26,7 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
 
 /**
  * 修复运行的执行循环：按 {@code WorkbenchStages} 顺序推进，处理方案确认的等待/驳回、
@@ -42,15 +42,12 @@ import java.util.concurrent.TimeUnit;
 @Component
 public class FixRunRunner {
 
-    private static final int CONFIRM_WAIT_MINUTES = 60;
-
     private final WorkbenchRepository workbenchRepository;
     private final WorkbenchFixRunRepository runRepository;
     private final AgentSessionRepository sessionRepository;
     private final AgentEventRepository eventRepository;
     private final AgentFlowCancelRegistry cancelRegistry;
     private final WorkbenchEventSink events;
-    private final ConfirmGate confirmGate;
     private final Map<String, StageHandler> handlers;
     private final int maxIterations;
     private final ObjectMapper objectMapper;
@@ -58,11 +55,10 @@ public class FixRunRunner {
     /** runId → 阶段登记的子进程（中止时整棵树结束） */
     private final ConcurrentHashMap<Long, List<ProcessHandle>> processes = new ConcurrentHashMap<>();
 
-    private final ExecutorService pool = Executors.newFixedThreadPool(2, r -> {
-        Thread thread = new Thread(r, "fix-run");
-        thread.setDaemon(true);
-        return thread;
-    });
+    /** 一个运行终态落库后回调（FixRunService 借此触发排队排水） */
+    private volatile Consumer<Long> onRunFinished = id -> { };
+
+    private final ExecutorService pool;
 
     public FixRunRunner(WorkbenchRepository workbenchRepository,
                         WorkbenchFixRunRepository runRepository,
@@ -70,18 +66,23 @@ public class FixRunRunner {
                         AgentEventRepository eventRepository,
                         AgentFlowCancelRegistry cancelRegistry,
                         WorkbenchEventSink events,
-                        ConfirmGate confirmGate,
                         List<StageHandler> stageHandlers,
                         ObjectMapper objectMapper,
-                        @Value("${workbench.fix.max-iterations:3}") int maxIterations) {
+                        @Value("${workbench.fix.max-iterations:3}") int maxIterations,
+                        @Value("${workbench.fix.max-concurrent-runs:2}") int maxConcurrentRuns) {
         this.workbenchRepository = workbenchRepository;
         this.runRepository = runRepository;
         this.sessionRepository = sessionRepository;
         this.eventRepository = eventRepository;
         this.cancelRegistry = cancelRegistry;
         this.events = events;
-        this.confirmGate = confirmGate;
         this.objectMapper = objectMapper;
+        // 线程池大小随执行槽位数走：方案确认不再占线程，池里跑的都是真正在执行的运行
+        this.pool = Executors.newFixedThreadPool(maxConcurrentRuns, r -> {
+            Thread thread = new Thread(r, "fix-run");
+            thread.setDaemon(true);
+            return thread;
+        });
         // 阶段链与回退目标都在统一声明（AgentRegistry）里；配置值作为兜底（旧部署无声明时仍可用）
         this.chain = com.huawei.hisi.agentbase.AgentRegistry.workflow("wb-autofix")
                 .map(def -> List.copyOf(def.nodes()))
@@ -94,6 +95,11 @@ public class FixRunRunner {
         for (StageHandler handler : stageHandlers) {
             this.handlers.put(handler.key(), handler);
         }
+    }
+
+    /** 排队排水的钩子：FixRunService 在构造后注入。 */
+    public void setOnRunFinished(Consumer<Long> onRunFinished) {
+        this.onRunFinished = onRunFinished == null ? id -> { } : onRunFinished;
     }
 
     /** 阶段链（来自统一声明的 wb-autofix 工作流）；回退目标（回归/E2E 失败回到开发）。 */
@@ -137,11 +143,12 @@ public class FixRunRunner {
             return;
         }
         // 全部阶段产物：运行中途接手时从事件表恢复，否则是空表
-        Map<String, Object> artifacts = run.getSessionId() == null ? new HashMap<>()
-                : artifactsOf(eventRepository.findBySessionId(run.getSessionId()), objectMapper);
+        List<AgentEvent> sessionEvents = run.getSessionId() == null ? List.of()
+                : eventRepository.findBySessionId(run.getSessionId());
+        Map<String, Object> artifacts = artifactsOf(sessionEvents, objectMapper);
         try {
             int index = run.getStageIndex();
-            String rejectFeedback = null;
+            String rejectFeedback = latestRejectFeedback(sessionEvents);
             while (index < chain.size()) {
                 if (cancelRegistry.isCurrentCancelled()) {
                     throw new AgentFlowCancelledException();
@@ -182,27 +189,9 @@ public class FixRunRunner {
                     case StageHandler.StageOutcome.WAIT -> {
                         events.checkpoint(run.getSessionId(), stageKey, outcome.output() == null ? Map.of() : outcome.output());
                         events.nodeComplete(run.getSessionId(), stageKey, Map.of());
-                        FixRunService.ConfirmResult result = pauseForConfirm(run, item);
-                        if (result == null) {
-                            // 等待超时：保持 WAITING_CONFIRM，线程退出；用户确认时会重新提交 runner
-                            return;
-                        }
-                        if (cancelRegistry.isCurrentCancelled()) {
-                            throw new AgentFlowCancelledException();
-                        }
-                        if (result.optionId() != null) {
-                            // 确认：带着产物进入下一阶段；重读 DB 行拿到 confirm 写入的选项与推送选择
-                            run = runRepository.findById(run.getId()).orElse(run);
-                            rejectFeedback = null;
-                            remember(artifacts, stageKey, outcome.output());
-                            index++;
-                        } else {
-                            // 驳回：带反馈重跑本阶段，之后会再次停下
-                            run = runRepository.findById(run.getId()).orElse(run);
-                            rejectFeedback = result.feedback() == null ? "" : result.feedback();
-                            run.setStatus(WorkbenchFixRun.STATUS_RUNNING);
-                        }
-                        continue;
+                        // 停在方案确认：状态落库后线程直接退出（不占执行线程），确认/驳回时由 FixRunService 重新提交
+                        pauseForConfirm(run, item);
+                        return;
                     }
                     case StageHandler.StageOutcome.RETRY -> {
                         events.checkpoint(run.getSessionId(), stageKey, outcome.output() == null ? Map.of() : outcome.output());
@@ -250,14 +239,17 @@ public class FixRunRunner {
         }
     }
 
-    /** 停在方案确认：阻塞等确认/驳回。返回 null 表示等待超时（保持 WAITING_CONFIRM，线程退出）。 */
-    private FixRunService.ConfirmResult pauseForConfirm(WorkbenchFixRun run, WorkbenchItem item) {
+    /**
+     * 停在方案确认：状态落库（运行 WAITING_CONFIRM、待办 WAITING、会话 WAITING_HITL）后
+     * 执行线程直接退出——等待不再占用线程池槽位；确认或驳回时由 {@code FixRunService}
+     * 重新提交，从当前阶段继续（驳回反馈经阶段产物恢复注入）。
+     */
+    private void pauseForConfirm(WorkbenchFixRun run, WorkbenchItem item) {
         run.setStatus(WorkbenchFixRun.STATUS_WAITING_CONFIRM);
         runRepository.save(run);
         syncItemStatus(run.getItemKey(), WorkbenchItem.STATUS_WAITING, run.getId());
         sessionRepository.updateStatus(run.getSessionId(), SessionStatus.WAITING_HITL);
-        log.info("[WorkbenchFix] runId={} 方案就绪，等待确认", run.getId());
-        return confirmGate.await(run.getId(), CONFIRM_WAIT_MINUTES, TimeUnit.MINUTES);
+        log.info("[WorkbenchFix] runId={} 方案就绪，等待确认（执行线程已释放）", run.getId());
     }
 
     private static void remember(Map<String, Object> artifacts, String stageKey, Map<String, Object> output) {
@@ -271,8 +263,7 @@ public class FixRunRunner {
      * 事件按 seq 升序返回，后面的覆盖前面的即可。
      */
     @SuppressWarnings("unchecked")
-    static Map<String, Object> artifactsOf(List<AgentEvent> events, ObjectMapper objectMapper) {
-        Map<String, Object> artifacts = new HashMap<>();
+    static Map<String, Object> artifactsOf(List<AgentEvent> events, ObjectMapper objectMapper) {        Map<String, Object> artifacts = new HashMap<>();
         for (AgentEvent event : events) {
             if (event.getType() != EventType.CHECKPOINT || event.getPayload() == null) {
                 continue;
@@ -287,6 +278,29 @@ public class FixRunRunner {
             }
         }
         return artifacts;
+    }
+
+    /**
+     * 最近一次驳回反馈（{@link WorkbenchEventSink#rejectFeedback} 落的事件）：
+     * 重新进入运行后带回方案生成提示词。取最新一条。
+     */
+    @SuppressWarnings("unchecked")
+    private String latestRejectFeedback(List<AgentEvent> events) {
+        for (int i = events.size() - 1; i >= 0; i--) {
+            AgentEvent event = events.get(i);
+            if (event.getType() != EventType.NODE_DELTA || event.getPayload() == null) {
+                continue;
+            }
+            try {
+                Map<?, ?> payload = objectMapper.readValue(event.getPayload(), Map.class);
+                if ("proposal".equals(payload.get("nodeName")) && payload.get("rejectFeedback") instanceof String fb) {
+                    return fb;
+                }
+            } catch (Exception ignored) {
+                // 非 JSON 的事件跳过
+            }
+        }
+        return null;
     }
 
     private void syncItemStatus(String itemKey, String status, Long runId) {
@@ -319,6 +333,8 @@ public class FixRunRunner {
             });
         }
         log.info("[WorkbenchFix] runId={} 结束: status={} error={}", run.getId(), status, errorMessage);
+        // 终态落库后通知排水：排队中的运行按先来后到补位
+        onRunFinished.accept(run.getId());
     }
 
     private void fixRunServiceSyncItem(String itemKey, String status, Long runId) {

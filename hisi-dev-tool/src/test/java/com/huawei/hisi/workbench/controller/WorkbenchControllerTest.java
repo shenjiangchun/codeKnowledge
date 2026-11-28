@@ -176,19 +176,23 @@ class WorkbenchControllerTest {
     }
 
     @Test
-    void batchAutofixReportsStartedAndFailed() {
+    void batchAutofixReportsStartedIncludingQueuedAndFailed() {
         WorkbenchItem a = item("ka", WorkbenchItem.STATUS_NEW, "P0", "P1");
         WorkbenchItem b = item("kb", WorkbenchItem.STATUS_NEW, "P1", "P1");
+        WorkbenchItem c = item("kc", WorkbenchItem.STATUS_NEW, "P2", "P1");
         when(repository.findById(a.getId())).thenReturn(a);
         when(repository.findById(b.getId())).thenReturn(b);
+        when(repository.findById(c.getId())).thenReturn(c);
         when(fixRunService.start("ka", true)).thenReturn(FixRunService.StartResult.ok(run(1L, "RUNNING")));
-        when(fixRunService.start("kb", true)).thenReturn(FixRunService.StartResult.error("已达上限"));
+        // 在途已满：批量里的这条进入排队，仍算启动成功
+        when(fixRunService.start("kb", true)).thenReturn(FixRunService.StartResult.ok(run(2L, "QUEUED")));
+        when(fixRunService.start("kc", true)).thenReturn(FixRunService.StartResult.error("该待办已有正在进行的修复"));
 
         ApiResponse<Map<String, Object>> response = controller.autofixBatch(
-                new WorkbenchController.AutofixRequest(List.of(a.getId(), b.getId()), null, true));
+                new WorkbenchController.AutofixRequest(List.of(a.getId(), b.getId(), c.getId()), null, true));
 
         assertTrue(response.isSuccess());
-        assertEquals(List.of("ka"), response.getData().get("started"));
+        assertEquals(List.of("ka", "kb"), response.getData().get("started"));
         assertEquals(1, ((List<?>) response.getData().get("failed")).size());
     }
 

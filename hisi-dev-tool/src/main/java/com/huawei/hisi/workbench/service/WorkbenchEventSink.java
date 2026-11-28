@@ -99,6 +99,14 @@ public class WorkbenchEventSink {
                 "wb-" + sessionId + "-error-" + nodeName);
     }
 
+    /** 方案被驳回时落一条反馈事件：runner 重新进入运行后把它带回方案生成提示词。 */
+    public void rejectFeedback(long sessionId, String feedback) {
+        flush(sessionId);
+        append(sessionId, EventType.NODE_DELTA,
+                Map.of("nodeName", "proposal", "rejectFeedback", feedback == null ? "" : feedback),
+                "wb-" + sessionId + "-reject-" + System.currentTimeMillis());
+    }
+
     private void flush(long sessionId, PendingDelta pending) {
         if (pending.lines.isEmpty()) {
             return;

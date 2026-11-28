@@ -19,6 +19,8 @@ public class WorkbenchFixRun {
 
     public static final String STATUS_RUNNING = "RUNNING";
     public static final String STATUS_WAITING_CONFIRM = "WAITING_CONFIRM";
+    /** 在途修复已满时创建，等一个执行槽位空出来后按先来后到启动 */
+    public static final String STATUS_QUEUED = "QUEUED";
     public static final String STATUS_DONE = "DONE";
     public static final String STATUS_FAILED = "FAILED";
     public static final String STATUS_ABORTED = "ABORTED";
@@ -49,6 +51,6 @@ public class WorkbenchFixRun {
     private Long updatedAt;
 
     public boolean isActive() {
-        return STATUS_RUNNING.equals(status) || STATUS_WAITING_CONFIRM.equals(status);
+        return STATUS_RUNNING.equals(status) || STATUS_WAITING_CONFIRM.equals(status) || STATUS_QUEUED.equals(status);
     }
 }
