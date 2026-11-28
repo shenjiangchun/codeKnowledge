@@ -36,6 +36,8 @@ public class CrossServiceFactService {
     private final Neo4jServiceNodeRepository serviceNodeRepository;
     private final Neo4jEntryPointNodeRepository entryPointRepository;
     private final Neo4jOutboundCallRepository outboundCallRepository;
+    /** 定位别的项目里的类源文件（共享 API 的父接口）时查图谱用 */
+    private final org.springframework.data.neo4j.core.Neo4jClient neo4jClient;
 
     /** 一次建图的会话状态：清单 + 契约索引 + 出站调用暂存。 */
     public static class Session {
@@ -64,11 +66,39 @@ public class CrossServiceFactService {
         ServiceManifest manifest = manifestResolver.resolve(Path.of(projectPath));
         Session session = new Session(projectPath, manifest);
         session.nodeIdOf = methodNodeIdOf;
-        contractScanner.bind(solver, methodNodeIdOf, projectPath);
+        sessionProjectPath.set(projectPath);
+        contractScanner.bind(solver, methodNodeIdOf, projectPath, this::locateExternalSource);
         log.info("[XService] project={} serviceName={} (source={}) contextPath={} configs={}",
                 projectPath, manifest.getServiceName(), manifest.getSource(), manifest.getContextPath(), manifest.getSources());
         return session;
     }
+
+    /**
+     * 本项目没有的类在别的项目里的源文件：查图谱里该类 Method 节点的 filePath。
+     * 图谱是持久的，所以后端重启后只重建实现方，也还能找到共享 API 仓库里的父接口，继承的入口与契约不会丢。
+     */
+    java.nio.file.Path locateExternalSource(String fqn) {
+        // 嵌套类在图里的 className 有「外部类.内部类」和「外部类$内部类」两种写法，都试
+        String nested = fqn.substring(0, fqn.lastIndexOf('.')) + "$" + fqn.substring(fqn.lastIndexOf('.') + 1);
+        try {
+            String projectPath = sessionProjectPath.get();
+            Object filePath = neo4jClient.query("""
+                            MATCH (m:Method)
+                            WHERE m.projectPath <> $project AND m.filePath IS NOT NULL
+                              AND (m.className = $fqn OR m.className = $nested)
+                            RETURN m.filePath AS filePath LIMIT 1
+                            """)
+                    .bind(projectPath).to("project").bind(fqn).to("fqn").bind(nested).to("nested")
+                    .fetch().one().map(r -> r.get("filePath")).orElse(null);
+            return filePath == null ? null : Path.of(String.valueOf(filePath));
+        } catch (Exception e) {
+            log.debug("[XService] 定位 {} 的外部源文件失败: {}", fqn, e.getMessage());
+            return null;
+        }
+    }
+
+    /** 当前正在建图的项目路径（定位器排除本项目用；建图串行，同一时间只有一个）。 */
+    private final ThreadLocal<String> sessionProjectPath = new ThreadLocal<>();
 
     /** 阶段一：登记这个文件里的契约接口/实现类。 */
     public void collect(Session session, CompilationUnit cu, String filePath) {
@@ -145,6 +175,7 @@ public class CrossServiceFactService {
         }
         log.info("[XService] 落库: service={} rpcContractEntries={} outboundCalls={}",
                 m.getServiceName(), entries.size(), session.outboundCalls.size());
+        sessionProjectPath.remove();
     }
 
     /**

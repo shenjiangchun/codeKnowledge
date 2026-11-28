@@ -293,14 +293,53 @@ public class RpcContractScanner {
         }
     }
 
-    private static ClassOrInterfaceDeclaration findDeclarationByFqn(String fqn, ContractIndex index) {
+    private ClassOrInterfaceDeclaration findDeclarationByFqn(String fqn, ContractIndex index) {
         for (CompilationUnit cu : index.units) {
             for (ClassOrInterfaceDeclaration c : cu.findAll(ClassOrInterfaceDeclaration.class)) {
                 if (qualifiedName(cu, c).equals(fqn)) return c;
             }
         }
-        // 父接口在别的项目里（共享 API 独立仓库）：查跨项目注册表
-        return ContractIndex.GLOBAL_DECLARATIONS.get(fqn);
+        // 父接口在别的项目里（共享 API 独立仓库）：先查本进程建图时累积的注册表，没有再按定位器去读源文件
+        ClassOrInterfaceDeclaration cached = ContractIndex.GLOBAL_DECLARATIONS.get(fqn);
+        return cached != null ? cached : loadExternalDeclaration(fqn);
+    }
+
+    static {
+        // 现场解析别的项目里的源文件（共享 API 的父接口）：按最新语法解析，别因为 sealed / switch 模式匹配之类的新写法解析失败
+        com.github.javaparser.StaticJavaParser.getParserConfiguration()
+            .setLanguageLevel(com.github.javaparser.ParserConfiguration.LanguageLevel.BLEEDING_EDGE);
+    }
+
+    private java.util.function.Function<String, java.nio.file.Path> externalSourceLocator;
+
+    /**
+     * 注册表里也没有（典型场景：后端重启后只重建了实现方，API 项目没有跟着重建）：请定位器给出这个类在别的项目里的源文件，
+     * 现场解析后登记。定位器一般查图谱里同名类的 filePath——图谱是持久的，所以不依赖「先重建 API 项目」。
+     * 读不到就返回 null，调用方按解析不出处理（不猜）。
+     */
+    private ClassOrInterfaceDeclaration loadExternalDeclaration(String fqn) {
+        if (externalSourceLocator == null) return null;
+        java.nio.file.Path source;
+        try {
+            source = externalSourceLocator.apply(fqn);
+        } catch (Exception e) {
+            log.debug("[XService] 定位外部声明失败 {}: {}", fqn, e.getMessage());
+            return null;
+        }
+        if (source == null || !java.nio.file.Files.isRegularFile(source)) return null;
+        try {
+            CompilationUnit cu = com.github.javaparser.StaticJavaParser.parse(source);
+            for (ClassOrInterfaceDeclaration c : cu.findAll(ClassOrInterfaceDeclaration.class)) {
+                if (!qualifiedName(cu, c).equals(fqn)) continue;
+                ContractIndex.GLOBAL_DECLARATIONS.put(fqn, c);
+                ContractIndex.GLOBAL_UNITS.put(fqn, cu);
+                log.info("[XService] 本项目没有 {}，已从 {} 的源文件加载", fqn, source);
+                return c;
+            }
+        } catch (Exception e) {
+            log.warn("[XService] 解析外部声明失败 {} ({}): {}", fqn, source, e.getMessage());
+        }
+        return null;
     }
 
     /** 声明所在的编译单元：先查本项目，再查跨项目注册表。 */
@@ -571,9 +610,19 @@ public class RpcContractScanner {
      * 本类是单例，这两个值只在一次建图期间有效；图谱生成队列本身串行，不会并发建图。
      */
     public void bind(CombinedTypeSolver solver, BiFunction<String, MethodDeclaration, String> methodNodeIdOf, String projectPath) {
+        bind(solver, methodNodeIdOf, projectPath, null);
+    }
+
+    /**
+     * 同上，并给定「外部声明定位器」：本项目没有某个类的声明时，由它给出该类在别的项目里的源文件
+     * （共享 API 独立仓库的场景；后端重启后进程内的注册表是空的，全靠它）。
+     */
+    public void bind(CombinedTypeSolver solver, BiFunction<String, MethodDeclaration, String> methodNodeIdOf, String projectPath,
+                     java.util.function.Function<String, java.nio.file.Path> externalSourceLocator) {
         this.solver = solver;
         this.methodNodeIdOf = methodNodeIdOf;
         this.boundProjectPath = projectPath;
+        this.externalSourceLocator = externalSourceLocator;
     }
 
     private String boundProjectPath;
@@ -731,13 +780,13 @@ public class RpcContractScanner {
     // ── HTTP 映射注解 ──
 
     /** 类级（含父接口链）的映射路径。 */
-    static String classLevelMappingPath(String ifaceFqn, ContractIndex index) {
+    String classLevelMappingPath(String ifaceFqn, ContractIndex index) {
         List<String> parts = new ArrayList<>();
         collectClassLevelPath(ifaceFqn, parts, new HashSet<>(), index);
         return String.join("", parts);
     }
 
-    private static void collectClassLevelPath(String ifaceFqn, List<String> parts, Set<String> seen, ContractIndex index) {
+    private void collectClassLevelPath(String ifaceFqn, List<String> parts, Set<String> seen, ContractIndex index) {
         if (!seen.add(ifaceFqn)) return;
         ClassOrInterfaceDeclaration decl = findDeclarationByFqn(ifaceFqn, index);
         if (decl == null) return;
