@@ -21,6 +21,8 @@ const { status, events, currentNode, start, rejoin, sessionId } = useMergeAnalys
 const diffResult = ref<DiffResult | null>(null)
 const impactResult = ref<ImpactResult | null>(null)
 const testScopeResult = ref<TestScopeResult | null>(null)
+/** 最近一条过程消息（节点执行期间推送的分批进度等），运行中显示在步骤条下面 */
+const latestProgress = ref('')
 
 const stepNodes = ['diff_extract', 'impact_analysis', 'test_scope']
 
@@ -28,6 +30,21 @@ const activeStep = computed(() => {
   if (status.value === 'completed') return 3
   const idx = stepNodes.indexOf(currentNode.value)
   return idx >= 0 ? idx : 0
+})
+
+const crossServiceEntryCount = computed(() => impactResult.value?.crossServiceEntryCount ?? 0)
+
+/** 测试范围的覆盖对账：没对上（只在旧会话/模型不可用时发生）用警告色提示 */
+const scopeCoverage = computed(() => {
+  const scope = testScopeResult.value
+  if (!scope || scope.totalEntryCount === undefined) return null
+  const total = scope.totalEntryCount
+  const covered = scope.coveredEntryCount ?? 0
+  const parts = [`受影响入口 ${total} 个，测试范围覆盖 ${covered} 个`]
+  if (scope.batchCount) parts.push(`分 ${scope.batchCount} 批生成`)
+  if (scope.crossServiceEntryCount) parts.push(`其中 ${scope.crossServiceEntryCount} 个来自别的微服务`)
+  if (scope.degradedEntryCount) parts.push(`${scope.degradedEntryCount} 个入口模型未覆盖，已按冒烟用例兜底`)
+  return { text: parts.join('，'), complete: covered >= total }
 })
 
 function riskColor(level: string): string {
@@ -44,8 +61,10 @@ let processedSeq = 0
 
 watch(events, (evts) => {
   for (const ev of evts) {
-    if (ev.seq <= processedSeq) continue
-    processedSeq = ev.seq
+    // 接口回来的 seq 是字符串（后端 long 序列化给 JS）：先转数值再比较，否则 "10" <= "9" 按字典序成立，第 10 条之后的事件全被跳过
+    const seq = Number(ev.seq)
+    if (seq <= processedSeq) continue
+    processedSeq = seq
 
     // Handle NODES_CLEARED: reset downstream results
     if (ev.type === 'NODES_CLEARED') {
@@ -57,6 +76,12 @@ watch(events, (evts) => {
           if (nodeName === 'test_scope') testScopeResult.value = null
         }
       }
+      continue
+    }
+
+    if (ev.type === 'NODE_DELTA') {
+      const message = ev.payload['message']
+      if (typeof message === 'string' && message) latestProgress.value = message
       continue
     }
 
@@ -101,6 +126,7 @@ async function handleRerun(nodeName: string): Promise<void> {
 
     // Clear downstream results immediately
     const nodeIdx = stepNodes.indexOf(nodeName)
+    latestProgress.value = ''
     for (let i = nodeIdx; i < stepNodes.length; i++) {
       if (stepNodes[i] === 'diff_extract') diffResult.value = null
       if (stepNodes[i] === 'impact_analysis') impactResult.value = null
@@ -225,6 +251,7 @@ onMounted(async () => {
     <div v-if="status === 'running'" class="running-hint">
       <el-icon class="is-loading" :size="20"><Loading /></el-icon>
       <span style="margin-left: 8px">正在执行: {{ currentNode }}</span>
+      <span v-if="latestProgress" class="progress-text">{{ latestProgress }}</span>
     </div>
 
     <div v-if="status === 'error'" style="margin-bottom: 20px">
@@ -287,6 +314,24 @@ onMounted(async () => {
 
           <p class="impact-summary">{{ impactResult.businessImpactSummary }}</p>
 
+          <div v-if="impactResult.affectedServices?.length" class="service-tags">
+            <span class="service-label">涉及服务:</span>
+            <el-tag
+              v-for="svc in impactResult.affectedServices"
+              :key="svc"
+              size="small"
+              :type="svc === impactResult.affectedServices[0] ? 'primary' : 'warning'"
+              effect="plain"
+            >{{ svc }}</el-tag>
+            <el-tooltip
+              v-if="crossServiceEntryCount"
+              content="这些入口属于别的微服务，隔着 Feign / Dubbo / HTTP / MQ 调用了本次变更的代码"
+              placement="top"
+            >
+              <span class="cross-note">{{ crossServiceEntryCount }} 个来自别的微服务</span>
+            </el-tooltip>
+          </div>
+
           <h5>受影响的入口点 ({{ impactResult.affectedEntryPoints.length }})</h5>
           <el-table
             :data="impactResult.affectedEntryPoints"
@@ -294,9 +339,15 @@ onMounted(async () => {
             max-height="300"
             stripe
           >
-            <el-table-column prop="entryType" label="类型" width="120">
+            <el-table-column prop="entryType" label="类型" width="110">
               <template #default="{ row }">
                 <el-tag size="small">{{ row.entryType }}</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="服务" width="130">
+              <template #default="{ row }">
+                <el-tag v-if="row.crossService" size="small" type="warning" effect="light">{{ row.serviceName || '别的服务' }}</el-tag>
+                <span v-else class="service-name">{{ row.serviceName || '—' }}</span>
               </template>
             </el-table-column>
             <el-table-column label="方法" min-width="200">
@@ -304,9 +355,10 @@ onMounted(async () => {
                 <span class="mono">{{ row.className }}.{{ row.methodName }}</span>
               </template>
             </el-table-column>
-            <el-table-column prop="urlPattern" label="URL" min-width="150">
+            <el-table-column label="URL" min-width="170">
               <template #default="{ row }">
-                <span v-if="row.urlPattern" class="mono">{{ row.urlPattern }}</span>
+                <span v-if="row.urlPattern" class="mono">{{ row.httpMethod ? row.httpMethod + ' ' : '' }}{{ row.urlPattern }}</span>
+                <span v-else-if="row.entryKey" class="mono entry-key">{{ row.entryKey }}</span>
                 <span v-else style="color: #999">—</span>
               </template>
             </el-table-column>
@@ -330,9 +382,24 @@ onMounted(async () => {
             </div>
           </template>
 
-          <div v-for="group in testScopeResult.groups" :key="group.urlRoot || group.entryPointName" class="test-group">
+          <el-alert
+            v-if="scopeCoverage"
+            :title="scopeCoverage.text"
+            :type="scopeCoverage.complete ? 'success' : 'warning'"
+            :closable="false"
+            show-icon
+            style="margin-bottom: 12px"
+          />
+
+          <div v-for="(group, gi) in testScopeResult.groups" :key="gi" class="test-group" :class="{ degraded: group.degraded }">
             <div class="group-header">
-              <span class="mono">{{ group.urlRoot || group.entryPointName }}</span>
+              <span class="mono group-title">
+                {{ group.urlRoot || group.entryPointName }}
+                <el-tag v-if="group.serviceName" size="small" :type="group.serviceName === impactResult?.affectedServices?.[0] ? 'primary' : 'warning'" effect="plain" style="margin-left: 6px">
+                  {{ group.serviceName }}
+                </el-tag>
+                <el-tag v-if="group.degraded" size="small" type="info" effect="plain" style="margin-left: 4px">冒烟兜底</el-tag>
+              </span>
               <div style="display: flex; align-items: center; gap: 6px">
                 <el-tag v-if="group.coveredEntryCount" size="small" type="info">
                   {{ group.coveredEntryCount }} 个入口
@@ -384,6 +451,43 @@ export default { components: { Loading } }
   justify-content: center;
   padding: 20px;
   color: #409eff;
+}
+.progress-text {
+  margin-left: 12px;
+  color: #606266;
+  font-size: 13px;
+}
+.service-tags {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 12px;
+}
+.service-label {
+  font-size: 13px;
+  color: #606266;
+  margin-right: 2px;
+}
+.cross-note {
+  font-size: 12px;
+  color: #e6a23c;
+  cursor: help;
+}
+.service-name {
+  font-size: 12px;
+  color: #606266;
+}
+.entry-key {
+  color: #909399;
+}
+.group-title {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.test-group.degraded {
+  opacity: 0.85;
 }
 .impact-summary {
   background: #f5f7fa;

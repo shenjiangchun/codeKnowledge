@@ -22,6 +22,14 @@ export interface AffectedEntryPoint {
   urlPattern?: string
   className: string
   methodName: string
+  /** 入口所属项目（跨服务时与当前项目不同） */
+  projectPath?: string
+  /** 入口所属微服务（spring.application.name；解析不出时为项目目录名） */
+  serviceName?: string
+  /** 原始入口标识：HTTP 为「动词 路径」，Feign 为「服务|动词 路径」，MQ 为「MQ:类.方法:topic」 */
+  entryKey?: string
+  /** 是否别的微服务的入口：隔着 Feign / Dubbo / HTTP / MQ 调用了本次变更的代码 */
+  crossService?: boolean
 }
 
 export interface CallChainEdge {
@@ -37,6 +45,10 @@ export interface ImpactResult {
   callChainEdges: CallChainEdge[]
   businessImpactSummary: string
   riskLevel: 'HIGH' | 'MEDIUM' | 'LOW'
+  /** 来自别的微服务的入口个数 */
+  crossServiceEntryCount?: number
+  /** 受影响入口所属的微服务（去重），当前项目排在最前 */
+  affectedServices?: string[]
 }
 
 export interface TestCase {
@@ -49,8 +61,14 @@ export interface TestCaseGroup {
   entryPointName?: string
   urlPattern?: string
   urlRoot?: string
+  /** 这一组所属的微服务（跨服务时不同服务的入口不混在一组） */
+  serviceName?: string
   coveredEntryCount?: number
   coveredMethods?: string
+  /** 这一组覆盖的入口 nodeId（与受影响入口逐个对应） */
+  coveredEntryIds?: string[]
+  /** 模型没覆盖、按冒烟用例兜底生成的组 */
+  degraded?: boolean
   riskLevel: string
   testCases: TestCase[]
 }
@@ -58,6 +76,13 @@ export interface TestCaseGroup {
 export interface TestScopeResult {
   groups: TestCaseGroup[]
   regressionSuggestions: string[]
+  /** 覆盖对账：coveredEntryCount 必须等于 totalEntryCount（缺的补一轮，仍缺的按冒烟用例兜底） */
+  totalEntryCount?: number
+  coveredEntryCount?: number
+  batchCount?: number
+  crossServiceEntryCount?: number
+  /** 模型没覆盖、按冒烟用例兜底的入口数 */
+  degradedEntryCount?: number
 }
 
 export interface MergeAnalysisEvent {

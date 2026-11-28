@@ -1,5 +1,66 @@
 <template>
   <div class="cross-service-bridge-tab">
+    <!-- 跨服务调用：机机接口出站调用 × 提供方入口的匹配结果（CALLS_REMOTE 弱依赖边） -->
+    <el-card class="section-card">
+      <template #header>
+        <div class="table-header">
+          <div>
+            <span>跨服务调用 ({{ remoteEdges.length }})</span>
+            <span class="section-hint">Feign / Dubbo / gRPC / RestTemplate / MQ 调到的别的微服务的方法；每天 0 点全局重算，项目建图后自动局部重连</span>
+          </div>
+          <el-button size="small" plain :loading="relinking" @click="relinkNow">立即重算</el-button>
+        </div>
+      </template>
+
+      <div v-if="remoteStatCards.length" class="conf-row">
+        <div v-for="c in remoteStatCards" :key="c.label" class="conf-card">
+          <div class="conf-num">{{ c.count }}</div>
+          <div class="conf-label">
+            <el-tag :type="confidenceTagType(c.confidence)" size="small">{{ c.confidence }}</el-tag>
+            <span class="conf-proto">{{ c.protocol }}</span>
+          </div>
+        </div>
+      </div>
+
+      <el-table
+        v-loading="remoteLoading"
+        :data="remoteEdges"
+        size="small"
+        max-height="320"
+        empty-text="暂无跨服务调用匹配结果"
+      >
+        <el-table-column label="调用方" min-width="220">
+          <template #default="{ row }">
+            <span class="method-name">{{ row.callerClassName }}.{{ row.callerMethodName }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="协议" width="90" align="center">
+          <template #default="{ row }">
+            <el-tag :type="getBridgeTagType(row.protocol)" size="small">{{ row.protocol }}</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="目标服务" width="150">
+          <template #default="{ row }">
+            <span>{{ row.targetService || dirName(row.calleeProject) || '—' }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="目标端点" min-width="260">
+          <template #default="{ row }">
+            <span v-if="row.confidence !== 'UNRESOLVED'" class="method-name">{{ row.calleeClassName }}.{{ row.calleeMethodName }}</span>
+            <span v-else class="text-muted">未解析：{{ row.targetEndpoint || '目标服务未建图或没对上入口' }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="置信度" width="100" align="center">
+          <template #default="{ row }">
+            <el-tooltip :content="row.evidence || ''" placement="top" :disabled="!row.evidence">
+              <el-tag :type="confidenceTagType(row.confidence)" size="small" effect="plain">{{ row.confidence }}</el-tag>
+            </el-tooltip>
+          </template>
+        </el-table-column>
+        <el-table-column label="行号" width="70" align="center" prop="callLine" />
+      </el-table>
+    </el-card>
+
     <!-- Statistics Cards -->
     <el-row :gutter="16" class="stats-row">
       <el-col :span="4">
@@ -150,7 +211,7 @@
 <script setup lang="ts">
 import { ref, computed, watch, onMounted } from 'vue'
 import { ElMessage } from 'element-plus'
-import { knowledgeGraphApi, type BridgeStats } from '@/api/knowledgeGraph'
+import { knowledgeGraphApi, type BridgeStats, type CrossServiceEdge } from '@/api/knowledgeGraph'
 
 interface Props {
   projectPath: string
@@ -158,6 +219,66 @@ interface Props {
 }
 
 const props = defineProps<Props>()
+
+// ── 跨服务弱依赖边（CALLS_REMOTE） ──
+
+const remoteEdges = ref<CrossServiceEdge[]>([])
+const remoteStats = ref<Array<{ protocol: string; confidence: string; count: number }>>([])
+const remoteLoading = ref(false)
+const relinking = ref(false)
+
+const remoteStatCards = computed(() =>
+  remoteStats.value.map(s => ({ ...s, label: `${s.protocol}-${s.confidence}` })),
+)
+
+function confidenceTagType(confidence: string | undefined): 'success' | 'primary' | 'warning' | 'info' {
+  switch (confidence) {
+    case 'EXACT': return 'success'
+    case 'INFERRED': return 'primary'
+    case 'AMBIGUOUS': return 'warning'
+    default: return 'info'
+  }
+}
+
+function dirName(path: string | undefined): string {
+  if (!path) return ''
+  const p = path.replace(/\\/g, '/')
+  return p.substring(p.lastIndexOf('/') + 1)
+}
+
+async function loadRemoteEdges(): Promise<void> {
+  remoteLoading.value = true
+  try {
+    const [edges, stats] = await Promise.all([
+      knowledgeGraphApi.getCrossServiceEdges(props.projectPaths ?? []),
+      knowledgeGraphApi.getCrossServiceStats(),
+    ])
+    remoteEdges.value = (edges ?? []) as unknown as CrossServiceEdge[]
+    remoteStats.value = (stats ?? []) as unknown as Array<{ protocol: string; confidence: string; count: number }>
+  } catch (error) {
+    console.error('[CrossServiceBridge] Failed to load cross-service edges:', error)
+  } finally {
+    remoteLoading.value = false
+  }
+}
+
+async function relinkNow(): Promise<void> {
+  relinking.value = true
+  try {
+    const r = (await knowledgeGraphApi.relinkCrossService()) as unknown as Record<string, unknown>
+    const byConf = (r.byConfidence ?? {}) as Record<string, number>
+    ElMessage.success(
+      `重算完成：匹配 ${String(r.matched ?? 0)} 条，未解析 ${String(r.unresolved ?? 0)} 条` +
+        (Object.keys(byConf).length ? `（${Object.entries(byConf).map(([k, v]) => `${k} ${v}`).join('，')}）` : ''),
+    )
+    await loadRemoteEdges()
+  } catch (error) {
+    console.error('[CrossServiceBridge] relink failed:', error)
+    ElMessage.error('重算失败')
+  } finally {
+    relinking.value = false
+  }
+}
 
 interface BridgeRow {
   sourceClassName: string
@@ -294,16 +415,60 @@ async function loadBridgeList(): Promise<void> {
 
 watch(
   () => [props.projectPath, props.projectPaths],
-  () => { loadBridgeStats() },
+  () => {
+    loadBridgeStats()
+    loadRemoteEdges()
+  },
   { deep: true }
 )
 
 onMounted(() => {
   loadBridgeStats()
+  loadRemoteEdges()
 })
 </script>
 
 <style scoped>
+.section-hint {
+  margin-left: 10px;
+  font-size: 12px;
+  font-weight: 400;
+  color: #909399;
+}
+
+.conf-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.conf-card {
+  min-width: 110px;
+  padding: 8px 12px;
+  border: 1px solid #ebeef5;
+  border-radius: 8px;
+  background: #fafbfc;
+}
+
+.conf-num {
+  font-size: 22px;
+  font-weight: 600;
+  color: #303133;
+}
+
+.conf-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.conf-proto {
+  font-size: 12px;
+  color: #606266;
+}
+
 .cross-service-bridge-tab {
   padding: 8px 0;
 }

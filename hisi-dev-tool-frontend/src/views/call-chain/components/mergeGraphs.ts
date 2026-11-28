@@ -42,7 +42,8 @@ export function mergeCallChainGraphs(
     }
 
     for (const edge of data.edges) {
-      const key = `${edge.source}|${edge.target}`
+      // 同一对节点之间可能有多条边（Feign 与 RestTemplate 调到同一个方法、项目内边与跨服务边并存），按协议/调用行区分
+      const key = `${edge.source}|${edge.target}|${edge.callType}|${edge.callLine ?? ''}`
       if (!edgeMap.has(key)) {
         edgeMap.set(key, edge)
       }

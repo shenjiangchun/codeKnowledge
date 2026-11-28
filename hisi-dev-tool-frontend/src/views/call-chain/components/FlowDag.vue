@@ -35,6 +35,17 @@
         >
           <path d="M0,0 L10,3 L0,6 Z" :fill="color" />
         </marker>
+        <marker
+          id="flow-arrow-remote"
+          viewBox="0 0 10 6"
+          refX="10"
+          refY="3"
+          markerWidth="10"
+          markerHeight="6"
+          orient="auto-start-reverse"
+        >
+          <path d="M0,0 L10,3 L0,6 Z" :fill="REMOTE_EDGE_COLOR" />
+        </marker>
       </defs>
 
       <g class="edges-layer">
@@ -43,11 +54,20 @@
           :key="`e-${idx}`"
           :d="buildEdgePath(edge.points)"
           :stroke="edgeColor(edge)"
-          :stroke-dasharray="edge.isCycleEdge ? '6 3' : undefined"
-          stroke-width="1.5"
+          :stroke-dasharray="edgeDash(edge)"
+          :stroke-width="edge.weak ? 1.8 : 1.5"
           fill="none"
           :marker-end="edgeMarker(edge)"
         />
+        <!-- 跨服务弱依赖边：在图中点标出「协议 · 置信度」 -->
+        <text
+          v-for="label in weakEdgeLabels"
+          :key="`el-${label.idx}`"
+          :x="label.x"
+          :y="label.y - 4"
+          class="edge-label"
+          text-anchor="middle"
+        >{{ label.text }}</text>
       </g>
 
       <g class="nodes-layer">
@@ -63,12 +83,19 @@
             xmlns="http://www.w3.org/1999/xhtml"
             :class="['flow-node-card', cardClasses(node)]"
             :style="cardStyle(node)"
-            :title="couplingTooltip(node)"
+            :title="nodeTooltip(node)"
             @click.stop="$emit('node-click', node)"
             @contextmenu.prevent.stop="$emit('contextmenu', node, $event)"
           >
             <div class="node-header">
               <span class="node-name">{{ node.name }}</span>
+              <span
+                v-if="node.serviceName && !node.bridgeType"
+                class="bridge-tag service-tag"
+                :style="{ backgroundColor: serviceColor(node.serviceName) }"
+              >
+                {{ node.serviceName }}
+              </span>
               <span
                 v-if="node.bridgeType"
                 class="bridge-tag"
@@ -87,10 +114,14 @@
       </g>
     </svg>
 
-    <div v-if="entryColors && entryColors.size > 0" class="legend-panel">
-      <div v-for="[entryId, color] in entryColors" :key="entryId" class="legend-item">
+    <div v-if="hasLegend" class="legend-panel">
+      <div v-for="[entryId, color] in entryColors ?? []" :key="entryId" class="legend-item">
         <span class="legend-dot" :style="{ backgroundColor: color }" />
         <span class="legend-label">{{ entryLabels?.get(entryId) ?? entryId }}</span>
+      </div>
+      <div v-if="hasWeakEdges" class="legend-item">
+        <span class="legend-line" />
+        <span class="legend-label">跨服务调用（虚线，标注 协议 · 置信度）</span>
       </div>
     </div>
   </div>
@@ -103,7 +134,10 @@ import {
   computeFlowLayout,
   buildEdgePath,
   getNodeColor,
+  edgeMidpoint,
+  serviceColor,
   BRIDGE_COLORS,
+  REMOTE_EDGE_COLOR,
   type FlowNode,
   type FlowEdge,
 } from './flowDagLayout'
@@ -171,8 +205,27 @@ function cardClasses(node: FlowNode): Record<string, boolean> {
     'is-entry': node.isEntry,
     'is-coupling': node.sources.size > 1,
     'is-cycle': node.inCycle,
+    'is-external': node.nodeType === 'ExternalService',
   }
 }
+
+/** 跨服务弱依赖边的标签：路径中点 + 「协议 · 置信度」 */
+const weakEdgeLabels = computed(() => {
+  const out: Array<{ idx: number; x: number; y: number; text: string }> = []
+  layout.value.edges.forEach((edge, idx) => {
+    if (!edge.weak) return
+    const mid = edgeMidpoint(edge.points)
+    if (!mid) return
+    out.push({ idx, x: mid.x, y: mid.y, text: `${edge.callType}${edge.confidence ? ` · ${edge.confidence}` : ''}` })
+  })
+  return out
+})
+
+const hasWeakEdges = computed(() => layout.value.edges.some((e) => e.weak))
+
+const hasLegend = computed(
+  () => (props.entryColors && props.entryColors.size > 0) || hasWeakEdges.value,
+)
 
 function cardStyle(node: FlowNode): Record<string, string> {
   const custom = props.nodeColors?.get(node.id)
@@ -202,10 +255,19 @@ function cardStyle(node: FlowNode): Record<string, string> {
 }
 
 function edgeColor(edge: FlowEdge): string {
+  if (edge.weak) return REMOTE_EDGE_COLOR
   return (BRIDGE_COLORS as Record<string, string>)[edge.callType] ?? '#909399'
 }
 
+/** 环边：长虚线；跨服务弱依赖边：短虚线；普通边：实线 */
+function edgeDash(edge: FlowEdge): string | undefined {
+  if (edge.isCycleEdge) return '6 3'
+  if (edge.weak) return '3 4'
+  return undefined
+}
+
 function edgeMarker(edge: FlowEdge): string {
+  if (edge.weak) return 'url(#flow-arrow-remote)'
   const key = edge.callType.toLowerCase()
   if ((BRIDGE_COLORS as Record<string, string>)[edge.callType]) {
     return `url(#flow-arrow-${key})`
@@ -213,13 +275,21 @@ function edgeMarker(edge: FlowEdge): string {
   return 'url(#flow-arrow)'
 }
 
-function couplingTooltip(node: FlowNode): string {
-  if (node.sources.size <= 1) return ''
-  const labels: string[] = []
-  for (const src of node.sources) {
-    labels.push(props.entryLabels?.get(src) ?? src)
+function nodeTooltip(node: FlowNode): string {
+  const lines: string[] = []
+  if (node.nodeType === 'ExternalService') {
+    lines.push('外部服务（目标未解析）：调用了一个别的服务的接口，但目标服务还没建图或没对上任何入口')
   }
-  return `Shared by: ${labels.join(', ')}`
+  if (node.serviceName) lines.push(`所属服务: ${node.serviceName}`)
+  if (node.projectPath) lines.push(`项目: ${node.projectPath}`)
+  if (node.sources.size > 1) {
+    const labels: string[] = []
+    for (const src of node.sources) {
+      labels.push(props.entryLabels?.get(src) ?? src)
+    }
+    lines.push(`Shared by: ${labels.join(', ')}`)
+  }
+  return lines.join('\n')
 }
 
 function onPanStart(e: MouseEvent) {
@@ -310,6 +380,25 @@ svg.grabbing {
   background: #fffbe6;
 }
 
+/* 跨服务目标未解析的占位节点：虚线边框、浅灰底 */
+.flow-node-card.is-external {
+  background: #f4f4f5;
+  border: 1px dashed #c0c4cc;
+}
+
+.edge-label {
+  font-size: 10px;
+  fill: #d9822b;
+  font-family: monospace;
+  pointer-events: none;
+}
+
+.service-tag {
+  max-width: 96px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .node-header {
   display: flex;
   align-items: center;
@@ -394,6 +483,13 @@ svg.grabbing {
   width: 8px;
   height: 8px;
   border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.legend-line {
+  width: 18px;
+  height: 0;
+  border-top: 2px dashed #d9822b;
   flex-shrink: 0;
 }
 

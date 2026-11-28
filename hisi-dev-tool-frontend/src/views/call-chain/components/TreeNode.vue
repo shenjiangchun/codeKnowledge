@@ -17,6 +17,7 @@
       <div class="tree-info">
         <div class="tree-name" v-html="highlightedName"></div>
         <div class="tree-class" v-if="node.className">{{ node.className }}</div>
+        <div class="tree-service" v-if="node.serviceName">服务: {{ node.serviceName }}</div>
         <div class="tree-description" v-if="node.description">{{ node.description }}</div>
       </div>
       <span v-if="node.isNoMatch" class="external-tag">外部</span>
@@ -47,6 +48,8 @@ interface ChainNode {
   methodBody?: string
   description?: string
   isNoMatch?: boolean
+  /** 跨服务调用链：被调到的别的微服务的方法，标出所属服务 */
+  serviceName?: string
   children?: ChainNode[]
   id?: string
   depth?: number
@@ -217,6 +220,18 @@ const handleContextMenu = (event: MouseEvent) => {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* 跨服务调用链：被调到的别的微服务的方法，标出所属服务 */
+.tree-service {
+  display: inline-block;
+  margin-top: 2px;
+  padding: 0 6px;
+  background: #fdf6ec;
+  color: #d9822b;
+  border: 1px solid #faecd8;
+  border-radius: 4px;
+  font-size: 11px;
 }
 
 .tree-description {

@@ -43,18 +43,34 @@ export interface CallerInfo {
   callerMethodName: string
   callType: string
   callLine: number
+  /** 跨服务的直接调用方（隔着机机接口调进来的方法）才有 */
+  projectPath?: string
+  serviceName?: string
+  crossService?: boolean
+  /** 弱依赖边的置信度与匹配证据 */
+  confidence?: string
+  targetService?: string
+  evidence?: string
 }
 
 export interface RootEntryInfo {
   entryId: string
   entryType: string
   entryKey: string
+  /** 开启跨服务后带出：入口所属项目 / 微服务，以及是否来自别的微服务 */
+  projectPath?: string
+  serviceName?: string
+  crossService?: boolean
 }
 
 /** /root-entries 合并响应：根入口 + 直接调用方 */
 export interface RootEntriesResponse {
   rootEntries: RootEntryInfo[]
   directCallers: CallerInfo[]
+  /** 是否沿跨服务弱依赖边反查 */
+  crossService?: boolean
+  /** 涉及的微服务（去重） */
+  services?: string[]
 }
 
 export interface EntryPoint {
@@ -163,6 +179,10 @@ export interface CallChainNode {
   isNoMatch?: boolean
   bridgeType?: string
   bridgeInfo?: unknown
+  /** 跨服务调用链：节点所属项目 / 微服务；external = 目标未解析的占位节点 */
+  projectPath?: string | null
+  serviceName?: string | null
+  nodeType?: string
 }
 
 export interface CallChainView {
@@ -172,6 +192,11 @@ export interface CallChainView {
   maxDepth: number
   totalNodes: number
   chain: Record<number, CallChainNode[]>
+  /** 是否沿跨服务弱依赖边展开，以及展开后涉及的微服务与跨服务边数 */
+  crossService?: boolean
+  services?: string[]
+  remoteEdgeCount?: number
+  entryService?: string
 }
 
 export interface CallCycleInfo {
@@ -230,8 +255,12 @@ export interface GraphNode {
   filePath?: string
   startLine?: number
   description?: string
-  // 跨层图节点类别：Method / Component / ApiClient / EntryPoint / FrontendRoute
+  // 跨层图节点类别：Method / Component / ApiClient / EntryPoint / FrontendRoute；ExternalService = 跨服务目标未解析的占位节点
   nodeType?: string
+  // 跨服务调用链：节点所属项目 / 微服务
+  projectPath?: string | null
+  serviceName?: string | null
+  language?: string
   // Runtime fields used by EntryDetail.vue / KG components
   isNoMatch?: boolean
   bridgeType?: string
@@ -304,6 +333,14 @@ export interface GraphEdge {
   callType: string
   callLine: number
   isCycleEdge: boolean
+  /** 桥接类型；跨服务弱依赖边恒为 REMOTE */
+  bridgeType?: string
+  /** 是否是跨服务弱依赖边（CALLS_REMOTE）；此时 callType 是协议 FEIGN / DUBBO / GRPC / HTTP / MQ */
+  remote?: boolean
+  /** 弱依赖边的目标服务、置信度（EXACT / INFERRED / AMBIGUOUS / UNRESOLVED）与匹配证据 */
+  targetService?: string | null
+  confidence?: string | null
+  evidence?: string | null
 }
 
 export interface GitStatus {
@@ -324,6 +361,36 @@ export interface CallChainGraphData {
   cycles: CallCycleInfo[]
   cycleCount: number
   nodesInCycle: string[]
+  /** DOWNSTREAM（从入口往下）/ UPSTREAM（从某方法往上，节点深度为负） */
+  direction?: string
+  crossService?: boolean
+  /** 图里出现过的微服务 */
+  services?: string[]
+  remoteEdgeCount?: number
+}
+
+/** 一条跨服务弱依赖边（/cross-service/edges） */
+export interface CrossServiceEdge {
+  callerId: string
+  callerClassName: string
+  callerMethodName: string
+  callerProject: string
+  callerFilePath?: string
+  callerStartLine?: number
+  calleeId: string
+  calleeClassName: string
+  calleeMethodName: string
+  calleeProject?: string
+  calleeFilePath?: string
+  calleeStartLine?: number
+  /** external = 目标未解析的占位节点 */
+  calleeLanguage?: string
+  protocol: string
+  confidence: string
+  targetService?: string | null
+  targetEndpoint?: string | null
+  callLine?: number
+  evidence?: string
 }
 
 export const knowledgeGraphApi = {
@@ -397,15 +464,32 @@ export const knowledgeGraphApi = {
   // 调用链 & 入口查询 — V2
   // ============================================================
 
-  getRootEntries(className: string, methodName: string, projectPaths: string[]) {
+  /** 根入口与直接调用方；crossService（默认开）时别的微服务隔着机机接口调进来的也算，带 serviceName / crossService */
+  getRootEntries(className: string, methodName: string, projectPaths: string[], crossService?: boolean) {
+    const params: Record<string, string | string[] | boolean> = { className, methodName, projectPaths }
+    if (crossService !== undefined) params.crossService = crossService
     return request.get<RootEntriesResponse>('/v2/knowledge-graph/root-entries', {
-      params: { className, methodName, projectPaths }
+      params
     })
   },
 
-  getCalleesTree(className: string, methodName: string, projectPaths: string[], maxDepth?: number) {
+  /** 方法的下游调用链图；crossService（默认开）时沿 CALLS_REMOTE 进到被调服务继续展开 */
+  getCalleesTree(className: string, methodName: string, projectPaths: string[], maxDepth?: number, crossService?: boolean) {
+    const params: Record<string, string | string[] | number | boolean> = { className, methodName, projectPaths }
+    if (maxDepth !== undefined) params.maxDepth = maxDepth
+    if (crossService !== undefined) params.crossService = crossService
     return request.get<CallChainGraphData>('/v2/knowledge-graph/callees-tree', {
-      params: { className, methodName, projectPaths, maxDepth }
+      params
+    })
+  },
+
+  /** 方法的上游调用链图（节点深度为负）；跨服务时别的微服务的调用方也会带出来 */
+  getUpstreamCallChain(nodeId: string, projectPaths: string[], maxDepth?: number, crossService?: boolean) {
+    const params: Record<string, string | string[] | number | boolean> = { nodeId, projectPaths }
+    if (maxDepth !== undefined) params.maxDepth = maxDepth
+    if (crossService !== undefined) params.crossService = crossService
+    return request.get<CallChainGraphData>('/v2/knowledge-graph/call-chain/upstream', {
+      params
     })
   },
 
@@ -442,9 +526,12 @@ export const knowledgeGraphApi = {
   // 调用链查询 — V2
   // ============================================================
 
-  getCallChainByKey(entryKey: string, projectPaths: string[]) {
+  /** 入口的调用链视图；crossService（默认开）时链路里有被调到的别的微服务的方法，节点带 serviceName、边带 remote */
+  getCallChainByKey(entryKey: string, projectPaths: string[], crossService?: boolean) {
+    const params: Record<string, string | string[] | boolean> = { entryKey, projectPaths }
+    if (crossService !== undefined) params.crossService = crossService
     return request.get<CallChainView>('/v2/knowledge-graph/call-chain/by-key', {
-      params: { entryKey, projectPaths }
+      params
     })
   },
 
@@ -470,7 +557,13 @@ export const knowledgeGraphApi = {
   // 调用链图数据接口 — V2
   // ============================================================
 
-  getCallChainGraph(entryKey: string, projectPaths: string[], includeCycles?: boolean, maxDepth?: number) {
+  getCallChainGraph(
+    entryKey: string,
+    projectPaths: string[],
+    includeCycles?: boolean,
+    maxDepth?: number,
+    crossService?: boolean,
+  ) {
     const params: Record<string, string | boolean | string[] | number> = { entryKey, projectPaths }
     if (includeCycles !== undefined) {
       params.includeCycles = includeCycles
@@ -478,8 +571,41 @@ export const knowledgeGraphApi = {
     if (maxDepth !== undefined) {
       params.maxDepth = maxDepth
     }
+    if (crossService !== undefined) {
+      params.crossService = crossService
+    }
     return request.get<CallChainGraphData>('/v2/knowledge-graph/call-chain/graph', {
       params
+    })
+  },
+
+  // ============================================================
+  // 跨服务弱依赖边（CALLS_REMOTE：机机接口出站调用 × 提供方入口的匹配结果）
+  // ============================================================
+
+  /** 跨服务边明细；不传 projectPaths = 全部 */
+  getCrossServiceEdges(projectPaths?: string[]) {
+    return request.get<CrossServiceEdge[]>('/knowledge-graph/cross-service/edges', {
+      params: projectPaths && projectPaths.length > 0 ? { projectPaths } : {}
+    })
+  },
+
+  /** 跨服务边统计：协议 × 置信度 */
+  getCrossServiceStats() {
+    return request.get<Array<{ protocol: string; confidence: string; count: number }>>(
+      '/knowledge-graph/cross-service/stats',
+    )
+  },
+
+  /** 手动触发一次全局重算（平时 0 点自动跑、项目建图后局部重连，不需要人工触发） */
+  relinkCrossService() {
+    return request.post<Record<string, unknown>>('/knowledge-graph/cross-service/relink', null)
+  },
+
+  /** 服务拓扑：有跨服务弱依赖边时是微服务粒度，否则退回按类名聚合 */
+  getServiceTopology(projectPaths: string[]) {
+    return request.get<ServiceTopology>('/v2/knowledge-graph/service-topology', {
+      params: { projectPaths }
     })
   },
 
@@ -695,14 +821,36 @@ export interface ArchAnalysisTask {
   errorMessage?: string
 }
 export interface ServiceTopology {
-  services: { name: string; methodCount: number; language: string; framework: string }[]
-  edges: { source: string; target: string; type: string; weight: number }[]
+  /** microservice = 有跨服务弱依赖边时的微服务粒度（:Service + CALLS_REMOTE）；没有时是按类名聚合的旧口径 */
+  level?: string
+  services: {
+    name: string
+    methodCount?: number
+    language: string
+    framework?: string
+    /** 微服务粒度：节点所属项目；目标未解析的占位节点为空 */
+    projectPath?: string | null
+    placeholder?: boolean
+  }[]
+  edges: {
+    source: string
+    target: string
+    type: string
+    weight: number
+    /** 微服务粒度：按置信度的分布 */
+    confidence?: Record<string, number>
+  }[]
 }
 export interface BlastRadiusData {
-  centerNode: { nodeId: string; className: string; methodName: string }
-  downstream: { totalAffectedMethods: number; maxDepth: number }
-  upstream: { totalCallers: number; maxDepth: number }
+  centerNode: { nodeId: string; className: string; methodName: string; serviceName?: string | null; projectPath?: string | null }
+  downstream: { totalAffectedMethods: number; maxDepth: number; crossServiceMethods?: number }
+  upstream: { totalCallers: number; maxDepth: number; crossServiceCallers?: number }
   affectedEntryPoints: number
+  /** 受影响入口按服务分布 */
+  affectedEntryPointsByService?: Record<string, number>
+  /** 是否有跨服务波及，以及波及到的服务 */
+  crossService?: boolean
+  affectedServices?: string[]
   riskSummary: { overallRisk: 'LOW' | 'MEDIUM' | 'HIGH'; reasons: string[] }
 }
 export interface TestSuggestion {

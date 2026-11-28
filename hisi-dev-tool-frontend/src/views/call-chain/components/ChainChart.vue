@@ -114,6 +114,7 @@
                 <div class="node-name">{{ node.name }}</div>
                 <div class="node-class" v-if="node.className">{{ shortClass(node.className) }}</div>
                 <div class="node-description" v-if="node.description">{{ node.description }}</div>
+                <div class="node-service" v-if="node.serviceName">服务: {{ node.serviceName }}</div>
                 <div class="node-tag" v-if="node.isNoMatch">外部</div>
                 <div class="node-bridge-info" v-if="node.bridgeType">
                   {{ getBridgeDescription(node) }}
@@ -401,6 +402,8 @@ interface ChainNode {
   methodBody?: string
   description?: string
   isNoMatch?: boolean
+  /** 跨服务调用链：节点所属微服务（被调到的别的服务的方法） */
+  serviceName?: string
   children?: ChainNode[]
   id?: string
   depth?: number
@@ -1160,6 +1163,18 @@ onUnmounted(() => {
   padding: 2px 8px;
   background: #f0a020;
   color: #fff;
+  border-radius: 4px;
+  font-size: 11px;
+}
+
+/* 跨服务调用链：被调到的别的微服务的方法，标出所属服务 */
+.node-service {
+  display: inline-block;
+  margin-top: 4px;
+  padding: 1px 6px;
+  background: #fdf6ec;
+  color: #d9822b;
+  border: 1px solid #faecd8;
   border-radius: 4px;
   font-size: 11px;
 }

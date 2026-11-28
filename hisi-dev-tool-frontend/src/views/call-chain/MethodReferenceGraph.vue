@@ -39,6 +39,12 @@
             <el-option :value="15" label="15 层" />
             <el-option :value="20" label="20 层" />
           </el-select>
+          <el-switch
+            v-model="crossService"
+            active-text="带出跨服务调用"
+            size="small"
+            class="cross-switch"
+          />
           <el-radio-group v-model="analysisDirection" size="small">
             <el-radio-button label="upstream">向上（调用方）</el-radio-button>
             <el-radio-button label="downstream">向下（被调用方）</el-radio-button>
@@ -68,15 +74,31 @@
         <div class="section-header">
           <el-icon><Link /></el-icon>
           <span>根入口 ({{ upstreamEntries.length }})</span>
+          <template v-if="upstreamServices.length">
+            <span class="services-label">涉及服务:</span>
+            <el-tag
+              v-for="svc in upstreamServices"
+              :key="svc"
+              size="small"
+              effect="plain"
+              :type="svc === currentServiceName ? 'primary' : 'warning'"
+            >{{ svc }}</el-tag>
+          </template>
         </div>
 
         <el-table :data="upstreamEntries" stripe style="width: 100%">
-          <el-table-column prop="entryType" label="入口类型" width="180">
+          <el-table-column prop="entryType" label="入口类型" width="150">
             <template #default="{ row }">
               <el-tag size="small">{{ row.entryType }}</el-tag>
             </template>
           </el-table-column>
-          <el-table-column prop="entryKey" label="入口标识" min-width="400" show-overflow-tooltip />
+          <el-table-column label="所属服务" width="170">
+            <template #default="{ row }">
+              <el-tag v-if="row.crossService" size="small" type="warning" effect="light">{{ row.serviceName || '别的服务' }}</el-tag>
+              <span v-else class="service-name">{{ row.serviceName || currentServiceName || '—' }}</span>
+            </template>
+          </el-table-column>
+          <el-table-column prop="entryKey" label="入口标识" min-width="360" show-overflow-tooltip />
         </el-table>
       </div>
 
@@ -143,6 +165,8 @@ interface ChainNode {
   className?: string
   methodSignature?: string
   description?: string
+  isNoMatch?: boolean
+  serviceName?: string
   children?: ChainNode[]
 }
 
@@ -150,6 +174,9 @@ interface RootEntry {
   entryId: string
   entryType: string
   entryKey: string
+  projectPath?: string
+  serviceName?: string
+  crossService?: boolean
 }
 
 interface Selection {
@@ -175,14 +202,23 @@ const effectiveProjectPaths = computed(() => {
 })
 
 const projectName = computed(() => appStore.selectedProject || '')
+/** 当前项目对应的服务名：后端没给入口的 serviceName 时用它兜底显示（spring.application.name 通常与目录名一致） */
+const currentServiceName = computed(() => {
+  const name = projectName.value.replace(/\\/g, '/')
+  return name.substring(name.lastIndexOf('/') + 1) || ''
+})
 const selection = ref<Selection | null>(null)
 const loading = ref(false)
 const analysisLoading = ref(false)
 const chainData = ref<ChainNode | null>(null)
 const upstreamEntries = ref<RootEntry[]>([])
+/** 向上查询结果涉及的微服务（去重） */
+const upstreamServices = ref<string[]>([])
 const hasQueried = ref(false)
 const maxDepth = ref<number>(5)
 const mergedGraph = ref<MergedGraph | null>(null)
+/** 沿跨服务弱依赖边展开：别的微服务隔着 Feign / Dubbo / HTTP / MQ 调进来的入口 / 调出去的方法也带出来 */
+const crossService = ref(true)
 
 // Multi-method input
 const methodInput = ref('')
@@ -230,6 +266,7 @@ const loadDependencyGraph = async () => {
   loading.value = true
   hasQueried.value = true
   upstreamEntries.value = []
+  upstreamServices.value = []
   chainData.value = null
   mergedGraph.value = null
 
@@ -237,35 +274,49 @@ const loadDependencyGraph = async () => {
     const projectPaths = effectiveProjectPaths.value
 
     if (analysisDirection.value === 'upstream') {
-      // 向上：并行查询所有方法的根入口点
+      // 向上：并行查询所有方法的根入口点（跨服务时别的微服务的入口也算）
       const queries = entryMethods.value.map(method => {
         const { className, methodName } = splitFqn(method)
-        return knowledgeGraphApi.getRootEntries(className, methodName, projectPaths)
+        return knowledgeGraphApi.getRootEntries(className, methodName, projectPaths, crossService.value)
           .then(resp => resp?.rootEntries || [])
           .catch(() => [] as RootEntry[])
       })
       const results = await Promise.all(queries)
       const allEntries: RootEntry[] = []
       const seen = new Set<string>()
+      const services = new Set<string>()
       for (const entries of results) {
         for (const r of entries) {
-          if (r.entryId && seen.add(r.entryId)) {
-            allEntries.push({ entryId: r.entryId, entryType: r.entryType || '', entryKey: r.entryKey || '' })
+          const service = r.serviceName || (r.crossService ? '' : currentServiceName.value)
+          if (service) services.add(service)
+          // Set.add 返回的是 Set 本身（恒为真），要用 has 判重：多个方法共用同一个根入口时只列一次
+          if (r.entryId && !seen.has(r.entryId)) {
+            seen.add(r.entryId)
+            allEntries.push({
+              entryId: r.entryId,
+              entryType: r.entryType || '',
+              entryKey: r.entryKey || '',
+              projectPath: r.projectPath,
+              serviceName: service,
+              crossService: r.crossService === true,
+            })
           }
         }
       }
       upstreamEntries.value = allEntries
+      upstreamServices.value = Array.from(services)
 
       if (allEntries.length > 0) {
-        ElMessage.success(`找到 ${allEntries.length} 个根入口`)
+        const cross = allEntries.filter(e => e.crossService).length
+        ElMessage.success(cross > 0 ? `找到 ${allEntries.length} 个根入口，其中 ${cross} 个来自别的微服务` : `找到 ${allEntries.length} 个根入口`)
       } else {
         ElMessage.info('未找到根入口')
       }
     } else {
-      // 向下：并行查询所有方法的下游调用树
+      // 向下：并行查询所有方法的下游调用树（跨服务时进到被调服务继续展开）
       const queries = entryMethods.value.map(method => {
         const { className, methodName } = splitFqn(method)
-        return knowledgeGraphApi.getCalleesTree(className, methodName, projectPaths, maxDepth.value)
+        return knowledgeGraphApi.getCalleesTree(className, methodName, projectPaths, maxDepth.value, crossService.value)
           .then(graph => ({ entryFqn: method, data: graph as unknown as CallChainGraphData }))
           .catch(() => null)
       })
@@ -341,6 +392,9 @@ const buildSubtreeFromCalleesTree = (graph: any, rootFqn: string): ChainNode => 
       className: n.className || '',
       methodSignature: `${n.className || ''}.${n.name || n.methodName || n.label || ''}`,
       description: n.description,
+      // 跨服务调用链：被调到的别的微服务的方法标出所属服务；目标未解析的占位节点沿用「外部」标记
+      serviceName: n.serviceName || undefined,
+      isNoMatch: n.nodeType === 'ExternalService' || n.isNoMatch,
       children: []
     }
     nodeMap.set(n.nodeId || n.id, cn)
@@ -530,6 +584,22 @@ onMounted(() => {
   font-size: 16px;
   font-weight: 500;
   color: #303133;
+}
+
+.services-label {
+  font-size: 13px;
+  font-weight: 400;
+  color: #606266;
+  margin-left: 4px;
+}
+
+.service-name {
+  font-size: 12px;
+  color: #606266;
+}
+
+.cross-switch {
+  margin-right: 12px;
 }
 
 .method-reference-graph {
