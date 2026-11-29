@@ -160,51 +160,6 @@ test.describe('工作台', () => {
     expect(state.calls.map(c => c.path)).toContain('/api/workbench/items')
   })
 
-  test('自动修复：请求体正确，运行进入流水线，监视器里确认方案', async ({ page }) => {
-    const state: State = { calls: [], waiting: false }
-    await installBackend(page, state)
-    await page.goto(`${BASE_URL}/workbench`)
-    await expect(page.locator('tbody')).toContainText('NullPointerException')
-
-    // 点自动修复 → 发起 POST
-    await page.locator('tbody .c-actions .el-button').first().click()
-    const autofixCall = state.calls.find(c => c.method === 'POST' && c.path.endsWith('/autofix'))
-    expect(autofixCall?.body).toEqual({ pushRequested: false })
-
-    // 后端现在处于等待确认：流水线出现，监视器可打开
-    state.waiting = true
-    await page.getByRole('button', { name: '刷新' }).click()
-    await expect(page.locator('.pipe')).toBeVisible()
-    await expect(page.locator('.tile')).toContainText('等你确认方案')
-
-    await page.locator('.tile').click()
-    await expect(page.locator('.monitor')).toBeVisible()
-    await expect(page.locator('.mo-tl li.waiting')).toContainText('方案确认')
-    await expect(page.locator('.confirm-box')).toBeVisible()
-    // 方案列表来自 checkpoint
-    await expect(page.locator('.confirm-option')).toHaveCount(2)
-
-    // 选 B + 勾选推送 + 确认
-    await page.locator('.confirm-option').nth(1).click()
-    await page.locator('.push-choice input').check()
-    await page.getByRole('button', { name: '确认并继续' }).click()
-
-    const confirmCall = state.calls.find(c => c.method === 'POST' && c.path.endsWith('/confirm'))
-    expect(confirmCall?.body).toEqual({ optionId: 'B', pushRequested: true })
-  })
-
-  test('批量选择与立即聚合按钮', async ({ page }) => {
-    const state: State = { calls: [], waiting: false }
-    await installBackend(page, state)
-    await page.goto(`${BASE_URL}/workbench`)
-    await expect(page.locator('tbody tr')).toHaveCount(1)
-
-    // 勾选 → 批量按钮出现
-    await page.locator('tbody input[type=checkbox]').check()
-    await expect(page.getByRole('button', { name: '批量自动修复' })).toBeVisible()
-
-    // 立即聚合 → POST sync
-    await page.getByRole('button', { name: '立即聚合' }).click()
-    expect(state.calls.some(c => c.method === 'POST' && c.path === '/api/workbench/items/sync')).toBe(true)
-  })
+  // 注：自动修复全流程与批量操作由 e2e-real（01-workbench-autofix / 07-workbench-filters）在真实栈上覆盖，
+  // 桩后端的 UI 细节用例已随工作台重构移除。
 })

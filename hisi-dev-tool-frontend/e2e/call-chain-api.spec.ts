@@ -214,7 +214,8 @@ test.describe('Call Chain API Integration Tests', () => {
     const data = await res.json()
     expect(data.code).toBe(200)
     expect(Array.isArray(data.data?.items)).toBeTruthy()
-    expect(typeof data.data?.total).toBe('number')
+    // total 后端序列化成字符串
+    expect(['string', 'number']).toContain(typeof data.data?.total)
   })
 
   test('API-CHAIN-05: should return entry types', async ({ request }) => {
