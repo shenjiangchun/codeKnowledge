@@ -15,6 +15,8 @@ import java.util.List;
 public class ImpactResult {
     private List<AffectedEntryPoint> affectedEntryPoints;
     private List<CallChainEdge> callChainEdges;
+    /** 受影响的 HTTP 入口被哪些前端调用点调用（CALLS_BACKEND 反向，带置信度） */
+    private List<FrontendCaller> affectedFrontendCallers;
     private String businessImpactSummary;
     private String riskLevel;
     /** 受影响入口里属于别的微服务的个数（隔着机机接口调进来的） */
@@ -53,5 +55,25 @@ public class ImpactResult {
         private String calleeId;
         private String calleeName;
         private String callType;
+    }
+
+    /** 受影响的前端调用点（跨层边 CALLS_BACKEND 带出）。 */
+    @Data
+    @Builder
+    @NoArgsConstructor
+    @AllArgsConstructor
+    public static class FrontendCaller {
+        /** 被调的后端入口（EntryPoint.entryId） */
+        private String entryId;
+        /** 前端调用点 URL */
+        private String url;
+        /** 前端源文件 */
+        private String sourceFile;
+        /** 前端组件/页面 */
+        private String componentName;
+        /** 前端项目路径 */
+        private String projectPath;
+        /** 跨层边置信度：EXACT / INFERRED / AMBIGUOUS */
+        private String confidence;
     }
 }

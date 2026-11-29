@@ -306,7 +306,8 @@ public class KnowledgeGraphV2Controller {
      */
     @GetMapping("/api-consumers")
     public ApiResponse<Map<String, Object>> getApiConsumers(@RequestParam String entryId) {
-        List<Map<String, Object>> consumers = neo4jApiClientNodeRepository.findApiConsumersByEntryId(entryId);
+        List<com.huawei.hisi.neo4j.repository.Neo4jApiClientNodeRepository.ApiConsumerRow> consumers =
+                neo4jApiClientNodeRepository.findApiConsumersByEntryId(entryId);
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("entryId", entryId);
         result.put("consumers", consumers);
@@ -319,7 +320,8 @@ public class KnowledgeGraphV2Controller {
      */
     @GetMapping("/backend-deps")
     public ApiResponse<Map<String, Object>> getBackendDeps(@RequestParam String apiClientId) {
-        List<Map<String, Object>> deps = neo4jApiClientNodeRepository.findBackendDepsByApiClientId(apiClientId);
+        List<com.huawei.hisi.neo4j.repository.Neo4jApiClientNodeRepository.BackendDepRow> deps =
+                neo4jApiClientNodeRepository.findBackendDepsByApiClientId(apiClientId);
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("apiClientId", apiClientId);
         result.put("deps", deps);

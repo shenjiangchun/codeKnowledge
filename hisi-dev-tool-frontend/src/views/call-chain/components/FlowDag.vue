@@ -103,6 +103,13 @@
               >
                 {{ node.bridgeType }}
               </span>
+              <span
+                v-if="crossLayerTag(node)"
+                class="bridge-tag"
+                :style="{ backgroundColor: CROSS_LAYER_NODE_COLORS[node.nodeType!] }"
+              >
+                {{ node.nodeType }}
+              </span>
             </div>
             <div class="node-class">{{ shortClass(node.className) }}</div>
             <div v-if="node.description" class="node-desc">{{ node.description }}</div>
@@ -121,7 +128,7 @@
       </div>
       <div v-if="hasWeakEdges" class="legend-item">
         <span class="legend-line" />
-        <span class="legend-label">跨服务调用（虚线，标注 协议 · 置信度）</span>
+        <span class="legend-label">跨服务 / 前后端跨层弱依赖边（虚线，标注 类型 · 置信度）</span>
       </div>
     </div>
   </div>
@@ -138,6 +145,7 @@ import {
   serviceColor,
   BRIDGE_COLORS,
   REMOTE_EDGE_COLOR,
+  CROSS_LAYER_NODE_COLORS,
   type FlowNode,
   type FlowEdge,
 } from './flowDagLayout'
@@ -207,6 +215,11 @@ function cardClasses(node: FlowNode): Record<string, boolean> {
     'is-cycle': node.inCycle,
     'is-external': node.nodeType === 'ExternalService',
   }
+}
+
+/** 前后端跨层节点打类型徽标（ApiClient / Component / EntryPoint） */
+function crossLayerTag(node: FlowNode): boolean {
+  return !!node.nodeType && node.nodeType in CROSS_LAYER_NODE_COLORS
 }
 
 /** 跨服务弱依赖边的标签：路径中点 + 「协议 · 置信度」 */
@@ -280,6 +293,9 @@ function nodeTooltip(node: FlowNode): string {
   if (node.nodeType === 'ExternalService') {
     lines.push('外部服务（目标未解析）：调用了一个别的服务的接口，但目标服务还没建图或没对上任何入口')
   }
+  if (node.nodeType === 'ApiClient') lines.push('前端调用点：前端代码里对后端接口的一次 HTTP 调用')
+  if (node.nodeType === 'Component') lines.push('前端组件 / 页面')
+  if (node.nodeType === 'EntryPoint') lines.push('后端接口入口')
   if (node.serviceName) lines.push(`所属服务: ${node.serviceName}`)
   if (node.projectPath) lines.push(`项目: ${node.projectPath}`)
   if (node.sources.size > 1) {

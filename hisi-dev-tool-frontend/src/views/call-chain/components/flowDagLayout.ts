@@ -27,7 +27,7 @@ export interface FlowEdge {
   readonly to: string
   readonly callType: string
   readonly isCycleEdge: boolean
-  /** 跨服务弱依赖边（CALLS_REMOTE）：虚线渲染，callType 是协议，带置信度与目标服务 */
+  /** 跨服务弱依赖边（CALLS_REMOTE）或前后端跨层边（CALLS_BACKEND / ENTRY_TO_METHOD）：虚线渲染，带置信度 */
   readonly weak: boolean
   readonly confidence?: string | null
   readonly targetService?: string | null
@@ -55,6 +55,13 @@ export const BRIDGE_COLORS: Readonly<Record<BridgeType, string>> = {
 export const REMOTE_EDGE_COLOR = '#d9822b'
 /** 目标未解析的占位节点颜色 */
 export const EXTERNAL_NODE_COLOR = '#c0c4cc'
+
+/** 前后端跨层节点的边框色：ApiClient / Component / EntryPoint */
+export const CROSS_LAYER_NODE_COLORS: Readonly<Record<string, string>> = {
+  ApiClient: '#13c2c2',
+  Component: '#eb2f96',
+  EntryPoint: '#722ed1',
+} as const
 
 /** 微服务配色：按服务名稳定取色，同一服务在所有图里颜色一致 */
 const SERVICE_PALETTE = ['#409eff', '#9b6bff', '#13c2c2', '#eb2f96', '#52c41a', '#fa8c16', '#2f54eb', '#a0d911'] as const
@@ -141,7 +148,7 @@ export function computeFlowLayout(
       to: e.target,
       callType: e.callType,
       isCycleEdge: e.isCycleEdge,
-      weak: e.remote === true,
+      weak: e.remote === true || e.callType === 'CALLS_BACKEND' || e.callType === 'ENTRY_TO_METHOD',
       confidence: e.confidence ?? undefined,
       targetService: e.targetService ?? undefined,
       points: offset === 0 ? base : offsetPoints(base, offset),
@@ -202,9 +209,10 @@ export function edgeMidpoint(points: readonly { readonly x: number; readonly y: 
   return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }
 }
 
-/** 节点左边框颜色：外部占位节点 → 灰；带微服务 → 服务色；其余沿用原来的规则 */
+/** 节点左边框颜色：外部占位节点 → 灰；前后端跨层节点 → 各自的颜色；带微服务 → 服务色；其余沿用原来的规则 */
 export function getNodeColor(node: FlowNode): string {
   if (node.nodeType === 'ExternalService') return EXTERNAL_NODE_COLOR
+  if (node.nodeType && CROSS_LAYER_NODE_COLORS[node.nodeType]) return CROSS_LAYER_NODE_COLORS[node.nodeType]
   if (node.serviceName) return serviceColor(node.serviceName)
   if (node.bridgeType) return BRIDGE_COLORS[node.bridgeType]
   if (node.inCycle) return '#f0a020'

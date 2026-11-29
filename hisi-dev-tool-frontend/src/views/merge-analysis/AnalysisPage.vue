@@ -363,6 +363,40 @@ onMounted(async () => {
               </template>
             </el-table-column>
           </el-table>
+
+          <template v-if="impactResult.affectedFrontendCallers?.length">
+            <h5>受影响的前端调用点 ({{ impactResult.affectedFrontendCallers.length }})</h5>
+            <el-table
+              :data="impactResult.affectedFrontendCallers"
+              size="small"
+              max-height="220"
+              stripe
+            >
+              <el-table-column label="URL" min-width="170">
+                <template #default="{ row }">
+                  <span class="mono">{{ row.url }}</span>
+                </template>
+              </el-table-column>
+              <el-table-column label="页面 / 组件" min-width="120">
+                <template #default="{ row }">
+                  <span v-if="row.componentName">{{ row.componentName }}</span>
+                  <span v-else style="color: #999">—</span>
+                </template>
+              </el-table-column>
+              <el-table-column label="源文件" min-width="180">
+                <template #default="{ row }">
+                  <span class="mono">{{ row.sourceFile }}</span>
+                </template>
+              </el-table-column>
+              <el-table-column label="置信度" width="110">
+                <template #default="{ row }">
+                  <el-tag size="small" :type="row.confidence === 'EXACT' ? 'success' : row.confidence === 'INFERRED' ? 'primary' : 'warning'" effect="light">
+                    {{ row.confidence }}
+                  </el-tag>
+                </template>
+              </el-table-column>
+            </el-table>
+          </template>
         </el-card>
       </el-col>
 

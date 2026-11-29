@@ -5,6 +5,7 @@ import com.huawei.hisi.mergeanalysis.model.DiffResult;
 import com.huawei.hisi.mergeanalysis.model.ImpactResult;
 import com.huawei.hisi.ram.kg.KgMcpClient;
 import com.huawei.hisi.ram.kg.dto.Entry;
+import com.huawei.hisi.neo4j.repository.Neo4jApiClientNodeRepository;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
@@ -39,7 +40,12 @@ class ImpactAnalysisServiceCrossServiceTest {
         KgMcpClient kg = mock(KgMcpClient.class);
         AgentLlmClient llm = mock(AgentLlmClient.class);
         when(llm.isAvailable()).thenReturn(false);
-        ImpactAnalysisService svc = new ImpactAnalysisService(kg, llm, true);
+        Neo4jApiClientNodeRepository apiClientRepo = mock(Neo4jApiClientNodeRepository.class);
+        when(apiClientRepo.findFrontendCallersByEntryIds(anyList())).thenReturn(List.of(
+                new Neo4jApiClientNodeRepository.FrontendCallerRow(
+                        USER + ":com.demo.user.UserController.getUser.1", "c1", "/uc/users/${id}",
+                        "src/api/user.ts", "UserList", "C:/p/web", "EXACT")));
+        ImpactAnalysisService svc = new ImpactAnalysisService(kg, llm, apiClientRepo, true);
 
         when(kg.entriesAffectingClass(eq(CLASS), anyList(), eq(true))).thenReturn(List.of(
                 // user-service 自己的入口：同一个方法既有 HTTP 入口又登记了 Feign 契约
@@ -71,6 +77,13 @@ class ImpactAnalysisServiceCrossServiceTest {
 
         assertEquals(1, r.getCrossServiceEntryCount());
         assertEquals(List.of("user-service", "order-service"), r.getAffectedServices());
+        // CALLS_BACKEND：受影响的 HTTP 入口带出前端调用点（带组件与置信度）
+        assertEquals(1, r.getAffectedFrontendCallers().size());
+        ImpactResult.FrontendCaller fe = r.getAffectedFrontendCallers().get(0);
+        assertEquals("/uc/users/${id}", fe.getUrl());
+        assertEquals("UserList", fe.getComponentName());
+        assertEquals("C:/p/web", fe.getProjectPath());
+        assertEquals("EXACT", fe.getConfidence());
         assertEquals(2, r.getCallChainEdges().size());
         assertTrue(r.getCallChainEdges().stream().filter(e -> e.getCallerName().contains("placeOrder"))
                 .allMatch(e -> "CROSS_SERVICE".equals(e.getCallType())), "别的服务的调用者标 CROSS_SERVICE");
@@ -86,7 +99,7 @@ class ImpactAnalysisServiceCrossServiceTest {
         AgentLlmClient llm = mock(AgentLlmClient.class);
         when(kg.entriesAffectingClass(eq(CLASS), anyList(), eq(false))).thenReturn(List.of());
         when(kg.callersOfClass(eq(CLASS), eq(USER), anyInt(), eq(false))).thenReturn(List.of());
-        ImpactAnalysisService svc = new ImpactAnalysisService(kg, llm, false);
+        ImpactAnalysisService svc = new ImpactAnalysisService(kg, llm, mock(Neo4jApiClientNodeRepository.class), false);
 
         ImpactResult r = svc.analyze(USER, diffWith("src/main/java/com/demo/user/UserService.java"));
 

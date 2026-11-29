@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { computeFlowLayout, getNodeColor, serviceColor, edgeMidpoint } from '../flowDagLayout'
+import { computeFlowLayout, getNodeColor, serviceColor, edgeMidpoint, CROSS_LAYER_NODE_COLORS } from '../flowDagLayout'
 import { mergeCallChainGraphs } from '../mergeGraphs'
 import type { GraphEdge, GraphNode } from '@/api/knowledgeGraph'
 
@@ -47,6 +47,30 @@ describe('flowDagLayout — 跨服务调用链', () => {
     expect(getNodeColor(byId['external:FEIGN:user-service:StockClient.deduct'])).toBe('#c0c4cc')
     expect(getNodeColor(byId['user.getUser'])).toBe(serviceColor('user-service'))
     expect(serviceColor('user-service')).toBe(serviceColor('user-service'))
+  })
+
+  it('前后端跨层边（CALLS_BACKEND / ENTRY_TO_METHOD）标 weak 并带置信度；跨层节点按类型取色', () => {
+    const layout = computeFlowLayout(
+      [
+        node('D:/web:UserList', { nodeType: 'Component' }),
+        node('D:/web:src/api/user.ts:GET /v2/users', { nodeType: 'ApiClient' }),
+        node('D:/backend:Entry#GET /v2/users', { nodeType: 'EntryPoint' }),
+        node('D:/backend:com.demo.UserController.get.1', {}),
+      ],
+      [
+        edge('D:/web:src/api/user.ts:GET /v2/users', 'D:/backend:Entry#GET /v2/users', { callType: 'CALLS_BACKEND', confidence: 'EXACT' }),
+        edge('D:/backend:Entry#GET /v2/users', 'D:/backend:com.demo.UserController.get.1', { callType: 'ENTRY_TO_METHOD' }),
+        edge('D:/web:UserList', 'D:/web:src/api/user.ts:GET /v2/users', { callType: 'INVOKES' }),
+      ],
+    )
+    const weak = layout.edges.filter(e => e.weak)
+    expect(weak.map(e => e.callType)).toEqual(['CALLS_BACKEND', 'ENTRY_TO_METHOD'])
+    expect(weak[0].confidence).toBe('EXACT')
+    expect(layout.edges.filter(e => !e.weak)).toHaveLength(1)
+    const byId = Object.fromEntries(layout.nodes.map(n => [n.id, n]))
+    expect(getNodeColor(byId['D:/web:UserList'])).toBe(CROSS_LAYER_NODE_COLORS.Component)
+    expect(getNodeColor(byId['D:/web:src/api/user.ts:GET /v2/users'])).toBe(CROSS_LAYER_NODE_COLORS.ApiClient)
+    expect(getNodeColor(byId['D:/backend:Entry#GET /v2/users'])).toBe(CROSS_LAYER_NODE_COLORS.EntryPoint)
   })
 
   it('同一对节点上的并行边（Feign 与 RestTemplate 调到同一个方法）路径错开，不再完全重叠', () => {

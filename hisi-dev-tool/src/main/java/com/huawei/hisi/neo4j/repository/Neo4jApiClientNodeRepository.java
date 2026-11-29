@@ -70,7 +70,10 @@ public interface Neo4jApiClientNodeRepository extends Neo4jRepository<ApiClientN
         RETURN a.url AS url, a.sourceFile AS sourceFile, a.componentName AS componentName,
                a.projectPath AS projectPath, r.method AS method, r.confidence AS confidence
         """)
-    List<Map<String, Object>> findApiConsumersByEntryId(@Param("entryId") String entryId);
+    List<ApiConsumerRow> findApiConsumersByEntryId(@Param("entryId") String entryId);
+
+    record ApiConsumerRow(String url, String sourceFile, String componentName,
+                          String projectPath, String method, String confidence) {}
 
     /**
      * 查某前端 ApiClient 调用的后端接口（沿 CALLS_BACKEND 边正向，带置信度）。
@@ -80,7 +83,10 @@ public interface Neo4jApiClientNodeRepository extends Neo4jRepository<ApiClientN
         RETURN e.entryId AS entryId, e.entryKey AS entryKey, e.entryType AS entryType,
                e.projectPath AS projectPath, r.method AS method, r.confidence AS confidence
         """)
-    List<Map<String, Object>> findBackendDepsByApiClientId(@Param("apiClientId") String apiClientId);
+    List<BackendDepRow> findBackendDepsByApiClientId(@Param("apiClientId") String apiClientId);
+
+    record BackendDepRow(String entryId, String entryKey, String entryType,
+                         String projectPath, String method, String confidence) {}
 
     // ==================== CALLS_BACKEND 弱依赖边（匹配式跨层关系） ====================
 
@@ -168,10 +174,59 @@ public interface Neo4jApiClientNodeRepository extends Neo4jRepository<ApiClientN
     void updateDescriptionEmbedding(@Param("apiClientId") String apiClientId,
                                     @Param("embedding") List<Double> embedding);
 
+    // ==================== CALLS_BACKEND 查询带出（爆炸半径 / 调用链 / 合入影响） ====================
+
+    /** 一批后端入口的前端调用方（CALLS_BACKEND 反向）：爆炸半径 / 合入影响分析带出受影响前端。 */
+    @Query("""
+        MATCH (a:ApiClient)-[r:CALLS_BACKEND]->(e:EntryPoint)
+        WHERE e.entryId IN $entryIds AND (e.language IS NULL OR e.language <> 'external')
+        RETURN e.entryId AS entryId, a.apiClientId AS apiClientId, a.url AS url,
+               a.sourceFile AS sourceFile, a.componentName AS componentName,
+               a.projectPath AS projectPath, r.confidence AS confidence
+        """)
+    List<FrontendCallerRow> findFrontendCallersByEntryIds(@Param("entryIds") List<String> entryIds);
+
+    record FrontendCallerRow(String entryId, String apiClientId, String url, String sourceFile,
+                             String componentName, String projectPath, String confidence) {}
+
+    /** 直接调这个方法入口（EntryPoint.methodNodeId）的前端调用点：调用链上游跨层带出。 */
+    @Query("""
+        MATCH (a:ApiClient)-[r:CALLS_BACKEND]->(e:EntryPoint)
+        WHERE e.methodNodeId = $methodNodeId AND (e.language IS NULL OR e.language <> 'external')
+        RETURN a.apiClientId AS id, a.url AS url, a.sourceFile AS sourceFile,
+               a.componentName AS componentName, a.projectPath AS projectPath,
+               r.confidence AS confidence
+        """)
+    List<ApiClientCallerRow> findApiClientsCallingEntryMethod(@Param("methodNodeId") String methodNodeId);
+
+    record ApiClientCallerRow(String id, String url, String sourceFile,
+                              String componentName, String projectPath, String confidence) {}
+
+    /** 这个前端调用点命中的后端入口（CALLS_BACKEND 正向，含占位）：调用链下游跨层带出。 */
+    @Query("""
+        MATCH (a:ApiClient {apiClientId: $apiClientId})-[r:CALLS_BACKEND]->(e:EntryPoint)
+        RETURN e.entryId AS entryId, e.methodNodeId AS methodNodeId, e.entryKey AS entryKey,
+               e.entryType AS entryType, r.confidence AS confidence
+        """)
+    List<BackendEntryRow> findBackendEntriesCalledByClient(@Param("apiClientId") String apiClientId);
+
+    record BackendEntryRow(String entryId, String methodNodeId, String entryKey,
+                           String entryType, String confidence) {}
+
+    /** 这个组件直调的 ApiClient（INVOKES 正向）：调用链下游从组件出发带出。 */
+    @Query("""
+        MATCH (c:Component {componentId: $componentId})-[:INVOKES]->(a:ApiClient)
+        RETURN a.apiClientId AS id, a.url AS url, a.sourceFile AS sourceFile,
+               a.componentName AS componentName, a.projectPath AS projectPath
+        """)
+    List<ApiClientRow> findApiClientsInvokedByComponent(@Param("componentId") String componentId);
+
+    record ApiClientRow(String id, String url, String sourceFile,
+                        String componentName, String projectPath) {}
+
     /**
      * 语义检索：按描述向量索引命中 ApiClient 节点（带分数）。
-     */
-    @Query("""
+     */    @Query("""
         CALL db.index.vector.queryNodes('apiClient_description_vector_index', $topK, $embedding)
         YIELD node AS a, score
         WHERE a.projectPath IN $projectPaths AND score >= $threshold

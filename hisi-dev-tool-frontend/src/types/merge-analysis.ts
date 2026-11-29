@@ -49,6 +49,24 @@ export interface ImpactResult {
   crossServiceEntryCount?: number
   /** 受影响入口所属的微服务（去重），当前项目排在最前 */
   affectedServices?: string[]
+  /** 受影响的 HTTP 入口被哪些前端调用点调用（跨层边 CALLS_BACKEND 带出） */
+  affectedFrontendCallers?: FrontendCaller[]
+}
+
+/** 受影响的前端调用点（跨层边 CALLS_BACKEND 带出）。 */
+export interface FrontendCaller {
+  /** 被调的后端入口（EntryPoint.entryId） */
+  entryId: string
+  /** 前端调用点 URL */
+  url: string
+  /** 前端源文件 */
+  sourceFile: string
+  /** 前端组件/页面 */
+  componentName?: string
+  /** 前端项目路径 */
+  projectPath?: string
+  /** 跨层边置信度：EXACT / INFERRED / AMBIGUOUS */
+  confidence: string
 }
 
 export interface TestCase {

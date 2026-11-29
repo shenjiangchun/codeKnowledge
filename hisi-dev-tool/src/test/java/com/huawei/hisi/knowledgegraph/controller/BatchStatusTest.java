@@ -2,6 +2,8 @@ package com.huawei.hisi.knowledgegraph.controller;
 
 import com.huawei.hisi.model.ApiResponse;
 import com.huawei.hisi.service.KnowledgeGraphTaskService;
+import com.huawei.hisi.neo4j.repository.Neo4jApiClientNodeRepository;
+import com.huawei.hisi.neo4j.repository.Neo4jComponentNodeRepository;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
@@ -42,6 +44,10 @@ class BatchStatusTest {
     private Session session;
     @Mock
     private KnowledgeGraphTaskService taskService;
+    @Mock
+    private Neo4jApiClientNodeRepository apiClientRepo;
+    @Mock
+    private Neo4jComponentNodeRepository componentRepo;
 
     @InjectMocks
     private KnowledgeGraphController controller;

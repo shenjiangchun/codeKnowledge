@@ -5,6 +5,8 @@ import com.huawei.hisi.neo4j.model.EntryPointNode;
 import com.huawei.hisi.neo4j.model.MethodNode;
 import com.huawei.hisi.neo4j.repository.Neo4jEntryPointNodeRepository;
 import com.huawei.hisi.neo4j.repository.Neo4jMethodNodeRepository;
+import com.huawei.hisi.neo4j.repository.Neo4jApiClientNodeRepository;
+import com.huawei.hisi.neo4j.repository.Neo4jComponentNodeRepository;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
@@ -37,6 +39,10 @@ class BlastRadiusTest {
     private Neo4jMethodNodeRepository methodRepo;
     @Mock
     private Neo4jEntryPointNodeRepository entryPointRepo;
+    @Mock
+    private Neo4jApiClientNodeRepository apiClientRepo;
+    @Mock
+    private Neo4jComponentNodeRepository componentRepo;
 
     @InjectMocks
     private KnowledgeGraphController controller;

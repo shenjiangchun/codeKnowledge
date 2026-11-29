@@ -41,6 +41,15 @@ public interface Neo4jComponentNodeRepository extends Neo4jRepository<ComponentN
     record InvokesEdge(String componentId, String apiClientId) {}
 
     /**
+     * 调了某个 ApiClient 的组件（INVOKES 反向）：调用链上游跨层带出「页面」。
+     */
+    @Query("""
+        MATCH (c:Component)-[:INVOKES]->(a:ApiClient {apiClientId: $apiClientId})
+        RETURN c
+        """)
+    List<ComponentNode> findComponentsInvokingClient(@Param("apiClientId") String apiClientId);
+
+    /**
      * 批量 MERGE 保存组件节点（幂等，遇到重复 componentId 会更新而非报错）。
      * 与 MethodNode.mergeAll / ClassNode.mergeAll 同模式：UNWIND + MERGE。
      */

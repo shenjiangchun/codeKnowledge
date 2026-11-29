@@ -5,6 +5,7 @@ import com.huawei.hisi.mergeanalysis.model.ImpactResult;
 import com.huawei.hisi.ram.kg.KgMcpClient;
 import com.huawei.hisi.ram.kg.dto.Entry;
 import com.huawei.hisi.agentflow.AgentLlmClient;
+import com.huawei.hisi.neo4j.repository.Neo4jApiClientNodeRepository;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
@@ -18,6 +19,8 @@ import java.util.stream.Collectors;
  * <p>跨服务（{@code merge-analysis.cross-service.enabled}，默认开）：调用链沿 CALLS 与 CALLS_REMOTE 两种边走，
  * 别的微服务隔着 Feign / Dubbo / HTTP / MQ 调进来的入口也算受影响——改了提供方的一个公共方法，
  * 调用方服务的接口会一起列出来，并标出所属服务。
+ *
+ * <p>前端（CALLS_BACKEND 跨层边）：受影响的 HTTP 入口反查前端调用点与组件，改后端接口自然带出受影响页面。
  */
 @Service
 @Slf4j
@@ -25,12 +28,15 @@ public class ImpactAnalysisService {
 
     private final KgMcpClient kgClient;
     private final AgentLlmClient llm;
+    private final Neo4jApiClientNodeRepository apiClientNodeRepository;
     private final boolean crossServiceEnabled;
 
     public ImpactAnalysisService(KgMcpClient kgClient, AgentLlmClient llm,
+                                 Neo4jApiClientNodeRepository apiClientNodeRepository,
                                  @Value("${merge-analysis.cross-service.enabled:true}") boolean crossServiceEnabled) {
         this.kgClient = kgClient;
         this.llm = llm;
+        this.apiClientNodeRepository = apiClientNodeRepository;
         this.crossServiceEnabled = crossServiceEnabled;
     }
 
@@ -114,6 +120,25 @@ public class ImpactAnalysisService {
         List<ImpactResult.AffectedEntryPoint> allEntryPoints = new ArrayList<>(entryByMethod.values());
         List<ImpactResult.CallChainEdge> allEdges = new ArrayList<>(edgeByKey.values());
         int crossServiceEntries = (int) allEntryPoints.stream().filter(ep -> Boolean.TRUE.equals(ep.getCrossService())).count();
+
+        // 受影响前端调用点（CALLS_BACKEND 反向）：受影响的 HTTP 入口被哪些前端页面调用
+        List<String> httpEntryIds = allEntryPoints.stream()
+                .filter(ImpactAnalysisService::isHttp)
+                .map(ImpactResult.AffectedEntryPoint::getNodeId)
+                .filter(Objects::nonNull)
+                .distinct()
+                .toList();
+        List<ImpactResult.FrontendCaller> affectedFrontendCallers = httpEntryIds.isEmpty() ? List.of()
+                : apiClientNodeRepository.findFrontendCallersByEntryIds(httpEntryIds).stream()
+                    .map(r -> ImpactResult.FrontendCaller.builder()
+                        .entryId(r.entryId())
+                        .url(r.url())
+                        .sourceFile(r.sourceFile())
+                        .componentName(r.componentName())
+                        .projectPath(r.projectPath())
+                        .confidence(r.confidence())
+                        .build())
+                    .toList();
         // 受影响的服务：当前项目排最前，其余按出现顺序
         List<String> affectedServices = new ArrayList<>();
         allEntryPoints.stream()
@@ -123,8 +148,9 @@ public class ImpactAnalysisService {
             .distinct()
             .forEach(affectedServices::add);
 
-        log.info("[ImpactAnalysis] Total: {} entry points ({} from other services), {} call chain edges, services={}",
-                allEntryPoints.size(), crossServiceEntries, allEdges.size(), affectedServices);
+        log.info("[ImpactAnalysis] Total: {} entry points ({} from other services), {} call chain edges, "
+                        + "{} frontend callers, services={}",
+                allEntryPoints.size(), crossServiceEntries, allEdges.size(), affectedFrontendCallers.size(), affectedServices);
 
         String businessImpactSummary = "No LLM analysis available";
         String riskLevel = deriveRiskLevel(diffResult, allEntryPoints.size());
@@ -143,6 +169,7 @@ public class ImpactAnalysisService {
         return ImpactResult.builder()
                 .affectedEntryPoints(allEntryPoints)
                 .callChainEdges(allEdges)
+                .affectedFrontendCallers(affectedFrontendCallers)
                 .businessImpactSummary(businessImpactSummary)
                 .riskLevel(riskLevel)
                 .crossServiceEntryCount(crossServiceEntries)

@@ -30,11 +30,15 @@ import com.huawei.hisi.model.ApiResponse;
 import com.huawei.hisi.model.KnowledgeGraphTask;
 import com.huawei.hisi.neo4j.model.MethodNode;
 import com.huawei.hisi.neo4j.model.EntryPointNode;
+import com.huawei.hisi.neo4j.model.ApiClientNode;
+import com.huawei.hisi.neo4j.model.ComponentNode;
 import com.huawei.hisi.neo4j.model.SqlNode;
 import com.huawei.hisi.neo4j.model.ModuleNode;
 import com.huawei.hisi.neo4j.model.ClassNode;
 import com.huawei.hisi.neo4j.repository.Neo4jMethodNodeRepository;
 import com.huawei.hisi.neo4j.repository.Neo4jEntryPointNodeRepository;
+import com.huawei.hisi.neo4j.repository.Neo4jApiClientNodeRepository;
+import com.huawei.hisi.neo4j.repository.Neo4jComponentNodeRepository;
 import com.huawei.hisi.neo4j.repository.Neo4jSqlNodeRepository;
 import com.huawei.hisi.neo4j.repository.Neo4jDataModelNodeRepository;
 import com.huawei.hisi.neo4j.repository.ModuleNodeRepository;
@@ -77,6 +81,8 @@ public class KnowledgeGraphController {
     // Neo4j Repository (主数据源)
     private final Neo4jMethodNodeRepository neo4jMethodNodeRepository;
     private final Neo4jEntryPointNodeRepository neo4jEntryPointNodeRepository;
+    private final Neo4jApiClientNodeRepository neo4jApiClientNodeRepository;
+    private final Neo4jComponentNodeRepository neo4jComponentNodeRepository;
     private final Neo4jSqlNodeRepository neo4jSqlNodeRepository;
     private final Neo4jDataModelNodeRepository neo4jDataModelNodeRepository;
 
@@ -1242,13 +1248,22 @@ public class KnowledgeGraphController {
         log.info("[KG {}] Query: nodeId={}, projectPath={}, maxDepth={}, crossService={}",
                 direction, nodeId, resolvedPath, maxDepth, crossService);
 
-        // 查找起始节点 - 使用 Neo4j
+        // 查找起始节点：Method 或跨层节点（ApiClient / EntryPoint / Component），都不是才 404
         Optional<MethodNode> startNodeOpt = neo4jMethodNodeRepository.findByNodeId(nodeId);
-        if (startNodeOpt.isEmpty()) {
-            return ApiResponse.error(404, "未找到方法节点: " + nodeId);
+        String startType;
+        String startLabel;
+        if (startNodeOpt.isPresent()) {
+            MethodNode startNode = startNodeOpt.get();
+            startType = "METHOD";
+            startLabel = startNode.getClassName() + "." + startNode.getMethodName();
+        } else {
+            StartInfo cross = crossLayerStartInfo(nodeId);
+            if (cross == null) {
+                return ApiResponse.error(404, "未找到方法节点: " + nodeId);
+            }
+            startType = cross.type();
+            startLabel = cross.label();
         }
-
-        MethodNode startNode = startNodeOpt.get();
 
         // 构建调用链图
         List<GraphNode> nodes = new ArrayList<>();
@@ -1265,10 +1280,32 @@ public class KnowledgeGraphController {
             buildDownstreamGraph(nodeId, xs, 0, maxDepth, visitedNodes, nodes, edges, nodesInCycle, cycles, null, new HashSet<>());
         }
 
-        CallChainGraphResponse response = graphResponse(nodeId, "METHOD",
-                startNode.getClassName() + "." + startNode.getMethodName(), direction, nodes, edges, cycles, nodesInCycle, xs);
+        CallChainGraphResponse response = graphResponse(nodeId, startType,
+                startLabel, direction, nodes, edges, cycles, nodesInCycle, xs);
 
         return ApiResponse.success(response);
+    }
+
+    /** 跨层节点作为调用链起点的信息（ApiClient / EntryPoint / Component）；都不是返回 null。 */
+    private record StartInfo(String type, String label) {}
+
+    private StartInfo crossLayerStartInfo(String nodeId) {
+        Optional<ApiClientNode> client = neo4jApiClientNodeRepository.findById(nodeId);
+        if (client.isPresent()) {
+            ApiClientNode a = client.get();
+            return new StartInfo("ApiClient", a.getUrl());
+        }
+        Optional<EntryPointNode> entry = neo4jEntryPointNodeRepository.findByEntryId(nodeId);
+        if (entry.isPresent()) {
+            EntryPointNode e = entry.get();
+            return new StartInfo(e.getEntryType() != null ? e.getEntryType() : "EntryPoint", e.getEntryKey());
+        }
+        Optional<ComponentNode> component = neo4jComponentNodeRepository.findById(nodeId);
+        if (component.isPresent()) {
+            ComponentNode c = component.get();
+            return new StartInfo("Component", c.getComponentName());
+        }
+        return null;
     }
 
     /** 调用链图响应：补上方向、是否跨服务、涉及的服务、跨服务边数。 */
@@ -1484,16 +1521,15 @@ public class KnowledgeGraphController {
 
         visitedNodes.add(nodeId);
 
-        // 获取方法节点信息 - 使用 Neo4j
+        // 获取节点信息：Method 或跨层节点（ApiClient / EntryPoint / Component），不认识则停
         Optional<MethodNode> methodOpt = neo4jMethodNodeRepository.findByNodeId(nodeId);
-        if (methodOpt.isEmpty()) {
+        if (methodOpt.isPresent()) {
+            nodes.add(graphNodeOf(methodOpt.get(), currentDepth, incomingCallType, xs));
+        } else if (!addCrossLayerNode(nodeId, currentDepth, incomingCallType, xs, nodes)) {
             return;
         }
 
-        // 添加节点
-        nodes.add(graphNodeOf(methodOpt.get(), currentDepth, incomingCallType, xs));
-
-        // 获取调用关系：CALLS + 跨服务时的 CALLS_REMOTE
+        // 获取调用关系：CALLS + 跨服务时的 CALLS_REMOTE + 跨层（CALLS_BACKEND / ENTRY_TO_METHOD / INVOKES）
         List<GraphLink> links = outgoingLinks(nodeId, xs);
 
         pathAncestors.add(nodeId);
@@ -1543,15 +1579,15 @@ public class KnowledgeGraphController {
 
         visitedNodes.add(nodeId);
 
+        // 获取节点信息：Method 或跨层节点（ApiClient / EntryPoint / Component），不认识则停
         Optional<MethodNode> methodOpt = neo4jMethodNodeRepository.findByNodeId(nodeId);
-        if (methodOpt.isEmpty()) {
+        if (methodOpt.isPresent()) {
+            nodes.add(graphNodeOf(methodOpt.get(), -currentDepth, incomingCallType, xs));
+        } else if (!addCrossLayerNode(nodeId, -currentDepth, incomingCallType, xs, nodes)) {
             return;
         }
 
-        // 上游节点深度用负值表示（bridge 点为 0，上游为 -1, -2, ...）
-        nodes.add(graphNodeOf(methodOpt.get(), -currentDepth, incomingCallType, xs));
-
-        // 向上追溯：谁调用了当前节点（CALLS + 跨服务时的 CALLS_REMOTE）
+        // 向上追溯：谁调用了当前节点（CALLS + 跨服务时的 CALLS_REMOTE + 跨层（CALLS_BACKEND / INVOKES））
         List<GraphLink> links = incomingLinks(nodeId, xs);
 
         pathAncestors.add(nodeId);
@@ -1612,10 +1648,25 @@ public class KnowledgeGraphController {
                 links.add(remoteLink(row));
             }
         }
+        // 跨层（前后端）出边：
+        // 前端调用点 → 后端入口（CALLS_BACKEND，含 UNRESOLVED 占位入口）
+        for (Neo4jApiClientNodeRepository.BackendEntryRow row : neo4jApiClientNodeRepository.findBackendEntriesCalledByClient(nodeId)) {
+            links.add(new GraphLink(row.entryId(), "CALLS_BACKEND", null, "CALLS_BACKEND", null,
+                    row.confidence(), null, false));
+        }
+        // 后端入口 → 入口方法（ENTRY_TO_METHOD）；HTTP 入口的 entryId 常等于方法 nodeId，跳过自环
+        neo4jEntryPointNodeRepository.findByEntryId(nodeId)
+                .filter(e -> e.getMethodNodeId() != null && !e.getMethodNodeId().equals(nodeId))
+                .ifPresent(e -> links.add(new GraphLink(e.getMethodNodeId(), "ENTRY_TO_METHOD", null, null,
+                        null, null, null, false)));
+        // 前端组件 → 前端调用点（INVOKES）
+        for (Neo4jApiClientNodeRepository.ApiClientRow row : neo4jApiClientNodeRepository.findApiClientsInvokedByComponent(nodeId)) {
+            links.add(new GraphLink(row.id(), "INVOKES", null, "INVOKES", null, null, null, false));
+        }
         return links;
     }
 
-    /** 某方法的全部入边。 */
+    /** 某节点的全部入边。 */
     private List<GraphLink> incomingLinks(String nodeId, XsContext xs) {
         List<GraphLink> links = new ArrayList<>();
         for (Neo4jMethodNodeRepository.CallerWithRelation r : neo4jMethodNodeRepository.findCallersWithRelation(nodeId)) {
@@ -1625,6 +1676,21 @@ public class KnowledgeGraphController {
             for (Map<String, Object> row : crossServiceFactReader.remoteCallers(nodeId)) {
                 links.add(remoteLink(row));
             }
+        }
+        // 跨层（前后端）入边：
+        // 后端方法 ← 它的 HTTP 入口 ← 前端调用点（CALLS_BACKEND）
+        for (Neo4jApiClientNodeRepository.ApiClientCallerRow row : neo4jApiClientNodeRepository.findApiClientsCallingEntryMethod(nodeId)) {
+            links.add(new GraphLink(row.id(), "CALLS_BACKEND", null, "CALLS_BACKEND", null,
+                    row.confidence(), null, false));
+        }
+        // 后端入口 ← 前端调用点（起点/当前节点就是入口时）
+        for (Neo4jApiClientNodeRepository.FrontendCallerRow row : neo4jApiClientNodeRepository.findFrontendCallersByEntryIds(List.of(nodeId))) {
+            links.add(new GraphLink(row.apiClientId(), "CALLS_BACKEND", null, "CALLS_BACKEND", null,
+                    row.confidence(), null, false));
+        }
+        // 前端调用点 ← 前端组件（INVOKES）
+        for (ComponentNode c : neo4jComponentNodeRepository.findComponentsInvokingClient(nodeId)) {
+            links.add(new GraphLink(c.getComponentId(), "INVOKES", null, "INVOKES", null, null, null, false));
         }
         return links;
     }
@@ -1656,8 +1722,64 @@ public class KnowledgeGraphController {
             .build();
     }
 
-    private static GraphEdge edgeOf(GraphLink link, String source, String target, boolean isCycleEdge) {
-        return GraphEdge.builder()
+    /** 非方法节点（ApiClient / EntryPoint / Component）入图；不认识返回 false，遍历停止。 */
+    private boolean addCrossLayerNode(String nodeId, int depth, String incomingCallType, XsContext xs, List<GraphNode> nodes) {
+        // ApiClient：前端调用点（url / 源文件 / 组件归属）
+        Optional<ApiClientNode> client = neo4jApiClientNodeRepository.findById(nodeId);
+        if (client.isPresent()) {
+            ApiClientNode a = client.get();
+            nodes.add(GraphNode.builder()
+                .id(a.getApiClientId())
+                .name(a.getUrl())
+                .className(a.getSourceFile())
+                .depth(depth)
+                .inCycle(false)
+                .callType(incomingCallType)
+                .projectPath(a.getProjectPath())
+                .language(a.getLanguage())
+                .nodeType("ApiClient")
+                .build());
+            return true;
+        }
+        // EntryPoint：后端入口（下游可继续到入口方法）
+        Optional<EntryPointNode> entry = neo4jEntryPointNodeRepository.findByEntryId(nodeId);
+        if (entry.isPresent()) {
+            EntryPointNode e = entry.get();
+            nodes.add(GraphNode.builder()
+                .id(e.getEntryId())
+                .name(e.getEntryKey())
+                .className(e.getEntryType())
+                .depth(depth)
+                .inCycle(false)
+                .callType(incomingCallType)
+                .projectPath(e.getProjectPath())
+                .serviceName(e.getMicroService() != null ? e.getMicroService() : e.getServiceName())
+                .language(e.getLanguage())
+                .nodeType("EntryPoint")
+                .build());
+            return true;
+        }
+        // Component：前端组件/页面（上游终点）
+        Optional<ComponentNode> component = neo4jComponentNodeRepository.findById(nodeId);
+        if (component.isPresent()) {
+            ComponentNode c = component.get();
+            nodes.add(GraphNode.builder()
+                .id(c.getComponentId())
+                .name(c.getComponentName())
+                .className(c.getFilePath())
+                .depth(depth)
+                .inCycle(false)
+                .callType(incomingCallType)
+                .projectPath(c.getProjectPath())
+                .language(c.getLanguage())
+                .nodeType("Component")
+                .build());
+            return true;
+        }
+        return false;
+    }
+
+    private static GraphEdge edgeOf(GraphLink link, String source, String target, boolean isCycleEdge) {        return GraphEdge.builder()
             .source(source)
             .target(target)
             .callType(link.callType())
@@ -4022,10 +4144,12 @@ public class KnowledgeGraphController {
             }
             int entryCount = 0;
             Map<String, Integer> entriesByService = new LinkedHashMap<>();
+            List<EntryPointNode> allAffectedEntries = new ArrayList<>();
             for (Map.Entry<String, Set<String>> e : idsByPath.entrySet()) {
                 // 同一个方法可能既有 HTTP 入口又登记了机机接口契约（提供方实现共享 API）：受影响的是同一个端点，按方法去重
                 List<EntryPointNode> entries = neo4jEntryPointNodeRepository
                         .findByMethodNodeIds(e.getKey(), new ArrayList<>(e.getValue()));
+                allAffectedEntries.addAll(entries);
                 int n = (int) entries.stream()
                         .map(ep -> ep.getMethodNodeId() != null ? ep.getMethodNodeId() : ep.getEntryId())
                         .distinct().count();
@@ -4034,6 +4158,20 @@ public class KnowledgeGraphController {
             }
             result.put("affectedEntryPoints", entryCount);
             result.put("affectedEntryPointsByService", entriesByService);
+
+            // 受影响前端调用点（CALLS_BACKEND 反向）：改后端接口，前端页面自然带出
+            List<String> affectedEntryIds = allAffectedEntries.stream()
+                    .map(EntryPointNode::getEntryId).filter(Objects::nonNull).distinct().toList();
+            List<Neo4jApiClientNodeRepository.FrontendCallerRow> affectedFrontendCallers = affectedEntryIds.isEmpty() ? List.of()
+                    : neo4jApiClientNodeRepository.findFrontendCallersByEntryIds(affectedEntryIds);
+            Set<String> affectedFrontendComponents = new LinkedHashSet<>();
+            for (Neo4jApiClientNodeRepository.FrontendCallerRow row : affectedFrontendCallers) {
+                if (row.componentName() != null && !row.componentName().isBlank()) {
+                    affectedFrontendComponents.add(row.projectPath() + " :: " + row.componentName());
+                }
+            }
+            result.put("affectedFrontendCallers", affectedFrontendCallers);
+            result.put("affectedFrontendComponents", new ArrayList<>(affectedFrontendComponents));
 
             Set<String> affectedServices = new LinkedHashSet<>();
             affectedServices.add(xs.serviceOf(m.getProjectPath()));
@@ -4050,6 +4188,10 @@ public class KnowledgeGraphController {
             reasons.add("影响 " + callees.size() + " 个下游方法");
             reasons.add("被 " + callers.size() + " 个上游调用者依赖");
             reasons.add("涉及约 " + entryCount + " 个上游入口点");
+            if (!affectedFrontendCallers.isEmpty()) {
+                reasons.add("涉及 " + affectedFrontendCallers.size() + " 个前端调用点 / " + affectedFrontendComponents.size()
+                        + " 个页面组件（跨层边 CALLS_BACKEND）");
+            }
             if (remoteCallees + remoteCallers > 0) {
                 reasons.add("跨服务波及 " + remoteCallers + " 个上游方法 / " + remoteCallees + " 个下游方法（弱依赖边，"
                     + "涉及服务 " + String.join("、", affectedServices) + "）");
