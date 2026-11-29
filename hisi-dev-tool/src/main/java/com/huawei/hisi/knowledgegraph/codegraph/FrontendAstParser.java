@@ -35,12 +35,20 @@ import java.util.stream.Stream;
 @Component
 public class FrontendAstParser {
 
-    /** request.get/post/put/delete/patch<T>('<url>'|`<url>`) 与 fetch('<url>'|`<url>`) */
+    /** request.get/post/put/delete/patch<T>('<url>'|`<url>`|常量或 + 拼接) 与 axios./http./api. 同构调用 */
     private static final Pattern REQUEST_CALL = Pattern.compile(
-        "request\\.(get|post|put|delete|patch)\\s*(?:<[^>]*>)?\\s*\\(\\s*(['\"`])([^'\"`]+)\\2"
+        "(request|axios|http|api)\\.(get|post|put|delete|patch)\\s*(?:<[^>]*>)?\\s*\\(\\s*(?:"
+            + "(['\"`])([^'\"`]+)\\3"                                  // 引号字面量 / 模板
+            + "|([A-Za-z_$][\\w$]*(?:\\.[A-Za-z_$][\\w$]*)*(?:\\s*\\+\\s*(?:['\"`][^'\"`]+['\"`]|[A-Za-z_$][\\w$]*(?:\\.[A-Za-z_$][\\w$]*)*))*)"
+            + ")"
     );
+    /** fetch('<url>'|`<url>`) */
     private static final Pattern FETCH_CALL = Pattern.compile(
         "fetch\\s*\\(\\s*(['\"`])([^'\"`]+)\\1"
+    );
+    /** axios 风格的配置对象：request({ url: '…', method: 'post' }) */
+    private static final Pattern CONFIG_CALL = Pattern.compile(
+        "(request|axios|http|api)\\s*\\(\\s*\\{\\s*url\\s*:\\s*(['\"`])([^'\"`]+)\\2\\s*(?:,\\s*method\\s*:\\s*['\"]([a-zA-Z]+)['\"])?"
     );
 
     /** vue-router 路由条目：path: '...', 相邻的 component: () => import('.../Xxx.vue') */
@@ -65,13 +73,22 @@ public class FrontendAstParser {
     }
 
     /**
-     * 解析单文件源码。
+     * 解析单文件源码（只做同文件常量解析：字面量照常提取，常量引用按同文件 const 求值）。
      *
      * @param source      源码内容
      * @param projectPath 前端项目路径
      * @param sourceFile  相对/绝对源文件路径（用于节点唯一标识）
      */
     public ParseResult parseSource(String source, String projectPath, String sourceFile) {
+        return parseSource(source, projectPath, sourceFile, new TsConstantResolver(null, List.of()));
+    }
+
+    /**
+     * 解析单文件源码。
+     *
+     * @param resolver 项目级常量解析器（可 null：常量不解析，只提取字面量）
+     */
+    public ParseResult parseSource(String source, String projectPath, String sourceFile, TsConstantResolver resolver) {
         List<ApiClientNode> apiClients = new ArrayList<>();
         List<FrontendRoute> routes = new ArrayList<>();
         List<ComponentNode> components = new ArrayList<>();
@@ -80,12 +97,13 @@ public class FrontendAstParser {
             return new ParseResult(apiClients, routes, components);
         }
 
-        // 1. ApiClient：request.* 调用
+        // 1. ApiClient：request.* / axios.* / http.* / api.* / fetch / 配置对象
         String componentName = deriveComponentName(sourceFile);
         Matcher req = REQUEST_CALL.matcher(source);
         while (req.find()) {
-            String method = req.group(1).toUpperCase();
-            String url = req.group(3);
+            String method = req.group(2).toUpperCase();
+            String rawUrl = req.group(4) != null ? req.group(4) : req.group(5);
+            String url = resolveUrl(rawUrl, source, sourceFile, req.start(), resolver);
             apiClients.add(ApiClientNode.builder()
                 .apiClientId(ApiClientNode.generateApiClientId(projectPath, sourceFile, method, url))
                 .method(method)
@@ -99,10 +117,25 @@ public class FrontendAstParser {
         // 1b. ApiClient：fetch 调用（默认 GET）
         Matcher fetch = FETCH_CALL.matcher(source);
         while (fetch.find()) {
-            String url = fetch.group(2);
+            String url = resolveUrl(fetch.group(2), source, sourceFile, fetch.start(), resolver);
             apiClients.add(ApiClientNode.builder()
                 .apiClientId(ApiClientNode.generateApiClientId(projectPath, sourceFile, "GET", url))
                 .method("GET")
+                .url(url)
+                .sourceFile(sourceFile)
+                .componentName(componentName)
+                .projectPath(projectPath)
+                .language("typescript")
+                .build());
+        }
+        // 1c. ApiClient：配置对象风格 request({ url: '…', method: 'post' })
+        Matcher config = CONFIG_CALL.matcher(source);
+        while (config.find()) {
+            String method = config.group(4) == null ? "GET" : config.group(4).toUpperCase();
+            String url = resolveUrl(config.group(3), source, sourceFile, config.start(), resolver);
+            apiClients.add(ApiClientNode.builder()
+                .apiClientId(ApiClientNode.generateApiClientId(projectPath, sourceFile, method, url))
+                .method(method)
                 .url(url)
                 .sourceFile(sourceFile)
                 .componentName(componentName)
@@ -185,9 +218,20 @@ public class FrontendAstParser {
         return base;
     }
 
+    /** URL 里的常量引用（USER_URL / API_BASE + '/x' / `${API_BASE}/x`）换成真实值；没有解析器或解不出保持原样。 */
+    private static String resolveUrl(String url, String source, String sourceFile, int matchStart, TsConstantResolver resolver) {
+        if (resolver == null || url == null) return url;
+        try {
+            int line = source.substring(0, matchStart).split("\\R", -1).length;
+            return resolver.resolveUrl(url, sourceFile, source, line);
+        } catch (Exception e) {
+            return url;
+        }
+    }
+
     /**
-     * 遍历前端项目目录，解析所有 {@code .ts}/{@code .vue} 源文件，
-     * 聚合出 ApiClient 节点与 FrontendRoute 中间结构。
+     * 遍历前端项目目录，解析所有 {@code .ts/.tsx/.js/.jsx/.vue} 源文件，
+     * 聚合出 ApiClient 节点与 FrontendRoute 中间结构。常量解析跨文件（import 追踪）。
      *
      * @param directoryPath 前端项目根目录
      * @param projectPath   前端项目路径（用于节点唯一标识）
@@ -220,9 +264,14 @@ public class FrontendAstParser {
                         }
                     }
                     String name = p.getFileName().toString();
-                    return name.endsWith(".ts") || name.endsWith(".vue");
+                    return name.endsWith(".ts") || name.endsWith(".tsx") || name.endsWith(".js")
+                            || name.endsWith(".jsx") || name.endsWith(".vue");
                 })
                 .toList();
+            List<String> sourceFiles = files.stream()
+                    .map(f -> root.relativize(f).toString().replace('\\', '/'))
+                    .toList();
+            TsConstantResolver resolver = new TsConstantResolver(root, sourceFiles);
             for (Path file : files) {
                 String source;
                 try {
@@ -232,7 +281,7 @@ public class FrontendAstParser {
                     continue;
                 }
                 String sourceFile = root.relativize(file).toString().replace('\\', '/');
-                ParseResult r = parseSource(source, projectPath, sourceFile);
+                ParseResult r = parseSource(source, projectPath, sourceFile, resolver);
                 apiClients.addAll(r.apiClients());
                 routes.addAll(r.frontendRoutes());
                 components.addAll(r.components());
