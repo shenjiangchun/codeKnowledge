@@ -158,7 +158,11 @@ public class UnifiedTextService {
                 // 用 2x max_tokens 重试一次（不走外层重试循环，因为不是错误，只是截断）
                 if (isFinishReasonLength(response.getBody()) && config.getMaxTokens() < 2048) {
                     log.warn("[TextModel] finish_reason=length, 以 max_tokens={} 重试一次", config.getMaxTokens() * 2);
-                    result = retryWithMoreTokens(prompt, config.getMaxTokens() * 2);
+                    String longer = retryWithMoreTokens(prompt, config.getMaxTokens() * 2);
+                    // 重试可能超时返回 null——保留首轮已经拿到的有效结果，而不是覆盖成 null
+                    if (longer != null) {
+                        result = longer;
+                    }
                 }
 
                 return result;

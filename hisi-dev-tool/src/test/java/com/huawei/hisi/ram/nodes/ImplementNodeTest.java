@@ -28,6 +28,8 @@ class ImplementNodeTest {
 
     @Mock
     private ImplementLlmClient llmClient;
+    @Mock
+    private CheckpointReader checkpointReader;
 
     private SchemaValidator schemaValidator;
     private ImplementNode implementNode;
@@ -35,7 +37,7 @@ class ImplementNodeTest {
     @BeforeEach
     void setUp() {
         schemaValidator = new SchemaValidator();
-        implementNode = new ImplementNode(llmClient, schemaValidator);
+        implementNode = new ImplementNode(llmClient, schemaValidator, checkpointReader);
     }
 
     private Map<String, Object> validDraft() {
@@ -117,5 +119,18 @@ class ImplementNodeTest {
         ArgumentCaptor<String> modelCaptor = ArgumentCaptor.forClass(String.class);
         verify(llmClient).draft(any(), anyList(), modelCaptor.capture());
         assertThat(modelCaptor.getValue()).isNull();
+    }
+
+    @Test
+    @DisplayName("assembleInput 从 clarify 检查点补 acceptance_criteria（管道输入里没有它）")
+    void implement_assembleInputCarriesAcceptanceCriteria() {
+        when(checkpointReader.latestOutput(9L, "clarify"))
+                .thenReturn(Map.of("intent", "X", "acceptance_criteria", List.of("AC1")));
+
+        Map<String, Object> merged = implementNode.assembleInput(9L,
+                Map.of("methods_to_modify", List.of("M1")));
+
+        assertThat(merged).containsEntry("methods_to_modify", List.of("M1"));
+        assertThat(merged.get("acceptance_criteria")).isEqualTo(List.of("AC1"));
     }
 }

@@ -2,6 +2,7 @@ package com.huawei.hisi.ram.nodes;
 
 import com.huawei.hisi.ram.contract.SchemaValidator;
 import com.huawei.hisi.ram.contract.ValidationResult;
+import com.huawei.hisi.workflow.CheckpointAwareNode;
 import com.huawei.hisi.workflow.DagNode;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
@@ -27,17 +28,22 @@ import java.util.LinkedHashSet;
  *     <li>{@code impact_validation_passed} — impact.validation.passed is true.</li>
  *     <li>{@code change_coverage_ratio} — ratio of methods_to_modify covered by api/state/data changes.</li>
  * </ol>
+ *
+ * <p>DagExecutor 是纯管道，verify 的真实输入由 {@link VerifyInputAssembler} 从检查点装配
+ * （见 {@link #assembleInput}）——否则六个检查全部在空输入上恒真通过。
  */
 @Slf4j
 @Component
-public class VerifyNode implements DagNode {
+public class VerifyNode implements DagNode, CheckpointAwareNode {
 
     private static final String SCHEMA_NAME = "verify.output";
 
     private final SchemaValidator schemaValidator;
+    private final VerifyInputAssembler inputAssembler;
 
-    public VerifyNode(SchemaValidator schemaValidator) {
+    public VerifyNode(SchemaValidator schemaValidator, VerifyInputAssembler inputAssembler) {
         this.schemaValidator = schemaValidator;
+        this.inputAssembler = inputAssembler;
     }
 
     @Override
@@ -48,6 +54,11 @@ public class VerifyNode implements DagNode {
     @Override
     public String agentId() {
         return "verify-v1";
+    }
+
+    @Override
+    public Map<String, Object> assembleInput(long sessionId, Map<String, Object> previousOutput) {
+        return inputAssembler.assemble(sessionId, previousOutput);
     }
 
     @Override

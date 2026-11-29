@@ -102,6 +102,14 @@ public class DagExecutor {
 
             Map<String, Object> input = previousOutput;
 
+            // 需要跨节点取数的节点（verify 要 impact/implement/intent 并集、implement 要
+            // clarify 的 acceptance_criteria）：按会话检查点重新装配真实输入，替代纯管道语义
+            if (node instanceof CheckpointAwareNode aware) {
+                input = aware.assembleInput(sessionId, input);
+                log.info("[DagExecutor] sid={} node={} checkpoint-aware input assembled keys={}",
+                        sessionId, node.name(), input.keySet());
+            }
+
             // Inject rejection feedback into input if the user rejected this node's
             // prior output. This changes the inputsHash → forces cache miss → re-execute.
             String feedback = findRejectionFeedback(sessionEvents, node.name());
@@ -362,7 +370,10 @@ public class DagExecutor {
             if (payload == null) continue;
             if (!nodeName.equals(payload.get("nodeName"))) continue;
 
-            if (ev.getType() == EventType.HITL_RES) return true;
+            if (ev.getType() == EventType.HITL_RES) {
+                // reject 不等于确认：即使没写反馈也要让节点重跑（findRejectionFeedback 注入固定提示）
+                return !"reject".equals(payload.get("action"));
+            }
             if (ev.getType() == EventType.CHECKPOINT) {
                 // 用户编辑后提交的那份输出本身就是一次确认，不必再让人确认一遍自己改过的内容
                 return Boolean.TRUE.equals(payload.get("edited"));
@@ -384,7 +395,8 @@ public class DagExecutor {
             if (payload == null || !nodeName.equals(payload.get("nodeName"))) continue;
             if ("reject".equals(payload.get("action"))) {
                 Object fb = payload.get("feedback");
-                return fb instanceof String s ? s : null;
+                // 无反馈的驳回也要改变输入哈希强制重跑，否则缓存命中=驳回被静默吞掉
+                return fb instanceof String s && !s.isBlank() ? s : "用户驳回了该输出但未说明原因";
             }
             return null; // approved or edit — no feedback injection
         }

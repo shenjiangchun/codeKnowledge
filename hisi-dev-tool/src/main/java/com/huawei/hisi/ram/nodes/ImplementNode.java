@@ -2,11 +2,13 @@ package com.huawei.hisi.ram.nodes;
 
 import com.huawei.hisi.ram.contract.SchemaValidator;
 import com.huawei.hisi.ram.contract.ValidationResult;
+import com.huawei.hisi.workflow.CheckpointAwareNode;
 import com.huawei.hisi.workflow.DagNode;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -25,16 +27,19 @@ import java.util.Map;
  */
 @Slf4j
 @Component
-public class ImplementNode implements DagNode {
+public class ImplementNode implements DagNode, CheckpointAwareNode {
 
     private static final String SCHEMA_NAME = "implement.output";
 
     private final ImplementLlmClient llmClient;
     private final SchemaValidator schemaValidator;
+    private final CheckpointReader checkpointReader;
 
-    public ImplementNode(ImplementLlmClient llmClient, SchemaValidator schemaValidator) {
+    public ImplementNode(ImplementLlmClient llmClient, SchemaValidator schemaValidator,
+                         CheckpointReader checkpointReader) {
         this.llmClient = llmClient;
         this.schemaValidator = schemaValidator;
+        this.checkpointReader = checkpointReader;
     }
 
     @Override
@@ -45,6 +50,17 @@ public class ImplementNode implements DagNode {
     @Override
     public String agentId() {
         return "implement-v1";
+    }
+
+    @Override
+    public Map<String, Object> assembleInput(long sessionId, Map<String, Object> previousOutput) {
+        // 管道输入（impact 输出）里没有 acceptance_criteria——从 clarify 检查点补进来
+        Map<String, Object> merged = new LinkedHashMap<>(previousOutput == null ? Map.of() : previousOutput);
+        Map<String, Object> clarify = checkpointReader.latestOutput(sessionId, "clarify");
+        if (clarify != null) {
+            merged.put("acceptance_criteria", clarify.get("acceptance_criteria"));
+        }
+        return merged;
     }
 
     @Override

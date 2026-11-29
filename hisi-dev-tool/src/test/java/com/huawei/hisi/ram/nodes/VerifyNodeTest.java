@@ -5,6 +5,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.util.List;
@@ -18,11 +19,13 @@ class VerifyNodeTest {
 
     private SchemaValidator schemaValidator;
     private VerifyNode verifyNode;
+    @Mock
+    private VerifyInputAssembler inputAssembler;
 
     @BeforeEach
     void setUp() {
         schemaValidator = new SchemaValidator();
-        verifyNode = new VerifyNode(schemaValidator);
+        verifyNode = new VerifyNode(schemaValidator, inputAssembler);
     }
 
     private Map<String, Object> implementWith(List<String> steps,
