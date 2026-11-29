@@ -100,12 +100,13 @@
             >
               术语配置
             </el-button>
-            <!-- 构建前后端完整图谱按钮 -->
+            <!-- 前端→后端跨层匹配：建图后自动局部重连、0 点全局重算，按钮只做一次性手动全局重算 -->
             <el-button
               type="success"
-              @click="showBindingDialog = true"
+              :loading="relinkingFb"
+              @click="relinkFrontendBackend"
             >
-              构建前后端完整图谱
+              重算前后端关联
             </el-button>
             <!-- KG 路径诊断按钮 -->
             <el-button
@@ -554,12 +555,6 @@
       </template>
     </el-dialog>
 
-    <!-- 构建前后端完整图谱（绑定管理）对话框 -->
-    <BindingManagerDialog
-      v-model="showBindingDialog"
-      :projects="projects"
-      @built="handleBindingBuilt"
-    />
   </div>
 </template>
 
@@ -586,7 +581,6 @@ import CrossServiceBridgeTab from './components/CrossServiceBridgeTab.vue'
 import GraphExplorerTab from './components/GraphExplorerTab.vue'
 import DashboardPanel from './components/DashboardPanel.vue'
 import GenerationCenterPanel from './components/GenerationCenterPanel.vue'
-import BindingManagerDialog from './components/BindingManagerDialog.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -1249,10 +1243,23 @@ function handleViewCallChain(result: VectorSearchResult) {
 
 // ==================== 术语管理 ====================
 const showGlossaryDialog = ref(false)
-const showBindingDialog = ref(false)
-const handleBindingBuilt = (_result: unknown) => {
-  // 构建完成后刷新图谱状态（前端节点已入库）
-  loadGraphStatus()
+const relinkingFb = ref(false)
+const relinkFrontendBackend = async () => {
+  relinkingFb.value = true
+  try {
+    const resp = await knowledgeGraphApi.relinkFrontendBackend()
+    const data = resp as unknown as Record<string, unknown>
+    const byConfidence = (data.byConfidence ?? {}) as Record<string, number>
+    ElMessage.success(
+      `前后端关联重算完成：匹配 ${String(data.matched ?? 0)} 条` +
+        (Object.keys(byConfidence).length ? `（${Object.entries(byConfidence).map(([k, v]) => `${k} ${v}`).join('，')}）` : ''),
+    )
+    loadGraphStatus()
+  } catch {
+    ElMessage.error('前后端关联重算失败')
+  } finally {
+    relinkingFb.value = false
+  }
 }
 const glossaryTerms = ref<GlossaryTerm[]>([])
 const glossaryLoading = ref(false)

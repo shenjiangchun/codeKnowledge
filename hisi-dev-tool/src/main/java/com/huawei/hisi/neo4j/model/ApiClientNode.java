@@ -13,7 +13,7 @@ import org.springframework.data.neo4j.core.schema.Property;
  * 表示前端代码中对后端接口的一次 HTTP 调用（axios request / fetch）。
  *
  * <p>由 {@code FrontendAstParser} 扫描前端源码提取，作为「前端组件 → 后端接口」
- * 跨层关系的中间节点：{@code Component -[:INVOKES]-> ApiClient -[:INVOKES_API]-> EntryPoint}。</p>
+ * 跨层关系的中间节点：{@code Component -[:INVOKES]-> ApiClient -[:CALLS_BACKEND]-> EntryPoint}。</p>
  *
  * <p>apiClientId = projectPath + ":" + sourceFile + ":" + method + " " + url，
  * 保证同一文件内同一 URL+方法 的调用点唯一。</p>

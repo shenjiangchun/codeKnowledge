@@ -169,18 +169,6 @@ public class SQLiteSchemaInitializer {
 
         jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_glossary_project ON glossary_term(project_path)");
 
-        jdbcTemplate.execute("""
-            CREATE TABLE IF NOT EXISTS kg_project_binding (
-                id            INTEGER PRIMARY KEY AUTOINCREMENT,
-                backend_path  VARCHAR(500) NOT NULL,
-                frontend_path VARCHAR(500) NOT NULL,
-                created_at    INTEGER DEFAULT (strftime('%s','now')),
-                updated_at    INTEGER DEFAULT (strftime('%s','now')),
-                UNIQUE(backend_path, frontend_path)
-            )
-            """);
-        log.info("[SQLite] Created kg_project_binding table");
-
         // Task 1: Add fingerprint and analysis columns to log_analysis_report
         addLogAnalysisReportColumns(jdbcTemplate);
 

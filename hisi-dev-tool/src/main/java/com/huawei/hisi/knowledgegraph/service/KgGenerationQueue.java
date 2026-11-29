@@ -46,6 +46,8 @@ public class KgGenerationQueue {
     private final GenerationTaskRepository taskRepository;
     private final com.huawei.hisi.knowledgegraph.aggregation.AggregationPipeline aggregationPipeline;
     private final CrossServiceLinkScheduler crossServiceLinkScheduler;
+    private final FrontendGraphService frontendGraphService;
+    private final FrontendBackendLinkScheduler frontendBackendLinkScheduler;
 
     private final LinkedBlockingQueue<QueueItem> queue = new LinkedBlockingQueue<>();
     private Thread consumerThread;
@@ -57,12 +59,16 @@ public class KgGenerationQueue {
                              IncrementalKnowledgeGraphBuilder incrementalBuilder,
                              GenerationTaskRepository taskRepository,
                              com.huawei.hisi.knowledgegraph.aggregation.AggregationPipeline aggregationPipeline,
-                             CrossServiceLinkScheduler crossServiceLinkScheduler) {
+                             CrossServiceLinkScheduler crossServiceLinkScheduler,
+                             FrontendGraphService frontendGraphService,
+                             FrontendBackendLinkScheduler frontendBackendLinkScheduler) {
         this.knowledgeGraphBuilder = knowledgeGraphBuilder;
         this.incrementalBuilder = incrementalBuilder;
         this.taskRepository = taskRepository;
         this.aggregationPipeline = aggregationPipeline;
         this.crossServiceLinkScheduler = crossServiceLinkScheduler;
+        this.frontendGraphService = frontendGraphService;
+        this.frontendBackendLinkScheduler = frontendBackendLinkScheduler;
     }
 
     // ==================== 内部队列项 ====================
@@ -305,11 +311,17 @@ public class KgGenerationQueue {
     }
 
     /**
-     * 处理单个项目：根据 incremental 标记分发到全量或增量构建。
+     * 处理单个项目：前端项目（有 package.json 且不是 Java 项目）走前端图构建；
+     * 其余按 incremental 标记分发到全量或增量构建。
      */
     private void processItem(QueueItem item) {
         long startTime = System.currentTimeMillis();
         taskRepository.updateStarted(item.taskId());
+
+        if (isFrontendProject(item.projectPath())) {
+            processFrontendItem(item, startTime);
+            return;
+        }
 
         // 记录构建前的最新 VECTOR 任务 id：waitForVectorCompletion 只认 id 更大的新任务，
         // 避免把上一轮的陈旧 COMPLETED 任务误当成本次结果（新任务在 @Async 线程插入，可能延迟）
@@ -349,6 +361,12 @@ public class KgGenerationQueue {
         } catch (Exception e) {
             log.warn("[KG Queue] 跨服务局部重连异常（不阻断，0 点任务会补）: {}", e.getMessage());
         }
+        // 前端 → 后端跨层边：后端入口变了，全部前端的边都要重算（不等 0 点）
+        try {
+            frontendBackendLinkScheduler.relinkFor(item.projectPath());
+        } catch (Exception e) {
+            log.warn("[KG Queue] 前后端跨层重连异常（不阻断，0 点任务会补）: {}", e.getMessage());
+        }
 
         // 等待向量生成完成（仅当需要生成向量时才等待，否则直接跳过，避免白等 ~29s）
         if (item.generateVector()) {
@@ -369,6 +387,32 @@ public class KgGenerationQueue {
         long totalTime = System.currentTimeMillis() - startTime;
         log.info("[KG Queue] Full pipeline completed: projectPath={}, totalCostMs={}",
                 item.projectPath(), totalTime);
+    }
+
+    /** 前端项目：实体化前端图（向量化异步）→ 跨层局部重连。 */
+    private void processFrontendItem(QueueItem item, long startTime) {
+        Map<String, Object> result = frontendGraphService.build(item.projectPath(), item.generateVector());
+        int apiClients = result.get("apiClients") instanceof Number n ? n.intValue() : 0;
+        taskRepository.updateCompleted(item.taskId(), 100, apiClients, apiClients, 0);
+        log.info("[KG Queue] Frontend completed: projectPath={}, costMs={}",
+                item.projectPath(), System.currentTimeMillis() - startTime);
+
+        try {
+            frontendBackendLinkScheduler.relinkFor(item.projectPath());
+        } catch (Exception e) {
+            log.warn("[KG Queue] 前端跨层重连异常（不阻断，0 点任务会补）: {}", e.getMessage());
+        }
+        log.info("[KG Queue] Full pipeline completed: projectPath={}, totalCostMs={}",
+                item.projectPath(), System.currentTimeMillis() - startTime);
+    }
+
+    /** 有 package.json 且不是 Java 项目 → 前端项目。 */
+    private boolean isFrontendProject(String projectPath) {
+        File dir = new File(projectPath);
+        boolean hasPackageJson = new File(dir, "package.json").isFile();
+        boolean isJava = new File(dir, "src/main/java").isDirectory()
+                || new File(dir, "pom.xml").isFile() || new File(dir, "build.gradle").isFile();
+        return hasPackageJson && !isJava;
     }
 
     /**

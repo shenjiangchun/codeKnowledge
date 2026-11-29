@@ -1,87 +1,145 @@
 package com.huawei.hisi.knowledgegraph.link;
 
-import com.huawei.hisi.neo4j.model.ApiClientNode;
-import com.huawei.hisi.neo4j.model.EntryPointNode;
+import com.huawei.hisi.knowledgegraph.link.FrontendBackendMatcher.Client;
+import com.huawei.hisi.knowledgegraph.link.FrontendBackendMatcher.Entry;
+import com.huawei.hisi.knowledgegraph.link.FrontendBackendMatcher.Match;
 import com.huawei.hisi.neo4j.repository.Neo4jApiClientNodeRepository;
-import com.huawei.hisi.neo4j.repository.Neo4jEntryPointNodeRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
- * 前端→后端 跨层链接器（独立链接阶段）。
+ * 前端 → 后端 跨层弱依赖边的重算：ApiClient × 全部后端 HTTP 入口，分层匹配落 {@code CALLS_BACKEND}。
  *
- * <p>当前端图（ApiClient 节点，projectPath=前端实际目录）与后端图
- * （EntryPoint 节点，projectPath=后端目录）均建图完成后，本链接器执行
- * 静态 URL 匹配：将前端 {@code ApiClient.url} 与后端 {@code EntryPoint.entryKey}
- * 归一化后按「HTTP 方法 + 路径」比对，命中则建立
- * {@code ApiClient -[:INVOKES_API]-> EntryPoint} 跨层边。</p>
- *
- * <p>同构 {@link CrossServiceLinker}：作为独立步骤可增量重跑，不触发前后端图
- * 的全量重建。后端图重建后（EntryPoint nodeId 变化），重跑本链接器即可刷新跨层边。</p>
+ * <p>不再是「绑定」（配对记录 + 手动触发 + 单后端精确对单）：任何前端项目与任何后端项目都能匹配，
+ * 同路径多后端全部落库标 AMBIGUOUS，没对上的落占位边标 UNRESOLVED。删与写同一事务，写数对账。
+ * 每天 0 点全局重算；前端建图 / 后端建图完成后局部重算（后端变了要全局重算全部前端）。
  */
 @Component
 @RequiredArgsConstructor
 @Slf4j
 public class FrontendBackendLinker {
 
+    private final FrontendBackendFactReader factReader;
     private final Neo4jApiClientNodeRepository apiClientNodeRepository;
-    private final Neo4jEntryPointNodeRepository entryPointNodeRepository;
+    private final CrossServiceFactReader crossServiceFactReader;
 
-    /**
-     * 执行跨层链接。
-     *
-     * @param frontendProjectPath 前端项目路径（ApiClient.projectPath）
-     * @param backendProjectPaths 后端项目路径列表（EntryPoint.projectPath）
-     * @return 建立的 INVOKES_API 边数量
-     */
-    public int link(String frontendProjectPath, List<String> backendProjectPaths) {
-        if (frontendProjectPath == null || frontendProjectPath.isBlank()) {
-            log.warn("[FrontendBackendLinker] 前端 projectPath 为空，跳过链接");
-            return 0;
-        }
-        if (backendProjectPaths == null || backendProjectPaths.isEmpty()) {
-            log.warn("[FrontendBackendLinker] 后端 projectPaths 为空，跳过链接");
-            return 0;
-        }
+    /** 一次重算的结果。 */
+    public record Result(int matched, int unresolved, int degraded, int stale, int deleted,
+                         Map<String, Integer> byConfidence) {
+    }
 
-        List<ApiClientNode> apiClients = apiClientNodeRepository.findByProjectPath(frontendProjectPath);
-        List<EntryPointNode> entryPoints = entryPointNodeRepository.findByProjectPathsAndEntryType(backendProjectPaths, "HTTP");
-        log.info("[FrontendBackendLinker] 前端 ApiClient={} 后端 HTTP EntryPoint={}", apiClients.size(), entryPoints.size());
-
-        // 建立后端 entryKey 归一化索引：normalizedPath -> EntryPoint（同路径可能多条 HTTP 方法，按 method 区分）
-        Map<String, EntryPointNode> backendIndex = new LinkedHashMap<>();
-        for (EntryPointNode ep : entryPoints) {
-            String norm = UrlNormalizer.normalizeEntryKey(ep.getEntryKey());
-            backendIndex.putIfAbsent(norm, ep);
+    /** 全局或按前端项目范围重算。 */
+    @Transactional(transactionManager = "neo4jTransactionManager")
+    public Result relink(List<String> onlyFrontendProjects) {
+        boolean global = onlyFrontendProjects == null || onlyFrontendProjects.isEmpty();
+        List<Map<String, Object>> clients;
+        List<Map<String, Object>> entries;
+        try {
+            clients = factReader.apiClients(global ? List.of() : onlyFrontendProjects);
+            entries = factReader.httpEntryPoints();
+        } catch (Exception e) {
+            throw new IllegalStateException("读取前后端事实失败: " + e.getMessage(), e);
         }
 
-        List<Map<String, Object>> relations = new ArrayList<>();
-        for (ApiClientNode client : apiClients) {
-            String normPath = UrlNormalizer.normalizeFrontendUrl(client.getUrl());
-            String method = client.getMethod() == null ? "GET" : client.getMethod().toUpperCase();
-            String key = method + " " + normPath;
-            EntryPointNode matched = backendIndex.get(key);
-            if (matched != null) {
-                Map<String, Object> rel = new LinkedHashMap<>();
-                rel.put("apiClientId", client.getApiClientId());
-                rel.put("entryId", matched.getEntryId());
-                rel.put("method", method);
-                relations.add(rel);
+        List<Client> clientFacts = clients.stream().map(r -> new Client(
+                str(r.get("id")), str(r.get("method")), str(r.get("url")),
+                str(r.get("projectPath")), str(r.get("sourceFile")))).toList();
+        List<Entry> entryFacts = entries.stream().map(r -> new Entry(
+                str(r.get("entryId")), str(r.get("httpMethod")), str(r.get("path")),
+                str(r.get("projectPath")), str(r.get("serviceName")))).toList();
+
+        FrontendBackendMatcher.Outcome outcome = FrontendBackendMatcher.match(clientFacts, entryFacts);
+        List<Match> matches = outcome.matches();
+        int[] hits = outcome.hitCountPerClient();
+
+        // 落库前对账：ApiClient 节点必须真实存在（提供方 EntryPoint 是 match 的候选，必然存在）
+        Set<String> existingClients = new HashSet<>(apiClientNodeRepository.existingApiClientIds(
+                clientFacts.stream().map(Client::id).filter(s -> !s.isEmpty()).distinct().toList()));
+
+        long deleted;
+        if (global) {
+            deleted = factReader.callBackendStats().stream()
+                    .mapToLong(r -> ((Number) r.get("count")).longValue()).sum();
+            apiClientNodeRepository.deleteAllCallsBackend();
+        } else {
+            deleted = apiClientNodeRepository.deleteCallsBackendByFrontendProjects(onlyFrontendProjects);
+        }
+        apiClientNodeRepository.deleteOrphanExternalUrlEntries();
+
+        List<Map<String, Object>> resolvedRows = new ArrayList<>();
+        List<Map<String, Object>> unresolvedRows = new ArrayList<>();
+        int degraded = 0, stale = 0, offset = 0;
+        for (int i = 0; i < clientFacts.size(); i++) {
+            Client c = clientFacts.get(i);
+            int n = hits[i];
+            if (!existingClients.contains(c.id())) {
+                stale += 1;
+                offset += n;
+                continue;
             }
+            if (n == 0) {
+                unresolvedRows.add(unresolvedRow(c));
+                continue;
+            }
+            for (int j = offset; j < offset + n; j++) {
+                Match m = matches.get(j);
+                Map<String, Object> row = new LinkedHashMap<>();
+                row.put("apiClientId", m.clientId());
+                row.put("entryId", m.entryId());
+                row.put("method", m.method());
+                row.put("confidence", m.confidence());
+                row.put("evidence", m.evidence());
+                resolvedRows.add(row);
+            }
+            offset += n;
         }
 
-        // 重跑前先清理旧的 INVOKES_API 边（幂等重跑：无论本次命中多少，都先清旧边）
-        apiClientNodeRepository.deleteInvokesApiRelationsByProjectPath(frontendProjectPath);
-        if (!relations.isEmpty()) {
-            apiClientNodeRepository.createInvokesApiRelations(relations);
+        long writtenResolved = resolvedRows.isEmpty() ? 0 : apiClientNodeRepository.createCallsBackendRelations(resolvedRows);
+        long writtenUnresolved = unresolvedRows.isEmpty() ? 0 : apiClientNodeRepository.createUnresolvedCallsBackend(unresolvedRows);
+        if (writtenResolved != resolvedRows.size() || writtenUnresolved != unresolvedRows.size()) {
+            throw new IllegalStateException("跨层边写入数与预期不一致: resolved " + writtenResolved + "/" + resolvedRows.size()
+                    + ", unresolved " + writtenUnresolved + "/" + unresolvedRows.size());
         }
-        log.info("[FrontendBackendLinker] 跨层链接完成，命中 {}/{} 个 ApiClient", relations.size(), apiClients.size());
-        return relations.size();
+
+        Map<String, Integer> byConfidence = new LinkedHashMap<>();
+        for (Map<String, Object> row : resolvedRows) {
+            byConfidence.merge(str(row.get("confidence")), 1, Integer::sum);
+        }
+        byConfidence.put(FrontendBackendMatcher.UNRESOLVED, unresolvedRows.size());
+        log.info("[FbLink] relink scope={} clients={} endpoints={} → matched={} (EXACT={} INFERRED={} AMBIGUOUS={}) "
+                        + "unresolved={} degraded={} stale={} deleted={}",
+                global ? "all" : onlyFrontendProjects, clientFacts.size(), entryFacts.size(), resolvedRows.size(),
+                byConfidence.getOrDefault(FrontendBackendMatcher.EXACT, 0),
+                byConfidence.getOrDefault(FrontendBackendMatcher.INFERRED, 0),
+                byConfidence.getOrDefault(FrontendBackendMatcher.AMBIGUOUS, 0),
+                unresolvedRows.size(), degraded, stale, deleted);
+        return new Result(resolvedRows.size(), unresolvedRows.size(), degraded, stale, (int) deleted, byConfidence);
+    }
+
+    /** 未解析占位边：entryId 稳定（同一调用重算得到同一个占位入口）。 */
+    private static Map<String, Object> unresolvedRow(Client c) {
+        String verb = c.method() == null || c.method().isBlank() ? "GET" : c.method().toUpperCase();
+        String normalized = FrontendBackendMatcher.normPath(c.url());
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("apiClientId", c.id());
+        m.put("entryId", "external-url:" + verb + " " + normalized);
+        m.put("method", verb);
+        m.put("targetEndpoint", verb + " " + normalized);
+        m.put("evidence", "unresolved:" + verb + " " + normalized);
+        return m;
+    }
+
+    private static String str(Object o) {
+        return o == null ? "" : String.valueOf(o);
     }
 }

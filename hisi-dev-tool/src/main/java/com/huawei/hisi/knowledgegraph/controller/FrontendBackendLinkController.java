@@ -1,0 +1,49 @@
+package com.huawei.hisi.knowledgegraph.controller;
+
+import com.huawei.hisi.knowledgegraph.link.FrontendBackendFactReader;
+import com.huawei.hisi.knowledgegraph.service.FrontendBackendLinkScheduler;
+import com.huawei.hisi.knowledgegraph.util.ProjectPathResolver;
+import com.huawei.hisi.model.ApiResponse;
+import lombok.RequiredArgsConstructor;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
+
+import java.util.List;
+import java.util.Map;
+
+/**
+ * 前端 → 后端 跨层弱依赖边：手动重算与查看。日常不需要人工触发——0 点全局重算、建图后自动局部重连；
+ * 前端项目直接走 KG 建图队列（不再有「绑定」概念）。
+ */
+@RestController
+@RequestMapping("/api/knowledge-graph/frontend-backend")
+@RequiredArgsConstructor
+public class FrontendBackendLinkController {
+
+    private final FrontendBackendLinkScheduler scheduler;
+    private final FrontendBackendFactReader factReader;
+
+    /** 全局重算（同步执行，返回匹配结果摘要）。 */
+    @PostMapping("/relink")
+    public ApiResponse<Map<String, Object>> relink() {
+        return ApiResponse.success(scheduler.relinkAll("manual"));
+    }
+
+    /** 边统计：置信度分布。 */
+    @GetMapping("/stats")
+    public ApiResponse<List<Map<String, Object>>> stats() {
+        return ApiResponse.success(factReader.callBackendStats());
+    }
+
+    /** 边明细（带两端信息与置信度）；不传 projectPaths = 全部。 */
+    @GetMapping("/edges")
+    public ApiResponse<List<Map<String, Object>>> edges(
+            @RequestParam(required = false) String projectPath,
+            @RequestParam(required = false) List<String> projectPaths) {
+        List<String> paths = ProjectPathResolver.resolve(projectPath, projectPaths);
+        return ApiResponse.success(factReader.callBackendEdges(paths));
+    }
+}

@@ -602,6 +602,27 @@ export const knowledgeGraphApi = {
     return request.post<Record<string, unknown>>('/knowledge-graph/cross-service/relink', null)
   },
 
+  // ============================================================
+  // 前端 → 后端跨层弱依赖边（CALLS_BACKEND：匹配式，不再有「绑定」）
+  // ============================================================
+
+  /** 跨层边明细（前端 ApiClient × 后端 EntryPoint，带置信度）；不传 projectPaths = 全部 */
+  getFrontendBackendEdges(projectPaths?: string[]) {
+    return request.get<Array<Record<string, unknown>>>('/knowledge-graph/frontend-backend/edges', {
+      params: projectPaths && projectPaths.length > 0 ? { projectPaths } : {}
+    })
+  },
+
+  /** 跨层边统计：置信度分布 */
+  getFrontendBackendStats() {
+    return request.get<Array<{ confidence: string; count: number }>>('/knowledge-graph/frontend-backend/stats')
+  },
+
+  /** 手动全局重算（平时 0 点自动跑、建图后局部重连） */
+  relinkFrontendBackend() {
+    return request.post<Record<string, unknown>>('/knowledge-graph/frontend-backend/relink', null)
+  },
+
   /** 服务拓扑：有跨服务弱依赖边时是微服务粒度，否则退回按类名聚合 */
   getServiceTopology(projectPaths: string[]) {
     return request.get<ServiceTopology>('/v2/knowledge-graph/service-topology', {

@@ -35,7 +35,7 @@ import java.util.Set;
  * <ul>
  *   <li>{@code ROUTE_TO_COMPONENT}：FrontendRoute --componentName 字符串匹配--> Component</li>
  *   <li>{@code INVOKES}：Component -[:INVOKES]-> ApiClient</li>
- *   <li>{@code INVOKES_API}：ApiClient -[:INVOKES_API]-> EntryPoint</li>
+ *   <li>{@code CALLS_BACKEND}：ApiClient -[:CALLS_BACKEND]-> EntryPoint（匹配式跨层边，GraphEdge.confidence 带置信度）</li>
  *   <li>{@code ENTRY_TO_METHOD}：EntryPoint --methodNodeId 字符串匹配--> Method</li>
  * </ul>
  */
@@ -157,9 +157,14 @@ public class CrossLayerGraphService {
         for (Neo4jComponentNodeRepository.InvokesEdge rel : componentNodeRepository.findInvokesEdgesByProjectPaths(paths)) {
             edges.add(edge(rel.componentId(), rel.apiClientId(), "INVOKES"));
         }
-        // 5c. ApiClient -[:INVOKES_API]-> EntryPoint
-        for (Neo4jApiClientNodeRepository.InvokesApiEdge rel : apiClientNodeRepository.findInvokesApiEdgesByProjectPaths(paths)) {
-            edges.add(edge(rel.apiClientId(), rel.entryId(), "INVOKES_API"));
+        // 5c. ApiClient -[:CALLS_BACKEND]-> EntryPoint（匹配式跨层边，带置信度）
+        for (Neo4jApiClientNodeRepository.CallsBackendEdge rel : apiClientNodeRepository.findCallsBackendEdgesByProjectPaths(paths)) {
+            edges.add(GraphEdge.builder()
+                    .source(rel.apiClientId())
+                    .target(rel.entryId())
+                    .callType("CALLS_BACKEND")
+                    .confidence(rel.confidence())
+                    .build());
         }
         // 5d. EntryPoint --methodNodeId--> Method
         for (EntryPointNode e : entryPoints) {

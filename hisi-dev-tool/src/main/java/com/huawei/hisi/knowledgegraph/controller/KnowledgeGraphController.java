@@ -103,7 +103,8 @@ public class KnowledgeGraphController {
     private final ClassLayerViolationDetector classLayerViolationDetector;
     private final Neo4jClassNodeRepository neo4jClassNodeRepository;
     private final ArchitectureAnalysisService architectureAnalysisService;
-    private final com.huawei.hisi.knowledgegraph.binding.service.ProjectBindingService projectBindingService;
+    /** 跨层事实读取：CALLS_BACKEND 相连的项目（搜索范围展开用） */
+    private final com.huawei.hisi.knowledgegraph.link.FrontendBackendFactReader frontendBackendFactReader;
     /** 跨服务事实读取：服务身份、CALLS_REMOTE 出入边（调用链带出跨服务关系时用） */
     private final com.huawei.hisi.knowledgegraph.link.CrossServiceFactReader crossServiceFactReader;
 
@@ -2946,8 +2947,8 @@ public class KnowledgeGraphController {
     }
 
     /**
-     * 绑定范围展开：对每个路径调用 {@link com.huawei.hisi.knowledgegraph.binding.service.ProjectBindingService#resolve}
-     * 展开绑定组，去重合并。无绑定时退化为原路径集合。
+     * 范围展开：对每个路径调用 {@link FrontendBackendFactReader#connectedProjectPaths}（经 CALLS_BACKEND 相连的项目），
+     * 展开后去重合并。没有跨层边时退化为原路径集合。
      */
     private List<String> expandBindingScope(List<String> paths) {
         if (paths == null || paths.isEmpty()) {
@@ -2956,7 +2957,10 @@ public class KnowledgeGraphController {
         List<String> expanded = new ArrayList<>();
         Set<String> seen = new LinkedHashSet<>();
         for (String p : paths) {
-            for (String resolved : projectBindingService.resolve(p)) {
+            if (seen.add(p)) {
+                expanded.add(p);
+            }
+            for (String resolved : frontendBackendFactReader.connectedProjectPaths(List.of(p))) {
                 if (seen.add(resolved)) {
                     expanded.add(resolved);
                 }

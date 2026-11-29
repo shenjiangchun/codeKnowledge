@@ -47,13 +47,18 @@ class KgGenerationQueueTest {
     private AggregationPipeline aggregationPipeline;
     @Mock
     private CrossServiceLinkScheduler crossServiceLinkScheduler;
+    @Mock
+    private FrontendGraphService frontendGraphService;
+    @Mock
+    private FrontendBackendLinkScheduler frontendBackendLinkScheduler;
 
     private KgGenerationQueue queue;
 
     @BeforeEach
     void setUp() {
         queue = new KgGenerationQueue(knowledgeGraphBuilder, incrementalBuilder,
-                taskRepository, aggregationPipeline, crossServiceLinkScheduler);
+                taskRepository, aggregationPipeline, crossServiceLinkScheduler,
+                frontendGraphService, frontendBackendLinkScheduler);
     }
 
     @AfterEach

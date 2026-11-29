@@ -1,6 +1,5 @@
 package com.huawei.hisi.neo4j.controller;
 
-import com.huawei.hisi.knowledgegraph.binding.service.ProjectBindingService;
 import com.huawei.hisi.neo4j.model.MethodNode;
 import com.huawei.hisi.neo4j.model.SearchResult;
 import com.huawei.hisi.neo4j.model.SearchResultItem;
@@ -36,7 +35,7 @@ public class SemanticSearchController {
     private final MultiQueryHybridSearchService multiQueryHybridSearchService;
     private final Neo4jMethodNodeRepository methodNodeRepository;
     private final FrontendNodeSearchService frontendNodeSearchService;
-    private final ProjectBindingService projectBindingService;
+    private final com.huawei.hisi.knowledgegraph.link.FrontendBackendFactReader frontendBackendFactReader;
 
     /**
      * 内存中的搜索历史（按项目路径分组）
@@ -49,11 +48,11 @@ public class SemanticSearchController {
             MultiQueryHybridSearchService multiQueryHybridSearchService,
             Neo4jMethodNodeRepository methodNodeRepository,
             FrontendNodeSearchService frontendNodeSearchService,
-            ProjectBindingService projectBindingService) {
+            com.huawei.hisi.knowledgegraph.link.FrontendBackendFactReader frontendBackendFactReader) {
         this.multiQueryHybridSearchService = multiQueryHybridSearchService;
         this.methodNodeRepository = methodNodeRepository;
         this.frontendNodeSearchService = frontendNodeSearchService;
-        this.projectBindingService = projectBindingService;
+        this.frontendBackendFactReader = frontendBackendFactReader;
     }
 
     /**
@@ -264,7 +263,7 @@ public class SemanticSearchController {
     // ==================== 私有方法 ====================
 
     /**
-     * 绑定范围展开：对每个路径调用 {@link ProjectBindingService#resolve} 展开绑定组，去重合并。
+     * 范围展开：把经 CALLS_BACKEND 跨层边相连的前端项目并入搜索范围，去重合并。
      */
     private List<String> expandBindingScope(List<String> paths) {
         if (paths == null || paths.isEmpty()) {
@@ -273,7 +272,10 @@ public class SemanticSearchController {
         List<String> expanded = new ArrayList<>();
         Set<String> seen = new LinkedHashSet<>();
         for (String p : paths) {
-            for (String resolved : projectBindingService.resolve(p)) {
+            if (seen.add(p)) {
+                expanded.add(p);
+            }
+            for (String resolved : frontendBackendFactReader.connectedProjectPaths(List.of(p))) {
                 if (seen.add(resolved)) {
                     expanded.add(resolved);
                 }

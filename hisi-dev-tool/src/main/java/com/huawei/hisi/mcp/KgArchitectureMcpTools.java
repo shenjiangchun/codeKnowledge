@@ -158,7 +158,7 @@ public class KgArchitectureMcpTools {
     }
 
     @McpTool(name = "kg_api_consumers",
-            description = "查某后端接口（EntryPoint）的前端调用方列表。沿 INVOKES_API 边反向，返回调用该接口的前端 ApiClient（url/sourceFile/componentName）。用于回答「改这个后端接口会影响哪些前端组件」。需要 entryId。")
+            description = "查某后端接口（EntryPoint）的前端调用方列表。沿 CALLS_BACKEND 边反向，返回调用该接口的前端 ApiClient（url/sourceFile/componentName，带 confidence）。用于回答「改这个后端接口会影响哪些前端组件」。需要 entryId。")
     public Object kgApiConsumers(
             @McpToolParam(description = "后端入口点 ID（EntryPoint.entryId）", required = true) String entryId) {
         if (isBlank(entryId)) {
@@ -169,7 +169,7 @@ public class KgArchitectureMcpTools {
     }
 
     @McpTool(name = "kg_backend_deps",
-            description = "查某前端 ApiClient 调用的后端接口列表。沿 INVOKES_API 边正向，返回该前端调用点命中的后端 EntryPoint（entryId/entryKey/entryType）。用于回答「这个前端组件调用了哪些后端接口」。需要 apiClientId。")
+            description = "查某前端 ApiClient 调用的后端接口列表。沿 CALLS_BACKEND 边正向，返回该前端调用点命中的后端 EntryPoint（entryId/entryKey/entryType，带 confidence）。用于回答「这个前端组件调用了哪些后端接口」。需要 apiClientId。")
     public Object kgBackendDeps(
             @McpToolParam(description = "前端 API 调用点 ID（ApiClient.apiClientId）", required = true) String apiClientId) {
         if (isBlank(apiClientId)) {

@@ -301,7 +301,7 @@ public class KnowledgeGraphV2Controller {
     }
 
     /**
-     * 查某后端接口（EntryPoint）的前端调用方列表（沿 INVOKES_API 边反向）。
+     * 查某后端接口（EntryPoint）的前端调用方列表（沿 CALLS_BACKEND 边反向，带置信度）。
      * 供 MCP 工具 kg_api_consumers 直接调用。
      */
     @GetMapping("/api-consumers")
@@ -314,7 +314,7 @@ public class KnowledgeGraphV2Controller {
     }
 
     /**
-     * 查某前端 ApiClient 调用的后端接口列表（沿 INVOKES_API 边正向）。
+     * 查某前端 ApiClient 调用的后端接口列表（沿 CALLS_BACKEND 边正向，带置信度）。
      * 供 MCP 工具 kg_backend_deps 直接调用。
      */
     @GetMapping("/backend-deps")

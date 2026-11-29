@@ -29,16 +29,16 @@ public interface Neo4jApiClientNodeRepository extends Neo4jRepository<ApiClientN
     List<ApiClientNode> findByProjectPaths(@Param("projectPaths") List<String> projectPaths);
 
     /**
-     * 批量查询 ApiClient -[:INVOKES_API]-> EntryPoint 跨层边（跨层骨架图用）。
+     * 批量查询 ApiClient -[:CALLS_BACKEND]-> EntryPoint 跨层边（跨层骨架图用，带置信度）。
      */
     @Query("""
-        MATCH (a:ApiClient)-[r:INVOKES_API]->(e:EntryPoint)
+        MATCH (a:ApiClient)-[r:CALLS_BACKEND]->(e:EntryPoint)
         WHERE a.projectPath IN $projectPaths
-        RETURN a.apiClientId AS apiClientId, e.entryId AS entryId, r.method AS method
+        RETURN a.apiClientId AS apiClientId, e.entryId AS entryId, r.method AS method, r.confidence AS confidence
         """)
-    List<InvokesApiEdge> findInvokesApiEdgesByProjectPaths(@Param("projectPaths") List<String> projectPaths);
+    List<CallsBackendEdge> findCallsBackendEdgesByProjectPaths(@Param("projectPaths") List<String> projectPaths);
 
-    record InvokesApiEdge(String apiClientId, String entryId, String method) {}
+    record CallsBackendEdge(String apiClientId, String entryId, String method, String confidence) {}
 
     /**
      * 批量 MERGE 保存 API 调用点节点（幂等）。
@@ -62,46 +62,91 @@ public interface Neo4jApiClientNodeRepository extends Neo4jRepository<ApiClientN
     void detachDeleteByProjectPath(@Param("projectPath") String projectPath);
 
     /**
-     * 批量创建 ApiClient -[:INVOKES_API]-> EntryPoint 跨层边（静态 URL 匹配命中后）。
-     * 仅当 source ApiClient 与 target EntryPoint 都已落库时才建边。
+     * 查某后端 EntryPoint 的前端调用方（沿 CALLS_BACKEND 边反向，带置信度）。
+     */
+    @Query("""
+        MATCH (a:ApiClient)-[r:CALLS_BACKEND]->(e:EntryPoint {entryId: $entryId})
+        WHERE e.language IS NULL OR e.language <> 'external'
+        RETURN a.url AS url, a.sourceFile AS sourceFile, a.componentName AS componentName,
+               a.projectPath AS projectPath, r.method AS method, r.confidence AS confidence
+        """)
+    List<Map<String, Object>> findApiConsumersByEntryId(@Param("entryId") String entryId);
+
+    /**
+     * 查某前端 ApiClient 调用的后端接口（沿 CALLS_BACKEND 边正向，带置信度）。
+     */
+    @Query("""
+        MATCH (a:ApiClient {apiClientId: $apiClientId})-[r:CALLS_BACKEND]->(e:EntryPoint)
+        RETURN e.entryId AS entryId, e.entryKey AS entryKey, e.entryType AS entryType,
+               e.projectPath AS projectPath, r.method AS method, r.confidence AS confidence
+        """)
+    List<Map<String, Object>> findBackendDepsByApiClientId(@Param("apiClientId") String apiClientId);
+
+    // ==================== CALLS_BACKEND 弱依赖边（匹配式跨层关系） ====================
+
+    /**
+     * 已匹配的边。边的身份 = ApiClient × EntryPoint × 动词；两条边落到同一对节点时按置信度高的保留。
+     * 返回实际写入条数（源/目标节点不在的会被 MATCH 滤掉，调用方对账用）。
      */
     @Query("""
         UNWIND $relations AS rel
         MATCH (a:ApiClient {apiClientId: rel.apiClientId})
         MATCH (e:EntryPoint {entryId: rel.entryId})
-        MERGE (a)-[r:INVOKES_API]->(e)
-        SET r.method = rel.method
+        MERGE (a)-[r:CALLS_BACKEND {method: rel.method}]->(e)
+        SET r.confidence = rel.confidence,
+            r.evidence = rel.evidence
+        RETURN count(r) AS written
         """)
-    void createInvokesApiRelations(@Param("relations") List<Map<String, Object>> relations);
+    long createCallsBackendRelations(@Param("relations") List<Map<String, Object>> relations);
 
     /**
-     * 删除某项目下所有 ApiClient 的 INVOKES_API 边（跨层链接重跑前清理）。
+     * 没对上的调用：目标用占位 EntryPoint（language='external'），边标 UNRESOLVED，链路可见「这里调了一个对不上的接口」。
      */
     @Query("""
-        MATCH (a:ApiClient {projectPath: $projectPath})-[r:INVOKES_API]->()
-        DELETE r
+        UNWIND $relations AS rel
+        MATCH (a:ApiClient {apiClientId: rel.apiClientId})
+        MERGE (e:EntryPoint {entryId: rel.entryId})
+        ON CREATE SET e.entryType = 'EXTERNAL_URL',
+                      e.entryKey = rel.targetEndpoint,
+                      e.language = 'external',
+                      e.projectPath = 'external'
+        MERGE (a)-[r:CALLS_BACKEND {method: rel.method}]->(e)
+        SET r.confidence = 'UNRESOLVED',
+            r.evidence = rel.evidence
+        RETURN count(r) AS written
         """)
-    void deleteInvokesApiRelationsByProjectPath(@Param("projectPath") String projectPath);
+    long createUnresolvedCallsBackend(@Param("relations") List<Map<String, Object>> relations);
 
-    /**
-     * 查某后端 EntryPoint 的前端调用方（沿 INVOKES_API 边反向）。
-     * 返回前端 ApiClient 的 url / sourceFile / componentName。
-     */
-    @Query("""
-        MATCH (a:ApiClient)-[r:INVOKES_API]->(e:EntryPoint {entryId: $entryId})
-        RETURN a.url AS url, a.sourceFile AS sourceFile, a.componentName AS componentName
-        """)
-    List<Map<String, Object>> findApiConsumersByEntryId(@Param("entryId") String entryId);
+    /** 这些 apiClientId 里真实存在的（落边前对账）。 */
+    @Query("MATCH (a:ApiClient) WHERE a.apiClientId IN $ids RETURN a.apiClientId AS apiClientId")
+    List<String> existingApiClientIds(@Param("ids") List<String> ids);
 
-    /**
-     * 查某前端 ApiClient 调用的后端接口（沿 INVOKES_API 边正向）。
-     * 返回后端 EntryPoint 的 entryId / entryKey / entryType。
-     */
+    /** 删掉这些前端项目的全部跨层边，返回条数。 */
     @Query("""
-        MATCH (a:ApiClient {apiClientId: $apiClientId})-[r:INVOKES_API]->(e:EntryPoint)
-        RETURN e.entryId AS entryId, e.entryKey AS entryKey, e.entryType AS entryType
+        MATCH (a:ApiClient)-[r:CALLS_BACKEND]->()
+        WHERE a.projectPath IN $projectPaths
+        WITH collect(r) AS rels
+        FOREACH (rel IN rels | DELETE rel)
+        RETURN size(rels) AS deleted
         """)
-    List<Map<String, Object>> findBackendDepsByApiClientId(@Param("apiClientId") String apiClientId);
+    long deleteCallsBackendByFrontendProjects(@Param("projectPaths") List<String> projectPaths);
+
+    /** 全局重算：删全部跨层边。 */
+    @Query("""
+        MATCH (a:ApiClient)-[r:CALLS_BACKEND]->()
+        WITH collect(r) AS rels
+        FOREACH (rel IN rels | DELETE rel)
+        """)
+    void deleteAllCallsBackend();
+
+    /** 清掉没有入边的跨层占位入口（本模块建的 EXTERNAL_URL 占位）。 */
+    @Query("""
+        MATCH (e:EntryPoint)
+        WHERE e.entryType = 'EXTERNAL_URL' AND NOT (e)<--()
+        DELETE e
+        RETURN count(e) AS removed
+        """)
+    long deleteOrphanExternalUrlEntries();
 
     /**
      * 读取某项目下尚无 descriptionEmbedding 的 ApiClient 节点（待向量化）。

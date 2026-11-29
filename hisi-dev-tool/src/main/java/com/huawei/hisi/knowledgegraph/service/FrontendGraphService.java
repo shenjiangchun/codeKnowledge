@@ -1,67 +1,57 @@
 package com.huawei.hisi.knowledgegraph.service;
 
 import com.huawei.hisi.knowledgegraph.codegraph.FrontendAstParser;
-import com.huawei.hisi.knowledgegraph.link.FrontendBackendLinker;
 import com.huawei.hisi.knowledgegraph.vector.FrontendNodeVectorizer;
 import com.huawei.hisi.neo4j.model.ApiClientNode;
 import com.huawei.hisi.neo4j.model.ComponentNode;
 import com.huawei.hisi.neo4j.model.FrontendRouteNode;
 import com.huawei.hisi.neo4j.repository.Neo4jComponentNodeRepository;
-import com.huawei.hisi.neo4j.repository.Neo4jMethodNodeRepository;
 import com.huawei.hisi.knowledgegraph.service.storage.KnowledgeGraphStorageService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.stereotype.Component;
+import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 /**
- * 前端图编排器（绑定构建显式触发）。
+ * 前端图构建：解析前端源码实体化 ApiClient / FrontendRoute / Component + Component-[:INVOKES]->ApiClient 边。
  *
- * <p>由「构建前后端完整图谱」绑定端点显式调用，负责：</p>
- * <ol>
- *   <li>校验后端已建图、前端目录有效（{@link FrontendProjectDiscoverer}）</li>
- *   <li>扫描前端源码，提取 ApiClient / FrontendRoute 节点并落库（{@link FrontendAstParser}）</li>
- *   <li>建 Component -[:INVOKES]-> ApiClient 边</li>
- *   <li>静态 URL 匹配构建跨层 INVOKES_API 边（{@link FrontendBackendLinker}）</li>
- * </ol>
- *
- * <p>不再由后端全量建图（{@link KgGenerationQueue}）自动触发；前端目录由用户
- * 显式指定。任一步失败即抛异常，由调用方（绑定构建端点）显式返回错误。</p>
+ * <p>与「绑定」彻底解耦：前端项目与后端项目一样进 KG 建图队列，本服务只管前端自己的图；
+ * 前端→后端的关系由 {@code FrontendBackendLinker} 在建图完成后自动匹配（局部重连 + 0 点全局），
+ * 不强求先声明配对、也不限定后端数量。
+ * 向量化异步执行（不阻塞建图与重连）：生成失败不影响建图结果。
  */
-@Component
+@Service
 @RequiredArgsConstructor
 @Slf4j
-public class FrontendGraphOrchestrator {
+public class FrontendGraphService {
 
     private final FrontendProjectDiscoverer frontendProjectDiscoverer;
     private final FrontendAstParser frontendAstParser;
-    private final FrontendBackendLinker frontendBackendLinker;
     private final KnowledgeGraphStorageService storageService;
     private final Neo4jComponentNodeRepository componentNodeRepository;
-    private final Neo4jMethodNodeRepository methodNodeRepository;
     private final FrontendNodeVectorizer frontendNodeVectorizer;
 
+    private final ExecutorService vectorizationExecutor = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "fe-vectorizer");
+        t.setDaemon(true);
+        return t;
+    });
+
     /**
-     * 编排前端实体化 + 跨层链接。
+     * 构建前端图（实体化 + 组件调用边）；向量化按需异步执行。
      *
-     * @param backendProjectPath 后端项目路径（需已建图）
-     * @param frontendProjectPath 显式指定的前端项目路径（需含 package.json）
-     * @return 结构化结果（apiClients / routes / linked 计数）
-     * @throws IllegalArgumentException 后端未建图 / 前端目录无效
+     * @param frontendProjectPath 前端项目路径（需含 package.json）
+     * @param generateVector      是否生成前端节点描述向量（异步，不阻塞返回）
      */
-    public Map<String, Object> run(String backendProjectPath, String frontendProjectPath) {
-        // 1. 后端已建图校验
-        if (methodNodeRepository.countByProjectPath(backendProjectPath) == 0) {
-            throw new IllegalArgumentException("后端目录尚未建图: " + backendProjectPath);
-        }
-        // 2. 前端目录显式校验
+    public Map<String, Object> build(String frontendProjectPath, boolean generateVector) {
         frontendProjectDiscoverer.validateFrontendProject(frontendProjectPath);
 
-        // 3. 前端实体化：解析 ApiClient + FrontendRoute
         FrontendAstParser.ParseResult parseResult =
                 frontendAstParser.parseDirectory(frontendProjectPath, frontendProjectPath);
         List<ApiClientNode> apiClients = parseResult.apiClients();
@@ -76,10 +66,10 @@ public class FrontendGraphOrchestrator {
         if (!routes.isEmpty()) {
             storageService.saveFrontendRouteNodes(routes);
         }
-        log.info("[FrontendGraphOrchestrator] 前端实体化完成: frontend={}, components={}, apiClients={}, routes={}",
+        log.info("[FeGraph] 前端实体化完成: frontend={}, components={}, apiClients={}, routes={}",
                 frontendProjectPath, components.size(), apiClients.size(), routes.size());
 
-        // 4. Component -[:INVOKES]-> ApiClient 边（仅组件内直调，componentName 非 null 的）
+        // Component -[:INVOKES]-> ApiClient 边（仅组件内直调，componentName 非 null 的）
         List<Map<String, Object>> invokes = new ArrayList<>();
         for (ApiClientNode client : apiClients) {
             if (client.getComponentName() != null && !client.getComponentName().isBlank()) {
@@ -93,19 +83,22 @@ public class FrontendGraphOrchestrator {
             componentNodeRepository.createInvokesRelations(invokes);
         }
 
-        // 5. 前端节点向量化（失败不阻断，计数返回）
-        Map<String, Object> vectorization = frontendNodeVectorizer.vectorize(frontendProjectPath);
-
-        // 6. 跨层链接：静态 URL 匹配建 INVOKES_API 边
-        int linked = frontendBackendLinker.link(frontendProjectPath, List.of(backendProjectPath));
-        log.info("[FrontendGraphOrchestrator] 跨层链接完成: frontend={}, linked={}", frontendProjectPath, linked);
+        // 向量化异步：不阻塞建图与跨层重连（用户拍板 2）
+        if (generateVector) {
+            vectorizationExecutor.submit(() -> {
+                try {
+                    frontendNodeVectorizer.vectorize(frontendProjectPath);
+                } catch (Exception e) {
+                    log.warn("[FeGraph] 前端节点向量化失败（不影响建图）: {}", frontendProjectPath, e);
+                }
+            });
+        }
 
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("components", components.size());
         result.put("apiClients", apiClients.size());
         result.put("routes", routes.size());
-        result.put("linked", linked);
-        result.putAll(vectorization);
+        result.put("vectorization", generateVector ? "async" : "skipped");
         return result;
     }
 }
