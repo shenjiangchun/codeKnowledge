@@ -1016,10 +1016,10 @@ public class RpcContractScanner {
         if (decl == null) return;
         // 类级前缀 = @FeignClient(path=…) + @RequestMapping(value/path)，Feign 的 path 在前
         AnnotationExpr feign = annotation(decl, "FeignClient");
-        String feignPath = feign == null ? null : annotationString(feign, "path");
+        String feignPath = feign == null ? null : pathValue(feign, "path");
         if (feignPath != null && !feignPath.isBlank()) parts.add(0, "/" + feignPath.replaceAll("^/+|/+$", ""));
         AnnotationExpr rm = annotation(decl, "RequestMapping");
-        String p = rm == null ? null : annotationString(rm, "value", "path");
+        String p = rm == null ? null : pathValue(rm, "value", "path");
         if (p != null && !p.isBlank()) parts.add(0, "/" + p.replaceAll("^/+|/+$", ""));
         CompilationUnit cu = decl.findCompilationUnit().orElse(null);
         for (ClassOrInterfaceType parent : decl.getExtendedTypes()) {
@@ -1027,10 +1027,17 @@ public class RpcContractScanner {
         }
     }
 
+    /** 映射注解的路径值：先按编译期常量解析（UserConstants.USER_URL → "/users"），求不出按原样文本回退。 */
+    private static String pathValue(AnnotationExpr a, String... keys) {
+        List<String> resolved = JavaConstantResolver.resolveAnnotationPaths(a);
+        if (!resolved.isEmpty()) return resolved.get(0);
+        return annotationString(a, keys);
+    }
+
     static String methodMappingPath(MethodDeclaration m) {
         for (AnnotationExpr a : m.getAnnotations()) {
             if (!a.getNameAsString().endsWith("Mapping")) continue;
-            String p = annotationString(a, "value", "path");
+            String p = pathValue(a, "value", "path");
             return p == null || p.isBlank() ? "" : "/" + p.replaceAll("^/+|/+$", "");
         }
         return "";

@@ -478,6 +478,18 @@ public class KnowledgeGraphBuilder {
         Map<String, String> methodSignatureToNodeId = new HashMap<>();
         Map<String, String> methodFullKeyToNodeId = new HashMap<>();
 
+        // 常量解析预扫：把全部文件的类声明登记进全局注册表（按文件顺序解析入口时，常量类可能还没轮到）。
+        // 有了它，@GetMapping(UserConstants.USER_URL) / PREFIX + "/x" 才能按编译期常量算出真实路径
+        for (File javaFile : javaFiles) {
+            CompilationUnit cu = coreService.parseFile(javaFile, javaParser);
+            if (cu == null) continue;
+            for (com.github.javaparser.ast.body.ClassOrInterfaceDeclaration c : cu.findAll(com.github.javaparser.ast.body.ClassOrInterfaceDeclaration.class)) {
+                String fqn = RpcContractScanner.qualifiedName(cu, c);
+                RpcContractScanner.ContractIndex.GLOBAL_DECLARATIONS.put(fqn, c);
+                RpcContractScanner.ContractIndex.GLOBAL_UNITS.put(fqn, cu);
+            }
+        }
+
         // 第一遍：扫描方法节点和入口点
         for (File javaFile : javaFiles) {
             CompilationUnit cu = coreService.parseFile(javaFile, javaParser);
@@ -1759,33 +1771,39 @@ public class KnowledgeGraphBuilder {
                         annotationName.equals("DeleteMapping") ||
                         annotationName.equals("PatchMapping")) {
 
-                        // 提取方法级别的路径
-                        String methodLevelPath = extractMethodLevelPath(annotation);
-                        // 拼接类级别和方法级别路径
-                        String fullPath = combinePaths(classLevelPath, methodLevelPath);
+                        // 提取方法级别的路径（数组写法 {"/a","/b"} 每个元素一个入口）
+                        List<String> methodPaths = JavaConstantResolver.resolveAnnotationPaths(annotation);
+                        if (methodPaths.isEmpty()) {
+                            methodPaths = List.of(extractMethodLevelPath(annotation));
+                        }
                         // 提取 HTTP 方法（@RequestMapping 读 method 属性）
                         String httpMethod = extractHttpMethod(annotation);
                         if (httpMethod == null) httpMethod = extractHttpMethod(annotationName);
 
-                        String entryKey = httpMethod + " " + fullPath;
+                        for (String methodLevelPath : methodPaths) {
+                            // 拼接类级别和方法级别路径
+                            String fullPath = combinePaths(classLevelPath, methodLevelPath);
 
-                        // entryId 格式: projectPath:HTTP_方法标识，确保全局唯一
-                        // 同时冗余存储 projectPath、entryKey
-                        String entryId = projectPath + ":HTTP_" + className + "." + method.getNameAsString();
+                            String entryKey = httpMethod + " " + fullPath;
 
-                        EntryPointNode entry = EntryPointNode.builder()
-                            .entryId(entryId)
-                            .entryType(EntryPointNode.TYPE_HTTP)
-                            .entryKey(entryKey)
-                            .entryInfo(buildEntryInfo(className, method))
-                            .projectPath(projectPath)
-                            .methodNodeId(nodeId)
-                            // 映射声明在接口上（共享 API）：只是契约，不是对外端点，跨服务匹配不当成提供方
-                            .interfaceDeclared(clazz.isInterface())
-                            .build();
+                            // entryId 格式: projectPath:HTTP_方法标识，确保全局唯一；数组多路径时按路径区分
+                            String entryId = projectPath + ":HTTP_" + className + "." + method.getNameAsString()
+                                    + (methodPaths.size() > 1 ? "#" + fullPath : "");
 
-                        entryPoints.add(entry);
-                        log.debug("发现HTTP入口点: {} -> {}", entryKey, nodeId);
+                            EntryPointNode entry = EntryPointNode.builder()
+                                .entryId(entryId)
+                                .entryType(EntryPointNode.TYPE_HTTP)
+                                .entryKey(entryKey)
+                                .entryInfo(buildEntryInfo(className, method))
+                                .projectPath(projectPath)
+                                .methodNodeId(nodeId)
+                                // 映射声明在接口上（共享 API）：只是契约，不是对外端点，跨服务匹配不当成提供方
+                                .interfaceDeclared(clazz.isInterface())
+                                .build();
+
+                            entryPoints.add(entry);
+                            log.debug("发现HTTP入口点: {} -> {}", entryKey, nodeId);
+                        }
                     }
 
                     // 2. 定时任务入口点
@@ -2045,6 +2063,12 @@ public class KnowledgeGraphBuilder {
      * 从注解提取路径值
      */
     protected String extractPathFromAnnotation(com.github.javaparser.ast.expr.AnnotationExpr annotation) {
+        // 常量引用 / 拼接 / 数组：先按编译期常量解析（UserConstants.USER_URL → "/users"）
+        List<String> resolved = JavaConstantResolver.resolveAnnotationPaths(annotation);
+        if (!resolved.isEmpty()) {
+            return resolved.get(0);
+        }
+
         String path = "";
 
         // 尝试从注解中提取路径值
@@ -2151,6 +2175,9 @@ public class KnowledgeGraphBuilder {
             if (annotation instanceof com.github.javaparser.ast.expr.NormalAnnotationExpr normalAnnotation) {
                 for (var pair : normalAnnotation.getPairs()) {
                     if (pair.getNameAsString().equals("path")) {
+                        // 常量引用（@FeignClient(path = Routes.PREFIX)）按编译期常量解析
+                        List<String> resolved = JavaConstantResolver.resolvePathValues(pair.getValue());
+                        if (!resolved.isEmpty()) return resolved.get(0);
                         String value = pair.getValue().toString().replaceAll("\"", "").trim();
                         // Handle array syntax: {"value"} → value
                         if (value.startsWith("{") && value.endsWith("}")) {
