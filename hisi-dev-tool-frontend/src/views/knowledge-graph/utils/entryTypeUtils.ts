@@ -2,14 +2,16 @@
  * 知识图谱入口类型工具函数
  */
 
+import { chartColors } from '@/constants/chartColors'
+
 // 入口类型图标映射
 export const entryTypeIcons: Record<string, { icon: string; color: string; label: string }> = {
-  HTTP: { icon: '🌐', color: '#409EFF', label: 'HTTP 接口' },
-  SCHEDULED: { icon: '⏰', color: '#E6A23C', label: '定时任务' },
-  MQ: { icon: '📨', color: '#909399', label: 'MQ 消费者' },
-  EVENT: { icon: '📢', color: '#67C23A', label: '事件监听' },
+  HTTP: { icon: '🌐', color: chartColors.primary, label: 'HTTP 接口' },
+  SCHEDULED: { icon: '⏰', color: chartColors.warn, label: '定时任务' },
+  MQ: { icon: '📨', color: chartColors.textMuted, label: 'MQ 消费者' },
+  EVENT: { icon: '📢', color: chartColors.success, label: '事件监听' },
   WEBSOCKET: { icon: '🔌', color: '#9B59B6', label: 'WebSocket' },
-  RPC: { icon: '🔗', color: '#F56C6C', label: 'RPC 服务' },
+  RPC: { icon: '🔗', color: chartColors.danger, label: 'RPC 服务' },
   LIFECYCLE: { icon: '🔄', color: '#BDC3C7', label: '生命周期' },
   FEIGN_CLIENT: { icon: '🔗', color: '#8E44AD', label: 'Feign 客户端' }
 }

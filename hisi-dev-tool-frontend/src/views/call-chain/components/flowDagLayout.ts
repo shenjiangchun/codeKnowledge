@@ -1,4 +1,5 @@
 import dagre from '@dagrejs/dagre'
+import { chartColors } from '@/constants/chartColors'
 import type { GraphNode, GraphEdge, BridgeType } from '@/api/knowledgeGraph'
 
 export interface FlowNode {
@@ -42,13 +43,13 @@ export interface FlowLayout {
 }
 
 export const BRIDGE_COLORS: Readonly<Record<BridgeType, string>> = {
-  MAPPER: '#67c23a',
-  JPA: '#409eff',
-  MQ: '#e6a23c',
-  FEIGN: '#f56c6c',
+  MAPPER: chartColors.success,
+  JPA: chartColors.primary,
+  MQ: chartColors.warn,
+  FEIGN: chartColors.danger,
   HTTP: '#f5d44d',
   ASPECT: '#b37feb',
-  DIRECT: '#909399',
+  DIRECT: chartColors.textMuted,
 } as const
 
 /** 跨服务弱依赖边的颜色（与环边的区别：环边是灰色虚线，弱依赖边是这个颜色的短虚线） */
@@ -64,9 +65,9 @@ export const CROSS_LAYER_NODE_COLORS: Readonly<Record<string, string>> = {
 } as const
 
 /** 微服务配色：按服务名稳定取色，同一服务在所有图里颜色一致 */
-const SERVICE_PALETTE = ['#409eff', '#9b6bff', '#13c2c2', '#eb2f96', '#52c41a', '#fa8c16', '#2f54eb', '#a0d911'] as const
+const SERVICE_PALETTE = [chartColors.primary, '#9b6bff', '#13c2c2', '#eb2f96', '#52c41a', '#fa8c16', '#2f54eb', '#a0d911'] as const
 
-export function serviceColor(service: string | null | undefined, fallback = '#409eff'): string {
+export function serviceColor(service: string | null | undefined, fallback = chartColors.primary): string {
   if (!service) return fallback
   let hash = 0
   for (let i = 0; i < service.length; i++) hash = (hash * 31 + service.charCodeAt(i)) >>> 0
@@ -216,5 +217,5 @@ export function getNodeColor(node: FlowNode): string {
   if (node.serviceName) return serviceColor(node.serviceName)
   if (node.bridgeType) return BRIDGE_COLORS[node.bridgeType]
   if (node.inCycle) return '#f0a020'
-  return '#409eff'
+  return chartColors.primary
 }

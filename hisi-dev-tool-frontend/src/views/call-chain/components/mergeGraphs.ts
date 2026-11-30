@@ -1,4 +1,5 @@
 import type { GraphNode, GraphEdge, CallChainGraphData } from '@/api/knowledgeGraph'
+import { chartColors } from '@/constants/chartColors'
 
 export interface MergedGraph {
   readonly nodes: GraphNode[]
@@ -9,7 +10,7 @@ export interface MergedGraph {
 }
 
 const PALETTE = [
-  '#409eff', '#67c23a', '#e6a23c', '#f56c6c',
+  chartColors.primary, chartColors.success, chartColors.warn, chartColors.danger,
   '#9b59b6', '#1abc9c', '#e74c3c', '#3498db',
 ] as const
 

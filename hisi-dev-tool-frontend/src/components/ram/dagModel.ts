@@ -8,6 +8,7 @@
  * by unit tests under happy-dom (no canvas / SVG quirks).
  */
 import type { RamEvent, RamStatus } from '@/types/ram'
+import { chartColors } from '@/constants/chartColors'
 
 export type DagNodeKey = 'clarify' | 'impact' | 'implement' | 'verify' | 'tech_plan'
 
@@ -237,17 +238,17 @@ export function formatTokens(n: number): string {
 export function statusColor(s: DagNodeStatus): string {
   switch (s) {
     case 'pending':
-      return '#C0C4CC'
+      return chartColors.borderStrong
     case 'running':
-      return '#409EFF'
+      return chartColors.primary
     case 'awaiting-hitl':
-      return '#E6A23C'
+      return chartColors.warn
     case 'done':
-      return '#67C23A'
+      return chartColors.success
     case 'failed':
-      return '#F56C6C'
+      return chartColors.danger
     case 'circuit-open':
-      return '#909399'
+      return chartColors.textMuted
   }
 }
 
