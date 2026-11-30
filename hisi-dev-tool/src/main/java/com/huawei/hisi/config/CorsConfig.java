@@ -36,7 +36,9 @@ public class CorsConfig implements WebMvcConfigurer {
                         "/api/vector-search/**",
                         "/api/ram/**",
                         // 进程内 MCP 端点：只供本机 pi 进程调用（回环限制见 McpLoopbackFilter）
-                        "/mcp");
+                        "/mcp",
+                        // pi 模型出口代理：只供本机 pi 进程调用（回环 + 代理令牌校验见 LlmProxyController）
+                        "/api/llm-proxy/**");
     }
 
     @Bean
