@@ -51,18 +51,33 @@ public class ApmClaudeLlmClient implements LlmClient {
     private final RestTemplate restTemplate;
     private final ObjectMapper objectMapper;
     private final Semaphore concurrency;
+    private final com.huawei.hisi.llmgateway.LlmGateway gateway;
 
     @Autowired
-    public ApmClaudeLlmClient(ApmLlmProperties props) {
-        this(props, buildRestTemplate(props), new ObjectMapper());
+    public ApmClaudeLlmClient(ApmLlmProperties props, com.huawei.hisi.llmgateway.LlmGateway gateway) {
+        this(props, buildRestTemplate(props), new ObjectMapper(), gateway);
     }
 
     /** Test-friendly constructor that accepts a pre-configured RestTemplate. */
     public ApmClaudeLlmClient(ApmLlmProperties props, RestTemplate restTemplate, ObjectMapper objectMapper) {
+        this(props, restTemplate, objectMapper, passthroughGateway());
+    }
+
+    public ApmClaudeLlmClient(ApmLlmProperties props, RestTemplate restTemplate, ObjectMapper objectMapper,
+                              com.huawei.hisi.llmgateway.LlmGateway gateway) {
         this.props = props;
         this.restTemplate = restTemplate;
         this.objectMapper = objectMapper;
         this.concurrency = new Semaphore(props.getMaxConcurrency(), true);
+        this.gateway = gateway;
+    }
+
+    /** 无网关时的直通实现（仅测试构造用）：不改变原有 3 参构造的行为。 */
+    private static com.huawei.hisi.llmgateway.LlmGateway passthroughGateway() {
+        com.huawei.hisi.llmgateway.LlmGatewayProperties p = new com.huawei.hisi.llmgateway.LlmGatewayProperties();
+        p.setChannels(java.util.Map.of());
+        return new com.huawei.hisi.llmgateway.LlmGateway(p,
+                new com.huawei.hisi.llmgateway.LlmCallRecorder(new org.springframework.jdbc.core.JdbcTemplate()));
     }
 
     private static RestTemplate buildRestTemplate(ApmLlmProperties props) {
@@ -111,7 +126,9 @@ public class ApmClaudeLlmClient implements LlmClient {
             headers.set(HttpHeaders.AUTHORIZATION, "Bearer " + props.getApiKey());
 
             HttpEntity<String> entity = new HttpEntity<>(body, headers);
-            ResponseEntity<String> response = restTemplate.exchange(url, HttpMethod.POST, entity, String.class);
+            ResponseEntity<String> response = gateway.call(
+                    com.huawei.hisi.llmgateway.LlmRequest.of("dmxapi", "apm_diagnose", props.getModel()),
+                    () -> restTemplate.exchange(url, HttpMethod.POST, entity, String.class));
 
             String content = parseContent(response.getBody());
             LOG.debug("LLM call done - respChars={}", content.length());

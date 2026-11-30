@@ -37,13 +37,15 @@ public class DeepseekJsonClient {
     private final String model;
     private final ObjectMapper objectMapper = new ObjectMapper();
     private final RestTemplate restTemplate;
+    private final com.huawei.hisi.llmgateway.LlmGateway gateway;
 
     public DeepseekJsonClient(
             @Value("${anthropic.base-url:}") String baseUrl,
             @Value("${anthropic.api-key:}") String apiKey,
             @Value("${anthropic.model:deepseek-v4-pro-cc}") String model,
             @Value("${deepseek.connect-timeout-ms:" + CONNECT_TIMEOUT_MS + "}") int connectTimeoutMs,
-            @Value("${deepseek.read-timeout-ms:" + READ_TIMEOUT_MS + "}") int readTimeoutMs) {
+            @Value("${deepseek.read-timeout-ms:" + READ_TIMEOUT_MS + "}") int readTimeoutMs,
+            com.huawei.hisi.llmgateway.LlmGateway gateway) {
         String effective = (baseUrl == null || baseUrl.isBlank())
                 ? "http://1.95.145.190:8888" : baseUrl.trim();
         if (effective.endsWith("/")) effective = effective.substring(0, effective.length() - 1);
@@ -55,6 +57,7 @@ public class DeepseekJsonClient {
         }
         this.apiKey = apiKey;
         this.model = model;
+        this.gateway = gateway;
         // 必须有超时：本 client 被 KgGenerationQueue / ArchitectureAnalysisService 的串行队列调用，
         // 无超时的一次网络挂起会让队列任务无限期 RUNNING。超时异常被 chatJson 吞成 null，
         // 由上游既有的"压缩 prompt 重试"机制接住。
@@ -130,7 +133,9 @@ public class DeepseekJsonClient {
         headers.set("Authorization", "Bearer " + (apiKey == null ? "" : apiKey));
 
         HttpEntity<String> entity = new HttpEntity<>(body.toString(), headers);
-        ResponseEntity<String> response = restTemplate.exchange(apiUrl, HttpMethod.POST, entity, String.class);
+        ResponseEntity<String> response = gateway.call(
+                com.huawei.hisi.llmgateway.LlmRequest.of("gw-claude", "structured_json", model),
+                () -> restTemplate.exchange(apiUrl, HttpMethod.POST, entity, String.class));
 
         JsonNode root = objectMapper.readTree(response.getBody());
         JsonNode choices = root.get("choices");

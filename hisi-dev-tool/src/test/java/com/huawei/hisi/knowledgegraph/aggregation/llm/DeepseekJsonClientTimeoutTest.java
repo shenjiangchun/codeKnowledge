@@ -1,10 +1,16 @@
 package com.huawei.hisi.knowledgegraph.aggregation.llm;
 
+import com.huawei.hisi.llmgateway.LlmGateway;
+import com.huawei.hisi.llmgateway.LlmRequest;
+
 import org.junit.jupiter.api.Test;
 import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 
 /**
@@ -16,8 +22,10 @@ class DeepseekJsonClientTimeoutTest {
 
     @Test
     void restTemplateShouldHaveTimeouts() {
+        LlmGateway gateway = mock(LlmGateway.class);
+        when(gateway.call(any(LlmRequest.class), any())).thenAnswer(inv -> ((java.util.function.Supplier<?>) inv.getArgument(1)).get());
         DeepseekJsonClient client = new DeepseekJsonClient(
-                "http://gateway.example", "key", "deepseek-test", 10_000, 300_000);
+                "http://gateway.example", "key", "deepseek-test", 10_000, 300_000, gateway);
 
         Object restTemplate = ReflectionTestUtils.getField(client, "restTemplate");
         Object requestFactory = ReflectionTestUtils.invokeMethod(restTemplate, "getRequestFactory");

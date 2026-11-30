@@ -39,6 +39,7 @@ public class PiAgentInstaller {
 
     private final PiAgentProperties properties;
     private final Environment environment;
+    private final com.huawei.hisi.llmgateway.LlmGatewayProperties gatewayProperties;
     private final ObjectMapper objectMapper = new ObjectMapper();
 
     // 可能被多个流的线程读写（ensureReady 会重入 ensure），要保证可见性
@@ -50,9 +51,11 @@ public class PiAgentInstaller {
     private volatile boolean ready;
 
     public PiAgentInstaller(PiAgentProperties properties,
-                            Environment environment) {
+                            Environment environment,
+                            com.huawei.hisi.llmgateway.LlmGatewayProperties gatewayProperties) {
         this.properties = properties;
         this.environment = environment;
+        this.gatewayProperties = gatewayProperties;
     }
 
     /**
@@ -250,8 +253,13 @@ public class PiAgentInstaller {
     }
 
     private Map<String, Object> provider(boolean reasoning) {
+        // 网关开启时 pi 走本机回环代理（统一限流与 429 冷却），上游地址留在 piagent.model-base-url；
+        // 关闭时 pi 直连上游（回退开关）
+        String baseUrl = gatewayProperties.isProxyEnabled()
+                ? backendBaseUrl() + "/api/llm-proxy"
+                : properties.getModelBaseUrl();
         return Map.of(
-                "baseUrl", properties.getModelBaseUrl(),
+                "baseUrl", baseUrl,
                 "api", "anthropic-messages",
                 "apiKey", "$HISI_LLM_KEY",
                 "models", List.of(reasoning

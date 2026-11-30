@@ -34,13 +34,13 @@ class UnifiedEmbeddingServiceBatchTest {
     @Mock
     private RestTemplate restTemplate;
 
+    @Mock
+    private com.huawei.hisi.llmgateway.LlmGateway gateway;
+
     private UnifiedEmbeddingService service;
 
     @BeforeEach
     void setUp() {
-        when(config.getQps()).thenReturn(5.0);
-        when(config.getBurst()).thenReturn(10);
-        when(config.getAcquireTimeoutSeconds()).thenReturn(120L);
         when(config.getMaxRetries()).thenReturn(3);
         when(config.getRetryBaseDelayMs()).thenReturn(5000L);
         when(config.getDimension()).thenReturn(2);  // match 2-element test embeddings
@@ -48,9 +48,9 @@ class UnifiedEmbeddingServiceBatchTest {
         when(config.getBaseUrl()).thenReturn("https://test.api/v1");
         when(config.getModel()).thenReturn("test-model");
         when(proxyConfig.getCurrentRestTemplate()).thenReturn(restTemplate);
+        when(gateway.call(any(), any())).thenAnswer(inv -> ((java.util.function.Supplier<?>) inv.getArgument(1)).get());
 
-        service = new UnifiedEmbeddingService(config, proxyConfig);
-        service.init();  // initialize rateLimiter (normally called by @PostConstruct)
+        service = new UnifiedEmbeddingService(config, proxyConfig, gateway);
     }
 
     @Test

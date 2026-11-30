@@ -1,5 +1,8 @@
 package com.huawei.hisi.knowledgegraph.aggregation.llm;
 
+import com.huawei.hisi.llmgateway.LlmGateway;
+import com.huawei.hisi.llmgateway.LlmRequest;
+
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.junit.jupiter.api.Test;
@@ -9,6 +12,9 @@ import org.springframework.test.web.client.MockRestServiceServer;
 import org.springframework.web.client.RestTemplate;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.requestTo;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess;
 
@@ -25,8 +31,10 @@ class DeepseekJsonClientStringTypeTest {
 
     @Test
     void chatJsonWithStringTypeReturnsRawJsonText() throws Exception {
+        LlmGateway gateway = mock(LlmGateway.class);
+        when(gateway.call(any(LlmRequest.class), any())).thenAnswer(inv -> ((java.util.function.Supplier<?>) inv.getArgument(1)).get());
         DeepseekJsonClient client = new DeepseekJsonClient(
-                "http://gateway.example", "key", "deepseek-test", 10_000, 300_000);
+                "http://gateway.example", "key", "deepseek-test", 10_000, 300_000, gateway);
         RestTemplate restTemplate = (RestTemplate) ReflectionTestUtils.getField(client, "restTemplate");
         MockRestServiceServer server = MockRestServiceServer.bindTo(restTemplate).build();
 

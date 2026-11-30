@@ -6,9 +6,6 @@ import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.huawei.hisi.config.EmbeddingModelConfig;
 import com.huawei.hisi.config.ProxyConfig;
-import com.huawei.hisi.utils.TokenBucketRateLimiter;
-import jakarta.annotation.PostConstruct;
-import jakarta.annotation.PreDestroy;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.*;
 import org.springframework.stereotype.Service;
@@ -19,13 +16,12 @@ import org.springframework.web.client.RestTemplate;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.concurrent.TimeUnit;
 
 /**
  * 统一向量生成服务
  * 调用 OpenAI 兼容的 /embeddings 端点，配置来自 EmbeddingModelConfig。
  *
- * <p>并发控制：使用令牌桶 ({@link TokenBucketRateLimiter}) 主动限流，
+ * <p>并发控制：进程内 LLM 网关（{@code llmgateway}）统一限流，
  * 配合 429 / Retry-After / 偶发 IO 异常的指数退避重试，L2 归一化 + 维度校验。
  */
 @Slf4j
@@ -35,24 +31,13 @@ public class UnifiedEmbeddingService {
     private final EmbeddingModelConfig config;
     private final ProxyConfig proxyConfig;
     private final ObjectMapper objectMapper = new ObjectMapper();
-    private TokenBucketRateLimiter rateLimiter;
+    private final com.huawei.hisi.llmgateway.LlmGateway gateway;
 
-    public UnifiedEmbeddingService(EmbeddingModelConfig config, ProxyConfig proxyConfig) {
+    public UnifiedEmbeddingService(EmbeddingModelConfig config, ProxyConfig proxyConfig,
+                                   com.huawei.hisi.llmgateway.LlmGateway gateway) {
         this.config = config;
         this.proxyConfig = proxyConfig;
-    }
-
-    @PostConstruct
-    public void init() {
-        this.rateLimiter = new TokenBucketRateLimiter(
-                "embedding", config.getQps(), config.getBurst());
-    }
-
-    @PreDestroy
-    public void destroy() {
-        if (rateLimiter != null) {
-            rateLimiter.shutdown();
-        }
+        this.gateway = gateway;
     }
 
     /**
@@ -70,20 +55,6 @@ public class UnifiedEmbeddingService {
         long baseDelay = config.getRetryBaseDelayMs();
 
         for (int attempt = 0; attempt <= maxRetries; attempt++) {
-            // 1) 先拿令牌
-            long acquireStart = System.currentTimeMillis();
-            try {
-                if (!rateLimiter.tryAcquire(config.getAcquireTimeoutSeconds(), TimeUnit.SECONDS)) {
-                    throw new RuntimeException("[Embedding] 获取令牌超时（"
-                            + config.getAcquireTimeoutSeconds() + "s），上游限流过严或负载过高");
-                }
-            } catch (InterruptedException ie) {
-                Thread.currentThread().interrupt();
-                throw new RuntimeException("[Embedding] 等待令牌被中断", ie);
-            }
-            long acquireMs = System.currentTimeMillis() - acquireStart;
-            log.info("[Embedding] 令牌获取耗时={}ms, 当前可用令牌={}", acquireMs, rateLimiter.availablePermits());
-
             try {
                 long apiStart = System.currentTimeMillis();
                 String url = config.getBaseUrl() + "/embeddings";
@@ -102,12 +73,13 @@ public class UnifiedEmbeddingService {
                 HttpEntity<String> entity = new HttpEntity<>(
                         objectMapper.writeValueAsString(requestBody), headers);
 
-                log.info("[Embedding] 开始调用API: url={}, model={}, textLen={}, attempt={}/{}, permits={}",
-                        url, config.getModel(), text.length(), attempt + 1, maxRetries + 1,
-                        rateLimiter.availablePermits());
+                log.info("[Embedding] 开始调用API: url={}, model={}, textLen={}, attempt={}/{}",
+                        url, config.getModel(), text.length(), attempt + 1, maxRetries + 1);
 
                 RestTemplate rt = proxyConfig.getCurrentRestTemplate();
-                ResponseEntity<String> response = rt.exchange(url, HttpMethod.POST, entity, String.class);
+                ResponseEntity<String> response = gateway.call(
+                        com.huawei.hisi.llmgateway.LlmRequest.of("siliconflow-embedding", "embedding", config.getModel()),
+                        () -> rt.exchange(url, HttpMethod.POST, entity, String.class));
                 long apiMs = System.currentTimeMillis() - apiStart;
                 log.info("[Embedding] API响应耗时={}ms", apiMs);
 
@@ -184,15 +156,6 @@ public class UnifiedEmbeddingService {
 
         for (int attempt = 0; attempt <= maxRetries; attempt++) {
             try {
-                if (!rateLimiter.tryAcquire(config.getAcquireTimeoutSeconds(), TimeUnit.SECONDS)) {
-                    throw new RuntimeException("[Embedding] generateEmbeddings: 获取令牌超时");
-                }
-            } catch (InterruptedException ie) {
-                Thread.currentThread().interrupt();
-                throw new RuntimeException("[Embedding] generateEmbeddings: 等待令牌被中断", ie);
-            }
-
-            try {
                 String url = config.getBaseUrl() + "/embeddings";
 
                 ObjectNode requestBody = objectMapper.createObjectNode();
@@ -218,7 +181,9 @@ public class UnifiedEmbeddingService {
                         url, config.getModel(), texts.size(), attempt + 1, maxRetries + 1);
 
                 RestTemplate rt = proxyConfig.getCurrentRestTemplate();
-                ResponseEntity<String> response = rt.exchange(url, HttpMethod.POST, entity, String.class);
+                ResponseEntity<String> response = gateway.call(
+                        com.huawei.hisi.llmgateway.LlmRequest.batch("siliconflow-embedding", "embedding_batch", config.getModel()),
+                        () -> rt.exchange(url, HttpMethod.POST, entity, String.class));
 
                 return extractBatchEmbeddings(response.getBody(), texts.size());
 
@@ -319,9 +284,6 @@ public class UnifiedEmbeddingService {
     /**
      * 当前可用令牌（监控/调试）
      */
-    public int availablePermits() {
-        return rateLimiter == null ? 0 : rateLimiter.availablePermits();
-    }
 
     // ==================== 内部方法 ====================
 

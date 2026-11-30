@@ -89,7 +89,7 @@ class PiAgentInstallerTest {
     void notReadyTriggersInstallAgain() {
         PiAgentProperties properties = new PiAgentProperties();
         properties.setEnabled(true);
-        PiAgentInstaller installer = spy(new PiAgentInstaller(properties, mock(Environment.class)));
+        PiAgentInstaller installer = spy(new PiAgentInstaller(properties, mock(Environment.class), new com.huawei.hisi.llmgateway.LlmGatewayProperties()));
         doNothing().when(installer).ensure();
 
         installer.ensureReady();
@@ -102,7 +102,7 @@ class PiAgentInstallerTest {
     void disabledNeverRetries() {
         PiAgentProperties properties = new PiAgentProperties();
         properties.setEnabled(false);
-        PiAgentInstaller installer = spy(new PiAgentInstaller(properties, mock(Environment.class)));
+        PiAgentInstaller installer = spy(new PiAgentInstaller(properties, mock(Environment.class), new com.huawei.hisi.llmgateway.LlmGatewayProperties()));
         doNothing().when(installer).ensure();
 
         installer.ensureReady();

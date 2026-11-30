@@ -6,9 +6,6 @@ import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.huawei.hisi.config.ProxyConfig;
 import com.huawei.hisi.config.TextModelConfig;
-import com.huawei.hisi.utils.TokenBucketRateLimiter;
-import jakarta.annotation.PostConstruct;
-import jakarta.annotation.PreDestroy;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.*;
 import org.springframework.stereotype.Service;
@@ -20,13 +17,12 @@ import org.springframework.web.client.RestTemplate;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.TimeUnit;
 
 /**
  * 统一自然语言生成服务
  * 调用 OpenAI 兼容的 /chat/completions 端点，配置来自 TextModelConfig。
  *
- * <p>并发控制：令牌桶 ({@link TokenBucketRateLimiter}) 主动限流 +
+ * <p>并发控制：进程内 LLM 网关（{@code llmgateway}）统一限流 +
  * 429 / Retry-After / 偶发 IO 异常的指数退避重试。
  *
  * 取代原来 ZhipuService 的 generateText / generateDescription 功能。
@@ -38,24 +34,13 @@ public class UnifiedTextService {
     private final TextModelConfig config;
     private final ProxyConfig proxyConfig;
     private final ObjectMapper objectMapper = new ObjectMapper();
-    private TokenBucketRateLimiter rateLimiter;
+    private final com.huawei.hisi.llmgateway.LlmGateway gateway;
 
-    public UnifiedTextService(TextModelConfig config, ProxyConfig proxyConfig) {
+    public UnifiedTextService(TextModelConfig config, ProxyConfig proxyConfig,
+                              com.huawei.hisi.llmgateway.LlmGateway gateway) {
         this.config = config;
         this.proxyConfig = proxyConfig;
-    }
-
-    @PostConstruct
-    public void init() {
-        this.rateLimiter = new TokenBucketRateLimiter(
-                "text-model", config.getQps(), config.getBurst());
-    }
-
-    @PreDestroy
-    public void destroy() {
-        if (rateLimiter != null) {
-            rateLimiter.shutdown();
-        }
+        this.gateway = gateway;
     }
 
     /**
@@ -100,22 +85,8 @@ public class UnifiedTextService {
         long baseDelay = config.getRetryBaseDelayMs();
 
         for (int attempt = 0; attempt <= maxRetries; attempt++) {
-            // 阶段1：获取令牌
-            long acquireStart = System.currentTimeMillis();
             try {
-                if (!rateLimiter.tryAcquire(config.getAcquireTimeoutSeconds(), TimeUnit.SECONDS)) {
-                    throw new RuntimeException("[TextModel] 获取令牌超时（"
-                            + config.getAcquireTimeoutSeconds() + "s），上游限流过严或负载过高");
-                }
-            } catch (InterruptedException ie) {
-                Thread.currentThread().interrupt();
-                throw new RuntimeException("[TextModel] 等待令牌被中断", ie);
-            }
-            long acquireMs = System.currentTimeMillis() - acquireStart;
-            log.info("[TextModel] 令牌获取耗时={}ms, 当前可用令牌={}", acquireMs, rateLimiter.availablePermits());
-
-            try {
-                // 阶段2：构建请求 & 调用 API
+                // 阶段1：构建请求 & 调用 API（准入由进程内网关统一控制）
                 long apiStart = System.currentTimeMillis();
                 String url = config.getBaseUrl() + "/chat/completions";
 
@@ -142,13 +113,14 @@ public class UnifiedTextService {
                         objectMapper.writeValueAsString(requestBody), headers);
 
                 String requestJson = objectMapper.writeValueAsString(requestBody);
-                log.info("[TextModel] 开始调用API: url={}, model={}, max_tokens={}, attempt={}/{}, permits={}",
-                        url, config.getModel(), config.getMaxTokens(), attempt + 1, maxRetries + 1,
-                        rateLimiter.availablePermits());
+                log.info("[TextModel] 开始调用API: url={}, model={}, max_tokens={}, attempt={}/{}",
+                        url, config.getModel(), config.getMaxTokens(), attempt + 1, maxRetries + 1);
                 log.info("[TextModel] 请求体: {}", truncate(requestJson, 500));
 
                 RestTemplate rt = proxyConfig.getCurrentRestTemplate();
-                ResponseEntity<String> response = rt.exchange(url, HttpMethod.POST, entity, String.class);
+                ResponseEntity<String> response = gateway.call(
+                        com.huawei.hisi.llmgateway.LlmRequest.of("glm-text", "generate_text", config.getModel()),
+                        () -> rt.exchange(url, HttpMethod.POST, entity, String.class));
                 long apiMs = System.currentTimeMillis() - apiStart;
                 log.info("[TextModel] API响应耗时={}ms, status={}, body={}", apiMs, response.getStatusCode(), truncate(response.getBody(), 300));
 
@@ -228,16 +200,6 @@ public class UnifiedTextService {
      */
     private String retryWithMoreTokens(String prompt, int overrideMaxTokens) {
         try {
-            if (!rateLimiter.tryAcquire(config.getAcquireTimeoutSeconds(), TimeUnit.SECONDS)) {
-                log.warn("[TextModel] 重试获取令牌超时，使用上一次的结果");
-                return null;
-            }
-        } catch (InterruptedException ie) {
-            Thread.currentThread().interrupt();
-            return null;
-        }
-
-        try {
             String url = config.getBaseUrl() + "/chat/completions";
 
             ObjectNode requestBody = objectMapper.createObjectNode();
@@ -263,7 +225,9 @@ public class UnifiedTextService {
             log.info("[TextModel] 以 max_tokens={} 重试文本生成", overrideMaxTokens);
 
             RestTemplate rt = proxyConfig.getCurrentRestTemplate();
-            ResponseEntity<String> response = rt.exchange(url, HttpMethod.POST, entity, String.class);
+            ResponseEntity<String> response = gateway.call(
+                    com.huawei.hisi.llmgateway.LlmRequest.of("glm-text", "retry_more_tokens", config.getModel()),
+                    () -> rt.exchange(url, HttpMethod.POST, entity, String.class));
             log.info("[TextModel] 重试文本生成成功: status={}, body={}", response.getStatusCode(), truncate(response.getBody(), 300));
 
             return extractTextContent(response.getBody());
@@ -289,16 +253,6 @@ public class UnifiedTextService {
         long baseDelay = config.getRetryBaseDelayMs();
 
         for (int attempt = 0; attempt <= maxRetries; attempt++) {
-            try {
-                if (!rateLimiter.tryAcquire(config.getAcquireTimeoutSeconds(), TimeUnit.SECONDS)) {
-                    throw new RuntimeException("[TextModel] chat: 获取令牌超时（"
-                            + config.getAcquireTimeoutSeconds() + "s）");
-                }
-            } catch (InterruptedException ie) {
-                Thread.currentThread().interrupt();
-                throw new RuntimeException("[TextModel] chat: 等待令牌被中断", ie);
-            }
-
             try {
                 String url = config.getBaseUrl() + "/chat/completions";
 
@@ -329,7 +283,9 @@ public class UnifiedTextService {
                         config.getModel(), maxTokens, attempt + 1, maxRetries + 1);
 
                 RestTemplate rt = proxyConfig.getCurrentRestTemplate();
-                ResponseEntity<String> response = rt.exchange(url, HttpMethod.POST, entity, String.class);
+                ResponseEntity<String> response = gateway.call(
+                        com.huawei.hisi.llmgateway.LlmRequest.of("glm-text", "chat", config.getModel()),
+                        () -> rt.exchange(url, HttpMethod.POST, entity, String.class));
 
                 return extractFullTextContent(response.getBody());
 
@@ -401,9 +357,6 @@ public class UnifiedTextService {
         return config.getApiKey() != null && !config.getApiKey().isBlank();
     }
 
-    public int availablePermits() {
-        return rateLimiter == null ? 0 : rateLimiter.availablePermits();
-    }
 
     /**
      * 多模态文本生成 — 支持图片输入
@@ -429,15 +382,6 @@ public class UnifiedTextService {
         long baseDelay = config.getRetryBaseDelayMs();
 
         for (int attempt = 0; attempt <= maxRetries; attempt++) {
-            try {
-                if (!rateLimiter.tryAcquire(config.getAcquireTimeoutSeconds(), TimeUnit.SECONDS)) {
-                    throw new RuntimeException("[TextModel] generateWithImages: 获取令牌超时");
-                }
-            } catch (InterruptedException ie) {
-                Thread.currentThread().interrupt();
-                throw new RuntimeException("[TextModel] generateWithImages: 等待令牌被中断", ie);
-            }
-
             try {
                 String url = config.getBaseUrl() + "/chat/completions";
 
@@ -481,7 +425,10 @@ public class UnifiedTextService {
                         images.size(), maxTokens, attempt + 1, maxRetries + 1);
 
                 RestTemplate rt = proxyConfig.getCurrentRestTemplate();
-                ResponseEntity<String> response = rt.exchange(url, HttpMethod.POST, entity, String.class);
+                ResponseEntity<String> response = gateway.call(
+                        com.huawei.hisi.llmgateway.LlmRequest.of("glm-text", "generate_images",
+                                config.getVisionModel() != null ? config.getVisionModel() : config.getModel()),
+                        () -> rt.exchange(url, HttpMethod.POST, entity, String.class));
 
                 return extractFullTextContent(response.getBody());
 
@@ -752,15 +699,6 @@ public class UnifiedTextService {
 
         for (int attempt = 0; attempt <= maxRetries; attempt++) {
             try {
-                if (!rateLimiter.tryAcquire(config.getAcquireTimeoutSeconds(), TimeUnit.SECONDS)) {
-                    throw new RuntimeException("[BATCH-LLM] 获取令牌超时");
-                }
-            } catch (InterruptedException ie) {
-                Thread.currentThread().interrupt();
-                throw new RuntimeException("[BATCH-LLM] 等待令牌被中断", ie);
-            }
-
-            try {
                 String url = config.getBaseUrl() + "/chat/completions";
                 ObjectNode requestBody = objectMapper.createObjectNode();
                 requestBody.put("model", config.getModel());
@@ -794,7 +732,9 @@ public class UnifiedTextService {
                         prompt.length(), attempt + 1, maxRetries + 1, useJsonMode);
 
                 RestTemplate rt = proxyConfig.getCurrentRestTemplate();
-                ResponseEntity<String> response = rt.exchange(url, HttpMethod.POST, entity, String.class);
+                ResponseEntity<String> response = gateway.call(
+                        com.huawei.hisi.llmgateway.LlmRequest.batch("glm-text", "batch_description", config.getModel()),
+                        () -> rt.exchange(url, HttpMethod.POST, entity, String.class));
 
                 return extractFullTextContent(response.getBody());
 

@@ -41,6 +41,8 @@ public class PiFlowClient {
     private final Semaphore concurrency;
     private final int deadlineMinutes;
     private final String anthropicApiKey;
+    private final com.huawei.hisi.llmgateway.LlmGatewayProperties gatewayProperties;
+    private final com.huawei.hisi.llmgateway.LlmProxyController llmProxyController;
     /** 通用上下文管理的第一层：提交前预算检查与保形压缩（所有流自动生效）。 */
     private final PromptBudget promptBudget;
 
@@ -48,10 +50,14 @@ public class PiFlowClient {
 
     public PiFlowClient(PiAgentProperties properties,
                         PiAgentInstaller installer,
-                        @Value("${anthropic.api-key:}") String anthropicApiKey) {
+                        @Value("${anthropic.api-key:}") String anthropicApiKey,
+                        com.huawei.hisi.llmgateway.LlmGatewayProperties gatewayProperties,
+                        com.huawei.hisi.llmgateway.LlmProxyController llmProxyController) {
         this.properties = properties;
         this.installer = installer;
         this.anthropicApiKey = anthropicApiKey;
+        this.gatewayProperties = gatewayProperties;
+        this.llmProxyController = llmProxyController;
         this.promptBudget = new PromptBudget(properties.getContext());
         this.concurrency = new Semaphore(properties.getMaxConcurrentProcesses());
         this.deadlineMinutes = properties.getDeadlineMinutes();
@@ -220,7 +226,13 @@ public class PiFlowClient {
         // 带用户令牌的流用 act 配置目录：它的 mcp.json 里声明了令牌请求头（接口写工具要用），
         // 只读流用的普通目录里没有这个请求头——pi 解析不到环境变量时整个 MCP 服务都连不上
         env.put("PI_CODING_AGENT_DIR", installer.agentDirFor(withToken).toString());
-        env.put("HISI_LLM_KEY", anthropicApiKey == null ? "" : anthropicApiKey);
+        // 网关开启时给 pi 的是代理令牌（真密钥只留在 Java 进程）；关闭时直连上游用真密钥
+        env.put("HISI_LLM_KEY", gatewayProperties.isProxyEnabled()
+                ? llmProxyController.proxyToken()
+                : (anthropicApiKey == null ? "" : anthropicApiKey));
+        // pi 按 HTTP_PROXY 选代理且不豁免回环：显式加 NO_PROXY，否则回环代理/MCP 连接会被本机代理劫持
+        String noProxy = System.getenv("NO_PROXY");
+        env.put("NO_PROXY", (noProxy == null || noProxy.isBlank() ? "" : noProxy + ",") + "127.0.0.1,localhost,::1");
         // 动作工具以用户身份调后端时用的令牌：pi 按配置目录里 mcp.json 的请求头引用
         // （${HISI_SCOPE_TOKEN}）带进进程内 MCP 服务。只在带用户的流里给——只读流没有它，动作工具一律拒绝
         if (withToken) {

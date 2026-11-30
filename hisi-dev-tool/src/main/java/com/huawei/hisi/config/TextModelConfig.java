@@ -39,17 +39,8 @@ public class TextModelConfig {
     private int maxRetries = 3;
 
     /** 重试基础延迟（毫秒），实际延迟 = baseDelay × 2^retryCount。
-     *  令牌桶启用后大多数 429 已被提前压制，这里只覆盖偶发抖动。 */
+     *  限流准入由进程内 LLM 网关（llm.gateway）统一控制，这里只覆盖偶发抖动。 */
     private long retryBaseDelayMs = 5000;
-
-    /** 令牌桶 QPS（每秒允许的请求数）。 */
-    private double qps = 3.0;
-
-    /** 令牌桶突发容量。 */
-    private int burst = 6;
-
-    /** 获取令牌的最长等待时间（秒）。 */
-    private long acquireTimeoutSeconds = 120;
 
     /** 批量描述生成时的最大 Token 数（默认 2048，0 表示不启用批量专用值，回退 maxTokens） */
     private int batchMaxTokens = 0;
