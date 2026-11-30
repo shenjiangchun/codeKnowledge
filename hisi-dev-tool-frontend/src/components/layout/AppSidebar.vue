@@ -69,7 +69,8 @@ const baseGroups: { label: string; items: MenuItem[] }[] = [
 const route = useRoute()
 const appStore = useAppStore()
 const authStore = useAuthStore()
-const shell = useShell()
+// 顶层解构:模板里 railCollapsed 才会被自动解包(嵌套在 shell 对象里不会,曾导致恒真恒收起)
+const { railCollapsed } = useShell()
 
 /** 不可用菜单保留可见但禁用（提示先选项目），管理员在平台管理组拼接用户管理 */
 const groups = computed(() => {
@@ -98,7 +99,7 @@ function isActive(item: MenuItem): boolean {
 </script>
 
 <template>
-  <aside class="app-sidebar" :class="{ collapsed: shell.railCollapsed }">
+  <aside class="app-sidebar" :class="{ collapsed: railCollapsed }">
     <div class="sidebar-brand">
       <span class="brand-glyph" aria-hidden="true">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
