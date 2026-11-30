@@ -24,7 +24,7 @@
 | 启动时建约束与索引 | Neo4j 的连接与事务管理器 | [应用启动与全局配置](./应用启动与全局配置.md) |
 | 查询类型识别、多路召回、RRF 融合、重排 | 查询分解所用的 LLM 调用 | `ram.nodes.impact.QueryDecomposer` |
 | 查询向量化与缓存 | 向量模型的 HTTP 调用 | `service/UnifiedEmbeddingService`（直连，不经 pi） |
-| 前端节点语义检索 | 前后端项目绑定的管理 | [知识图谱构建](./知识图谱构建.md) 的 `binding` 子包 |
+| 前端节点语义检索 | 跨层弱依赖边 `CALLS_BACKEND` 的写入与重算 | [知识图谱构建](./知识图谱构建.md) 的 `link` 子包 |
 
 ### 1.2 与旧描述不同的事实
 
@@ -44,7 +44,7 @@
 ```mermaid
 flowchart TD
     REQ["检索请求<br/>/api/vector-search/v2 或 /api/search/semantic/v2"]:::entry
-    BIND["ProjectBindingService.resolve<br/>展开前后端路径"]:::process
+    BIND["FrontendBackendFactReader.connectedProjectPaths<br/>沿 CALLS_BACKEND 展开关联项目"]:::process
     MULTI["MultiQueryHybridSearchService<br/>多路召回 + 加权 RRF"]:::entry
     QD["QueryDecomposer<br/>意图子查询"]:::proc2
     HS["HybridSearchService<br/>按 QueryType 路由"]:::process
@@ -124,7 +124,8 @@ flowchart TD
 | `DEPENDS_ON` | `ModuleNode` → `ModuleNode` | 模块 / 包依赖 |
 | `CONTAINS` | `ModuleNode` → `MethodNode` | 支持 DSM 下钻到包内方法；也是 codegraph 写入的前端关系之一 |
 | `INVOKES` | `Component` → `ApiClient` | 前端组件调用 API 客户端 |
-| `INVOKES_API` | `ApiClient` → `EntryPoint` | 前端 API 客户端调用后端入口 |
+| `CALLS_BACKEND` | `ApiClient` → `EntryPoint` | 前后端跨层弱依赖边（匹配式）：`confidence`（`EXACT` / `AMBIGUOUS` / `INFERRED` / `UNRESOLVED`）+ `evidence` + `method`；没对上时目标为 `EXTERNAL_URL` 占位入口 |
+| `CALLS_REMOTE` | `Method` → `Method` | 跨服务弱依赖边：`protocol`（`FEIGN` / `HTTP` / `DUBBO` / `GRPC` / `MQ`）、`confidence` + `evidence`；没对上时目标为 `language='external'` 的占位方法节点 |
 | `IMPORTS` / `REFERENCES` | codegraph 写入的前端关系 | `Neo4jInitializer` 为三者建 `projectPath` 关系索引 |
 
 ### 3.3 关键节点字段
@@ -220,7 +221,7 @@ flowchart TD
 | `TokenRouter` | 判断每个分词走 `descriptionEmbedding` 还是 `codeEmbedding` |
 | `Neo4jVectorIndexService` | 检测 Neo4j 版本；≥ 5.11 建向量索引并等待上线（每 2 秒轮询、最多 120 秒）；否则标记不可用，查询降级为全表扫描。带 `@ConditionalOnProperty(name = "neo4j.uri")` |
 | `RerankService` | 调 OpenAI 兼容 `/rerank` 端点精排；连接超时 3 秒、读超时 5 秒；任何异常返回空结果，按 RRF 原序返回 |
-| `FrontendNodeSearchService` | 在绑定展开后的路径集合内对 `Component` / `FrontendRoute` / `ApiClient` 做描述向量检索，映射为带 `nodeType` 的 `SearchResultItem`（阈值 0.3） |
+| `FrontendNodeSearchService` | 在沿 `CALLS_BACKEND` 展开后的路径集合内对 `Component` / `FrontendRoute` / `ApiClient` 做描述向量检索，映射为带 `nodeType` 的 `SearchResultItem`（阈值 0.3） |
 | `ProxyVectorService` | 为方法生成代理向量的输入文本（最长 500 字符） |
 | `GraphEmbeddingService` | 经 Neo4j GDS 训练 GraphSAGE 图嵌入：图名 `callGraph`、模型名 `callGraphSage`、默认维度 384 |
 
@@ -230,7 +231,7 @@ flowchart TD
 sequenceDiagram
     participant C as 客户端
     participant VC as VectorSearchController
-    participant PB as ProjectBindingService
+    participant PB as FrontendBackendFactReader
     participant MQ as MultiQueryHybridSearchService
     participant HS as HybridSearchService
     participant E as EmbeddingService
@@ -239,7 +240,7 @@ sequenceDiagram
 
     C->>VC: POST /api/vector-search/v2 {query, projectPath, ...}
     VC->>VC: 校验 query 长度不小于 2
-    VC->>PB: resolve(projectPath / projectPaths)
+    VC->>PB: connectedProjectPaths(projectPath / projectPaths)
     VC->>MQ: multiQuerySearch(...)
     MQ->>MQ: 拆意图子查询（或退化为单次）
     MQ->>HS: 每路检索
@@ -334,7 +335,7 @@ sequenceDiagram
 | 上游 | [应用启动与全局配置](./应用启动与全局配置.md) | Driver、事务管理器、类型转换 |
 | 上游 | `service/UnifiedEmbeddingService` | 向量化（直连） |
 | 上游 | `ram.nodes.impact.QueryDecomposer` | 查询分解 |
-| 上游 | `knowledgegraph.binding.service.ProjectBindingService` | 路径展开 |
+| 上游 | `knowledgegraph.link.FrontendBackendFactReader` | 路径展开（沿 `CALLS_BACKEND` 相连项目） |
 | 下游 | [知识图谱构建](./知识图谱构建.md) | 节点写入与聚合落库 |
 | 下游 | [影响分析与风险评估](./影响分析与风险评估.md)、[RAM需求评估](./RAM需求评估.md)、[日志云与运维](./日志云与运维.md)、[架构诊断](./架构诊断.md) | 检索与图查询 |
 | 下游 | 进程内 MCP 的 `hybrid_search` 等工具 | 经后端检索接口间接使用（工具清单见 [进程内MCP工具](./进程内MCP工具.md)） |

@@ -233,13 +233,13 @@ flowchart LR
 | POST | `/api/knowledge-graph/test-suggestions` | 管理 | `GenerationController`：`nodeId` + `projectPath` 或 `projectPaths` → 测试建议 |
 | POST | `/api/knowledge-graph/refactor-suggestions` | 管理 | `GenerationController`：`moduleName` + 路径 → 重构建议 |
 | POST | `/api/knowledge-graph/refresh` | 管理 | `RefreshController`：同步增量刷新 |
-| POST | `/api/knowledge-graph/cross-service/build` | 管理 | `CrossServiceBuildController`：跨服务链接构建 |
+| POST | `/api/knowledge-graph/cross-service/relink` | 管理 | `CrossServiceLinkController`：跨服务弱依赖边全局重算 |
+| GET | `/api/knowledge-graph/cross-service/stats` | 管理 | 跨服务边统计 |
 | GET | `/api/knowledge-graph/admin/paths/diagnosis` | 公开 | `KgPathAdminController`：路径诊断 |
 | POST | `/api/knowledge-graph/admin/paths/migrate` | 管理 | `KgPathAdminController`：路径迁移 |
-| GET | `/api/knowledge-graph/binding` | 公开 | `ProjectBindingController`：绑定列表 |
-| POST | `/api/knowledge-graph/binding` | 管理 | 新建前后端绑定 |
-| DELETE | `/api/knowledge-graph/binding/{id}` | 管理 | 删除绑定 |
-| POST | `/api/knowledge-graph/binding/build` | 管理 | 按绑定构建 |
+| POST | `/api/knowledge-graph/frontend-backend/relink` | 管理 | `FrontendBackendLinkController`：前后端跨层边全局重算 |
+| GET | `/api/knowledge-graph/frontend-backend/stats` | 管理 | 前后端跨层边置信度分布 |
+| GET | `/api/knowledge-graph/frontend-backend/edges` | 管理 | 前后端跨层边明细 |
 | GET | `/api/vector-generation/test-embedding` | 公开 | `VectorGenerationController`：向量接口连通性测试 |
 | GET | `/api/vector-generation/status` | 公开 | 向量生成状态 |
 | POST | `/api/vector-generation/start` | 管理 | 启动向量生成 |

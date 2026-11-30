@@ -95,7 +95,8 @@ SSE 与文件下载接口的协议细节见 [05-接口文档](../05-接口文档
 | `KgScheduleController` | `/api/kg-schedules` | 4 | 1 / 0 / 3 | [远程项目管理](./远程项目管理.md) |
 | `LogAnalysisV2Controller` | `/api/v2/log` | 4 | 2 / 0 / 2 | [日志云与运维](./日志云与运维.md) |
 | `OpsController` | `/api/ops` | 4 | 2 / 0 / 2 | [日志云与运维](./日志云与运维.md) |
-| `ProjectBindingController` | `/api/knowledge-graph/binding` | 4 | 1 / 0 / 3 | [知识图谱构建](./知识图谱构建.md) |
+| `FrontendBackendLinkController` | `/api/knowledge-graph/frontend-backend` | 3 | 1 / 2 / 0 | [知识图谱构建](./知识图谱构建.md) |
+| `CrossServiceLinkController` | `/api/knowledge-graph/cross-service` | 2 | 1 / 1 / 0 | [知识图谱构建](./知识图谱构建.md) |
 | `ProjectController` | `/api/projects` | 4 | 3 / 0 / 1 | [远程项目管理](./远程项目管理.md) |
 | `ProjectNameGroupController` | `/api/project-name-group` | 4 | 2 / 0 / 2 | [远程项目管理](./远程项目管理.md) |
 | `SettingsController` | `/api/settings` | 4 | 2 / 0 / 2 | 本页第 6 节 |
@@ -109,7 +110,7 @@ SSE 与文件下载接口的协议细节见 [05-接口文档](../05-接口文档
 | `VectorSearchController` | `/api/vector-search` | 2 | 2 / 0 / 0 | [Neo4j图存储与检索](./Neo4j图存储与检索.md) |
 | `OtlpReceiverController` | `/v1/traces` | 2 | 0 / 0 / 2 | [APM故障诊断](./APM故障诊断.md) |
 | `CodeHubFetchController` | `/api/git/fetch` | 1 | 0 / 0 / 1 | [远程项目管理](./远程项目管理.md) |
-| `CrossServiceBuildController` | `/api/knowledge-graph/cross-service` | 1 | 0 / 0 / 1 | [知识图谱构建](./知识图谱构建.md) |
+| `CrossServiceLinkController` | `/api/knowledge-graph/cross-service` | 2 | 1 / 1 / 0 | [知识图谱构建](./知识图谱构建.md) |
 | `RefreshController` | `/api/knowledge-graph/refresh` | 1 | 0 / 0 / 1 | [知识图谱构建](./知识图谱构建.md) |
 
 `OtlpReceiverController` 的两条映射都是 `POST /v1/traces`，按请求体类型（protobuf / JSON）各有一个处理方法。

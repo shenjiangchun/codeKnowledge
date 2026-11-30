@@ -79,7 +79,8 @@
 | **DSM** | Dependency Structure Matrix | 依赖结构矩阵 | `GET /api/knowledge-graph/dsm` | 同上 |
 | **爆炸半径** | blast radius | 一个节点的上游影响范围 | `GET /api/knowledge-graph/blast-radius/{nodeId}` | 同上 |
 | 热点 | hotspot | 复杂度、变更、入度综合评分高的方法 | `HotspotScorer` | 同上 |
-| 前后端绑定 | `kg_project_binding` | 把前端项目与后端项目配对，检索时展开范围 | `knowledgegraph.binding` | [知识图谱构建](../03-模块说明/知识图谱构建.md) |
+| 跨服务弱依赖边 | `CALLS_REMOTE` | 出站调用 × 机机接口入口的匹配式弱依赖边（EXACT/INFERRED/AMBIGUOUS/UNRESOLVED） | `knowledgegraph.link` | [知识图谱构建](../03-模块说明/知识图谱构建.md) |
+| 前后端跨层边 | `CALLS_BACKEND` | 前端 `ApiClient` × 后端 `EntryPoint` 的匹配式弱依赖边（EXACT/AMBIGUOUS/INFERRED/UNRESOLVED），建图后自动重连 + 0 点全局重算，检索时沿它展开关联项目 | `knowledgegraph.link` | [知识图谱构建](../03-模块说明/知识图谱构建.md) |
 | 全局分析缓存 | `GlobalAnalysisCache` | 扫描器与构建器共享的预扫描数据 | `cache.GlobalAnalysisCache` | [远程项目管理](../03-模块说明/远程项目管理.md) |
 
 ---
