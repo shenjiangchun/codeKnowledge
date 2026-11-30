@@ -132,10 +132,15 @@ public class EvidenceStage implements StageHandler {
         output.put("methodName", methodName);
         output.put("graphStatus", graphStatus);
         output.put("anchors", anchors);
-        output.put("confidence", confidenceOf(graphStatus, anchors.size()));
+        String confidence = confidenceOf(graphStatus, anchors.size());
+        output.put("confidence", confidence);
 
         ctx.publish("evidence", output);
         ctx.log("证据包完成：锚点 " + anchors.size() + " 条，图谱 " + graphStatus);
+        // 确定性门禁（observe 形态）：证据不足不阻断，只把风险显式留在运行日志里
+        if ("low".equals(confidence)) {
+            ctx.log("证据置信度 low：源码/图谱证据均不足，建议人工复核后再决定是否自动修复");
+        }
         return StageOutcome.done(output);
     }
 

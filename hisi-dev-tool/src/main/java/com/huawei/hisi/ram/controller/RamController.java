@@ -97,6 +97,10 @@ public class RamController {
     @Value("${ram.sse.poll-interval-ms:500}")
     private long ssePollIntervalMs;
 
+    /** verify 门模式：off 不检查 / observe 只留痕（默认）/ block 阻断技术方案生成。 */
+    @Value("${ram.gate.verify-mode:observe}")
+    private String verifyGateMode;
+
     private final RamMcpServer ramMcpServer;
     private final AgentEventRepository eventRepository;
     private final AgentSessionRepository sessionRepository;
@@ -672,6 +676,24 @@ public class RamController {
         Map<String, Object> implementOutput = findLatestCheckpointOutput(backendId, "implement");
         String intent = findSessionIntent(backendId);
 
+        // verify 门（block 模式）：按检查项白名单阻断——只有确定性强的检查 4/5 失败才拦，
+        // AC 子串匹配、覆盖率启发式等误杀风险高的检查只留痕
+        if ("block".equals(verifyGateMode)) {
+            Map<String, Object> verifyOutput = findLatestCheckpointOutput(backendId, "verify");
+            List<String> blockers = blockersOf(verifyOutput);
+            if (Boolean.FALSE.equals(verifyOutput == null ? null : verifyOutput.get("pass"))
+                    && !blockers.isEmpty()) {
+                log.warn("[RAM][tech-plan] verify 门阻断 handle={} blockers={}", handle, blockers);
+                return ApiResponse.error(400, "verify 校验未通过：" + String.join("；", blockers));
+            }
+        } else if (!"off".equals(verifyGateMode)) {
+            Map<String, Object> verifyOutput = findLatestCheckpointOutput(backendId, "verify");
+            if (Boolean.FALSE.equals(verifyOutput == null ? null : verifyOutput.get("pass"))) {
+                log.warn("[RAM][tech-plan] verify 未通过（observe 模式不阻断）handle={} blockers={}",
+                        handle, blockersOf(verifyOutput));
+            }
+        }
+
         // Build TechPlanNode input from prior outputs (key names must match
         // what TechPlanNode.execute() reads: impact, implement, intent, projectPath)
         Map<String, Object> techPlanInput = new LinkedHashMap<>();
@@ -740,6 +762,23 @@ public class RamController {
      * session events in reverse order.
      */
     @SuppressWarnings("unchecked")
+    /** verify 白名单检查（确定性强的检查 4/5）的失败详情；其它检查失败不阻断只留痕。 */
+    private static java.util.List<String> blockersOf(Map<String, Object> verifyOutput) {
+        if (verifyOutput == null || !(verifyOutput.get("checks") instanceof java.util.List<?> checks)) {
+            return java.util.List.of();
+        }
+        java.util.List<String> out = new java.util.ArrayList<>();
+        for (Object c : checks) {
+            if (c instanceof Map<?, ?> m && Boolean.FALSE.equals(m.get("passed"))) {
+                String name = String.valueOf(m.get("name"));
+                if ("data_migration_covered".equals(name) || "impact_validation_passed".equals(name)) {
+                    out.add(String.valueOf(m.get("detail")));
+                }
+            }
+        }
+        return out;
+    }
+
     private Map<String, Object> findLatestCheckpointOutput(long backendId, String nodeName) {
         List<AgentEvent> events = eventRepository.findBySessionId(backendId);
         for (int i = events.size() - 1; i >= 0; i--) {

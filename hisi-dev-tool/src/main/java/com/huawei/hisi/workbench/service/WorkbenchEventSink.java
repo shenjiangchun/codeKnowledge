@@ -67,7 +67,10 @@ public class WorkbenchEventSink {
 
     /** 阶段产物：报告 / 候选方案 / Spec / 任务 / 测试结果等。 */
     public void checkpoint(long sessionId, String nodeName, Map<String, Object> output) {
-        append(sessionId, EventType.CHECKPOINT, Map.of("nodeName", nodeName, "output", output),
+        Map<String, Object> payload = new java.util.LinkedHashMap<>();
+        payload.put("nodeName", nodeName);
+        payload.put("output", output);
+        append(sessionId, EventType.CHECKPOINT, payload,
                 "wb-" + sessionId + "-ckpt-" + nodeName + "-r" + round(sessionId, nodeName));
     }
 
@@ -120,13 +123,19 @@ public class WorkbenchEventSink {
 
     private void append(long sessionId, EventType type, Map<String, Object> payload, String idempotencyKey) {
         try {
-            eventRepository.append(AgentEvent.builder()
+            AgentEvent event = AgentEvent.builder()
                     .sessionId(sessionId)
                     .type(type)
                     .payload(objectMapper.writeValueAsString(payload))
                     .idempotencyKey(idempotencyKey)
                     .createdAt(System.currentTimeMillis() / 1000L)
-                    .build());
+                    .build();
+            // 确定性门禁（observe 形态）：tests/e2e 客观结论不过的检查点，validator_status 如实写 FAIL
+            if (type == EventType.CHECKPOINT) {
+                Object passed = payload.get("output") instanceof Map<?, ?> out ? out.get("passed") : null;
+                event.setValidatorStatus(Boolean.FALSE.equals(passed) ? "FAIL" : "OK");
+            }
+            eventRepository.append(event);
         } catch (Exception e) {
             log.warn("[WorkbenchEvents] 事件写入失败 type={} key={}: {}", type, idempotencyKey, e.getMessage());
         }

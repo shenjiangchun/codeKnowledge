@@ -249,10 +249,23 @@ public class DagExecutor {
                 .idempotencyKey(key)
                 .inputsHash(inputsHash)
                 .circuitState("OK")
-                .validatorStatus("OK")
+                // 确定性门禁（observe 形态）：verify/impact 的确定性校验不过，如实写 FAIL
+                .validatorStatus(validatorStatusOf(nodeName, output))
                 .createdAt(nowEpoch())
                 .build();
         eventRepo.append(ev);
+    }
+
+    /** 确定性校验的客观结论：verify.pass=false 或 impact.validation.passed=false → FAIL。 */
+    private static String validatorStatusOf(String nodeName, Map<String, Object> output) {
+        if ("verify".equals(nodeName) && Boolean.FALSE.equals(output.get("pass"))) {
+            return "FAIL";
+        }
+        if ("impact".equals(nodeName) && output.get("validation") instanceof Map<?, ?> v
+                && Boolean.FALSE.equals(v.get("passed"))) {
+            return "FAIL";
+        }
+        return "OK";
     }
 
     private void appendNodeStart(long sessionId, String nodeName) {
