@@ -216,9 +216,9 @@ onUnmounted(() => clearInterval(pollTimer))
 <template>
   <div class="wb-page">
     <header class="wb-pagehead">
-      <div>
-        <span class="wb-title">工作台</span>
-        <span class="wb-sub">技术债清零 · {{ today }}</span>
+      <div class="wb-head-l">
+        <h1 class="wb-title">工作台</h1>
+        <p class="wb-sub">跨项目聚合的技术债待办与清零 · {{ today }}</p>
       </div>
       <div class="wb-actions">
         <el-popover placement="bottom" width="460" trigger="click">
@@ -258,6 +258,12 @@ onUnmounted(() => clearInterval(pollTimer))
         <el-button size="small" :icon="Refresh" :loading="loading" @click="load(true)">刷新</el-button>
       </div>
     </header>
+
+    <!-- V3 分组页签：待办与清零（本页）/ Agent 会话（内置会话页）。修复运行在下方流水线与运行监视器里 -->
+    <nav class="wb-tabs" aria-label="工作台分组">
+      <span class="wb-tab on" aria-current="page">待办与清零</span>
+      <router-link class="wb-tab" to="/ram/chat">Agent 会话</router-link>
+    </nav>
 
     <section class="wb-card mission">
       <div class="m-stat">
@@ -433,17 +439,23 @@ onUnmounted(() => clearInterval(pollTimer))
 
 <style scoped>
 .wb-page { display: flex; flex-direction: column; gap: 12px; min-height: calc(100vh - 96px); }
-.wb-pagehead { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-.wb-title { font-size: 18px; font-weight: 600; }
-.wb-sub { color: var(--el-text-color-secondary); font-size: 13px; margin-left: 10px; }
-.wb-actions { display: flex; gap: 8px; }
-.wb-card { background: #fff; border: 1px solid var(--el-border-color); border-radius: 8px; min-width: 0; }
+.wb-pagehead { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
+.wb-head-l { min-width: 0; }
+.wb-title { font-family: var(--font-display); font-size: var(--fs-20); font-weight: 600; line-height: 1.3; margin: 0; }
+.wb-sub { color: var(--el-text-color-secondary); font-size: var(--fs-14); margin: 2px 0 0; max-width: 65ch; }
+.wb-actions { display: flex; gap: 8px; flex: none; }
+/* V3 分组页签 */
+.wb-tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--el-border-color); }
+.wb-tab { display: inline-flex; align-items: center; height: 34px; padding: 0 12px; border: 0; border-bottom: 2px solid transparent; background: transparent; color: var(--el-text-color-secondary); font-size: var(--fs-14); font-weight: 500; letter-spacing: 0.02em; cursor: pointer; white-space: nowrap; margin-bottom: -1px; text-decoration: none; }
+.wb-tab:hover { color: var(--el-text-color-primary); }
+.wb-tab.on { color: var(--el-text-color-primary); border-bottom-color: var(--el-text-color-primary); }
+.wb-card { background: var(--color-surface); border: 1px solid var(--el-border-color); border-radius: var(--radius-md); min-width: 0; }
 .wb-muted { color: var(--el-text-color-secondary); font-weight: normal; }
 .wb-mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
 .wb-tag { display: inline-flex; align-items: center; height: 20px; padding: 0 7px; border-radius: 4px; font-size: 12px; font-weight: 500; line-height: 1; white-space: nowrap; }
-.sev-P0 { background: #fef2f2; color: var(--color-danger); }
+.sev-P0 { background: var(--el-color-danger-light-9); color: var(--color-danger); }
 .sev-P1 { background: var(--el-color-warning-light-9); color: var(--color-warn); }
-.sev-P2 { background: #f1f5f9; color: #475569; }
+.sev-P2 { background: var(--el-fill-color-light); color: var(--el-text-color-regular); }
 .src-log { background: #f5f3ff; color: #6d28d9; }
 .src-arch_ai { background: #f0fdfa; color: #0f766e; }
 .src-arch_rule { background: #ecfeff; color: #155e75; }
@@ -462,7 +474,7 @@ onUnmounted(() => clearInterval(pollTimer))
 .mission { display: grid; grid-template-columns: repeat(4, minmax(104px, 0.8fr)) 76px minmax(340px, 1.5fr); gap: 18px; align-items: center; padding: 14px 18px; }
 .m-stat { display: flex; flex-direction: column; gap: 2px; }
 .m-label { font-size: 12px; color: var(--el-text-color-secondary); }
-.m-stat b { font-size: 26px; line-height: 1.2; font-variant-numeric: tabular-nums; }
+.m-stat b { font-family: var(--font-display); font-size: var(--fs-24); line-height: 1.15; letter-spacing: -0.01em; font-variant-numeric: tabular-nums; }
 .m-note { font-size: 12px; color: var(--el-text-color-secondary); }
 .m-note.warn { color: var(--color-warn); font-weight: 600; }
 .m-ring { width: 76px; height: 76px; border-radius: 50%; display: grid; place-items: center; }
@@ -472,7 +484,7 @@ onUnmounted(() => clearInterval(pollTimer))
 .m-sub { font-size: 11px; color: var(--el-text-color-secondary); margin-bottom: 6px; grid-column: 1 / -1; }
 .m-projects { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 16px; }
 .m-proj { display: grid; grid-template-columns: minmax(0, 1fr) 44px 32px; align-items: center; gap: 8px; border: 0; background: transparent; font-size: 12px; color: var(--el-text-color-regular); padding: 2px 6px; border-radius: 5px; cursor: pointer; text-align: left; }
-.m-proj:hover, .m-proj.on { background: #eff6ff; color: var(--color-accent-hover); }
+.m-proj:hover, .m-proj.on { background: var(--el-color-primary-light-9); color: var(--color-accent-hover); }
 .pname { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pbar { height: 5px; border-radius: 3px; background: var(--el-border-color); overflow: hidden; }
 .pbar i { display: block; height: 100%; background: var(--el-color-primary); }
@@ -488,7 +500,7 @@ onUnmounted(() => clearInterval(pollTimer))
 .sel { color: var(--color-accent-hover); font-weight: 600; }
 .t-scroll { flex: 1; overflow: auto; }
 table { width: 100%; border-collapse: collapse; font-size: 13px; }
-th { position: sticky; top: 0; background: #fcfcfd; text-align: left; font-weight: 500; font-size: 12px; color: var(--el-text-color-secondary); padding: 7px 10px; border-bottom: 1px solid var(--el-border-color); white-space: nowrap; z-index: 1; }
+th { position: sticky; top: 0; background: var(--color-surface); text-align: left; font-weight: 500; font-size: var(--fs-12); color: var(--el-text-color-secondary); padding: 7px 10px; border-bottom: 1px solid var(--el-border-color); white-space: nowrap; z-index: 1; }
 .th-f { display: flex; flex-direction: column; gap: 3px; }
 .th-sel { border: 1px solid var(--el-border-color); border-radius: 4px; background: #fff; color: var(--el-text-color-regular); font-size: 11px; padding: 1px 4px; max-width: 104px; cursor: pointer; }
 .th-sel:focus { outline: 1px solid var(--el-color-primary); }
@@ -502,9 +514,9 @@ input[type='checkbox'] { accent-color: var(--el-color-primary); }
 .c-title .wb-mono { font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 430px; }
 .c-proj { font-size: 12px; color: var(--el-text-color-regular); white-space: nowrap; max-width: 130px; overflow: hidden; text-overflow: ellipsis; }
 .dots3 { display: inline-flex; gap: 3px; }
-.dots3 i { width: 7px; height: 7px; border-radius: 50%; background: #d1d5db; }
+.dots3 i { width: 7px; height: 7px; border-radius: 50%; background: var(--el-border-color-hover); }
 .dots3.high i { background: var(--color-success); }
-.dots3.medium i:nth-child(-n + 2) { background: #d97706; }
+.dots3.medium i:nth-child(-n + 2) { background: var(--color-warn); }
 .dots3.low i:nth-child(1) { background: var(--color-danger); }
 .c-status { min-width: 160px; }
 .prog { height: 4px; border-radius: 2px; background: var(--el-border-color); margin-bottom: 4px; overflow: hidden; }
@@ -523,10 +535,10 @@ input[type='checkbox'] { accent-color: var(--el-color-primary); }
   .tiles { flex: none; }
 }
 .tile { display: grid; grid-template-columns: auto minmax(0, 170px) auto; align-items: center; gap: 3px 8px; padding: 5px 10px; border: 1px solid var(--el-border-color); border-radius: 8px; background: #fff; cursor: pointer; text-align: left; flex-shrink: 0; max-width: 100%; }
-.tile.waiting { border-color: #f59e0b; background: var(--el-color-warning-light-9); }
+.tile.waiting { border-color: var(--color-warn); background: var(--el-color-warning-light-9); }
 .tile.queued { border-color: var(--el-text-color-placeholder); background: var(--el-fill-color-extra-light); }
 .tile-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--el-color-primary); }
-.tile.waiting .tile-dot { background: #f59e0b; animation: blink 1.4s infinite; }
+.tile.waiting .tile-dot { background: var(--color-warn); animation: blink 1.4s infinite; }
 .tile.queued .tile-dot { background: var(--el-text-color-placeholder); }
 .tile-title { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--el-text-color-primary); }
 .tile-stage { grid-column: 2; font-size: 12px; color: var(--el-text-color-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

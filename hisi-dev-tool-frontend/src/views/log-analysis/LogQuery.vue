@@ -1,5 +1,11 @@
 <template>
   <div class="log-query">
+    <header class="lq-pagehead">
+      <div>
+        <h1 class="lq-title">日志分析</h1>
+        <p class="lq-sub">日志检索、诊断报告与 AI 根因分析</p>
+      </div>
+    </header>
     <el-tabs v-model="activeTab" type="border-card">
       <el-tab-pane label="日志查询" name="query">
         <el-card header="日志查询">
@@ -1649,6 +1655,11 @@ const showDetail = (row: LogEntry) => {
 </script>
 
 <style scoped>
+/* V3 页头 */
+.lq-pagehead { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 14px; }
+.lq-title { font-family: var(--font-display); font-size: var(--fs-20); font-weight: 600; line-height: 1.3; margin: 0; }
+.lq-sub { color: var(--el-text-color-secondary); font-size: var(--fs-14); margin: 2px 0 0; }
+
 .mt-4 {
   margin-top: 16px;
 }

@@ -73,13 +73,24 @@ function truncate(s: string | null, max = 80): string {
 
 <template>
   <div class="ram-session-list">
+    <header class="rs-pagehead">
+      <div>
+        <h1 class="rs-title">需求分析</h1>
+        <p class="rs-sub">从需求描述到影响面、实现方案与验证的多智能体流水线</p>
+      </div>
+      <div class="rs-actions">
+        <el-button type="primary" size="small" @click="gotoNew">创建新分析</el-button>
+      </div>
+    </header>
+    <!-- V3 分组页签：需求分析（本页）/ 项目现状（精准定位） -->
+    <nav class="rs-tabs" aria-label="变更评估分组">
+      <span class="rs-tab on" aria-current="page">需求分析</span>
+      <router-link class="rs-tab" to="/ram/status">项目现状</router-link>
+    </nav>
     <el-card>
       <template #header>
         <div class="card-header">
           <span>需求分析大师 · 历史会话</span>
-          <el-button type="primary" size="small" @click="gotoNew">
-            创建新分析
-          </el-button>
         </div>
       </template>
 
@@ -114,8 +125,17 @@ function truncate(s: string | null, max = 80): string {
 
 <style scoped>
 .ram-session-list {
-  padding: 16px;
+  padding: 0;
 }
+/* V3 页头与分组页签 */
+.rs-pagehead { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 14px; }
+.rs-title { font-family: var(--font-display); font-size: var(--fs-20); font-weight: 600; line-height: 1.3; margin: 0; }
+.rs-sub { color: var(--el-text-color-secondary); font-size: var(--fs-14); margin: 2px 0 0; max-width: 65ch; }
+.rs-actions { flex: none; }
+.rs-tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--el-border-color); margin-bottom: 14px; }
+.rs-tab { display: inline-flex; align-items: center; height: 34px; padding: 0 12px; border: 0; border-bottom: 2px solid transparent; background: transparent; color: var(--el-text-color-secondary); font-size: var(--fs-14); font-weight: 500; letter-spacing: 0.02em; cursor: pointer; white-space: nowrap; margin-bottom: -1px; text-decoration: none; }
+.rs-tab:hover { color: var(--el-text-color-primary); }
+.rs-tab.on { color: var(--el-text-color-primary); border-bottom-color: var(--el-text-color-primary); }
 .card-header {
   display: flex;
   align-items: center;
