@@ -1138,7 +1138,10 @@ public class CodeAnalysisCoreService {
 
                     // 第二阶段：无实现类结果时，回退到接口本身（覆盖 @FeignClient 等无 impl 场景）
                     if (results.isEmpty()) {
-                        log.info("[EnhancedFieldCall] Phase2接口回退: scopeName={}, interfaceTypes={}", scopeName, interfaceTypes);
+                        // 微服务项目里 Feign/Mapper 型字段极多，这条回退日志在热循环中会刷屏，与同函数其余日志一致走 debug 门控
+                        if (featureConfig.isDebugLogging()) {
+                            log.debug("[EnhancedFieldCall] Phase2接口回退: scopeName={}, interfaceTypes={}", scopeName, interfaceTypes);
+                        }
                         for (String typeName : interfaceTypes) {
                             List<MethodDeclaration> methods = resolveMethodByType(methodCall, typeName);
                             if (!methods.isEmpty()) {
