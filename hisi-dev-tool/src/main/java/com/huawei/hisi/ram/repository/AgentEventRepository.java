@@ -39,4 +39,7 @@ public interface AgentEventRepository {
      * 片段命中后仍需由调用方解析 payload 二次确认。
      */
     List<AgentEvent> findCheckpointsContaining(String payloadFragment, long createdAfterEpoch);
+
+    /** 跨会话按事件类型扫最新 N 条（评测台挑黄金集候选用，按时间倒序）。 */
+    List<AgentEvent> findByType(EventType type, int limit);
 }

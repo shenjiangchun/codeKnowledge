@@ -53,4 +53,9 @@ public class InMemoryAgentEvents implements AgentEventRepository {
         return events.stream().filter(e -> e.getType() == EventType.CHECKPOINT && e.getPayload() != null
                 && e.getPayload().contains(payloadFragment) && e.getCreatedAt() > createdAfterEpoch).toList();
     }
+
+    @Override
+    public List<AgentEvent> findByType(EventType type, int limit) {
+        return events.stream().filter(e -> e.getType() == type).limit(limit).toList();
+    }
 }

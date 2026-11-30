@@ -152,6 +152,13 @@ public class JdbcAgentEventRepository implements AgentEventRepository {
                 mapper, "%" + payloadFragment + "%", createdAfterEpoch);
     }
 
+    @Override
+    public List<AgentEvent> findByType(EventType type, int limit) {
+        return jdbc.query(
+                SELECT_COLS + " WHERE type = ? ORDER BY created_at DESC LIMIT ?",
+                mapper, type.name(), limit);
+    }
+
     private static Long nullableLong(Object o) {
         if (o == null) return null;
         if (o instanceof Number n) return n.longValue();
