@@ -126,7 +126,7 @@ const LEGEND: { key: RingColumn; label: string; color: string }[] = [
   display: inline-block;
   background:
     radial-gradient(circle at 50% 50%, rgba(64, 158, 255, 0.03) 0%, transparent 60%),
-    #fafbfc;
+    var(--color-rail);
   border-radius: 12px;
   overflow: hidden;
 }
@@ -142,7 +142,7 @@ const LEGEND: { key: RingColumn; label: string; color: string }[] = [
   display: flex;
   align-items: center;
   justify-content: center;
-  color: #909399;
+  color: var(--el-text-color-secondary);
   font-size: 14px;
   pointer-events: none;
 }
@@ -152,7 +152,7 @@ const LEGEND: { key: RingColumn; label: string; color: string }[] = [
   bottom: 8px;
   right: 8px;
   background: rgba(255, 255, 255, 0.92);
-  border: 1px solid #ebeef5;
+  border: 1px solid var(--el-border-color);
   border-radius: 8px;
   padding: 4px 10px;
   font-size: 11px;
@@ -176,6 +176,6 @@ const LEGEND: { key: RingColumn; label: string; color: string }[] = [
 
 .legend-label {
   font-weight: 600;
-  color: #606266;
+  color: var(--el-text-color-regular);
 }
 </style>

@@ -284,7 +284,7 @@ onMounted(() => {
   gap: 12px;
   margin-bottom: 16px;
   padding: 12px;
-  background: #f5f7fa;
+  background: var(--el-fill-color-light);
   border-radius: 4px;
 }
 
@@ -305,7 +305,7 @@ onMounted(() => {
   width: 400px;
   display: flex;
   flex-direction: column;
-  border: 1px solid #e4e7ed;
+  border: 1px solid var(--el-border-color-light);
   border-radius: 4px;
   overflow: hidden;
 }
@@ -315,14 +315,14 @@ onMounted(() => {
   justify-content: space-between;
   align-items: center;
   padding: 12px;
-  background: #f5f7fa;
-  border-bottom: 1px solid #e4e7ed;
+  background: var(--el-fill-color-light);
+  border-bottom: 1px solid var(--el-border-color-light);
   font-weight: 500;
 }
 
 .right-panel {
   flex: 1;
-  border: 1px solid #e4e7ed;
+  border: 1px solid var(--el-border-color-light);
   border-radius: 4px;
   overflow: hidden;
 }
@@ -336,7 +336,7 @@ onMounted(() => {
 .entry-type-tag {
   flex-shrink: 0;
   font-size: 12px;
-  color: #909399;
+  color: var(--el-text-color-secondary);
   min-width: 70px;
 }
 

@@ -116,18 +116,18 @@ async function ignore() {
 
 <style scoped>
 .wb-item-detail { display: flex; flex-direction: column; height: 100%; padding: 18px 22px; }
-.d-head { border-bottom: 1px solid #f3f4f6; padding-bottom: 10px; }
+.d-head { border-bottom: 1px solid var(--el-fill-color-light); padding-bottom: 10px; }
 .d-tags { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
 .d-id { margin-left: auto; font-size: 11px; }
 .d-head h3 { font-size: 16px; line-height: 1.45; margin: 10px 0 4px; }
-.d-meta { display: flex; gap: 12px; font-size: 12px; color: #6b7280; margin-top: 6px; }
+.d-meta { display: flex; gap: 12px; font-size: 12px; color: var(--el-text-color-secondary); margin-top: 6px; }
 .d-body { flex: 1; overflow-y: auto; padding: 4px 0 8px; }
-.d-body section { padding: 10px 0; border-bottom: 1px dashed #f3f4f6; }
-.d-body h4 { font-size: 12px; color: #6b7280; font-weight: 500; margin-bottom: 4px; display: flex; justify-content: space-between; }
+.d-body section { padding: 10px 0; border-bottom: 1px dashed var(--el-fill-color-light); }
+.d-body h4 { font-size: 12px; color: var(--el-text-color-secondary); font-weight: 500; margin-bottom: 4px; display: flex; justify-content: space-between; }
 .d-body p { font-size: 13px; line-height: 1.7; }
 .d-ev { list-style: none; display: grid; gap: 4px; }
-.d-ev code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; background: #f9fafb; border: 1px solid #f3f4f6; border-radius: 4px; padding: 2px 6px; display: block; word-break: break-all; }
-.d-foot { padding-top: 12px; border-top: 1px solid #e5e7eb; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-.hint { flex-basis: 100%; font-size: 12px; color: #6b7280; }
-.done-text { color: #15803d; font-weight: 600; }
+.d-ev code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; background: var(--el-fill-color-extra-light); border: 1px solid var(--el-fill-color-light); border-radius: 4px; padding: 2px 6px; display: block; word-break: break-all; }
+.d-foot { padding-top: 12px; border-top: 1px solid var(--el-border-color); display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.hint { flex-basis: 100%; font-size: 12px; color: var(--el-text-color-secondary); }
+.done-text { color: var(--color-success); font-weight: 600; }
 </style>

@@ -583,19 +583,19 @@ onMounted(() => {
   margin-bottom: 12px;
   font-size: 16px;
   font-weight: 500;
-  color: #303133;
+  color: var(--el-text-color-primary);
 }
 
 .services-label {
   font-size: 13px;
   font-weight: 400;
-  color: #606266;
+  color: var(--el-text-color-regular);
   margin-left: 4px;
 }
 
 .service-name {
   font-size: 12px;
-  color: #606266;
+  color: var(--el-text-color-regular);
 }
 
 .cross-switch {
@@ -616,7 +616,7 @@ onMounted(() => {
 
 .merged-flow-container {
   height: 600px;
-  border: 1px solid #ebeef5;
+  border: 1px solid var(--el-border-color);
   border-radius: 8px;
   margin-top: 12px;
 }

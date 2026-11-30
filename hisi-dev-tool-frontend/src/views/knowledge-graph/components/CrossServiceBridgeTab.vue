@@ -433,7 +433,7 @@ onMounted(() => {
   margin-left: 10px;
   font-size: 12px;
   font-weight: 400;
-  color: #909399;
+  color: var(--el-text-color-secondary);
 }
 
 .conf-row {
@@ -446,15 +446,15 @@ onMounted(() => {
 .conf-card {
   min-width: 110px;
   padding: 8px 12px;
-  border: 1px solid #ebeef5;
+  border: 1px solid var(--el-border-color);
   border-radius: 8px;
-  background: #fafbfc;
+  background: var(--color-rail);
 }
 
 .conf-num {
   font-size: 22px;
   font-weight: 600;
-  color: #303133;
+  color: var(--el-text-color-primary);
 }
 
 .conf-label {
@@ -466,7 +466,7 @@ onMounted(() => {
 
 .conf-proto {
   font-size: 12px;
-  color: #606266;
+  color: var(--el-text-color-regular);
 }
 
 .cross-service-bridge-tab {
@@ -479,18 +479,18 @@ onMounted(() => {
 
 .stats-row :deep(.el-card) {
   border-radius: 10px;
-  border: 1px solid #ebeef5;
+  border: 1px solid var(--el-border-color);
 }
 
 .stats-row :deep(.el-statistic__head) {
   font-size: 12px;
-  color: #909399;
+  color: var(--el-text-color-secondary);
 }
 
 .stats-row :deep(.el-statistic__content) {
   font-size: 22px;
   font-weight: 600;
-  color: #303133;
+  color: var(--el-text-color-primary);
 }
 
 .section-card {
@@ -501,9 +501,9 @@ onMounted(() => {
 .section-card :deep(.el-card__header) {
   font-weight: 600;
   font-size: 14px;
-  color: #303133;
-  background: #fafbfc;
-  border-bottom: 1px solid #f0f2f5;
+  color: var(--el-text-color-primary);
+  background: var(--color-rail);
+  border-bottom: 1px solid var(--el-border-color-lighter);
 }
 
 .tag-list {
@@ -538,6 +538,6 @@ onMounted(() => {
 }
 
 .text-muted {
-  color: #c0c4cc;
+  color: var(--el-text-color-placeholder);
 }
 </style>

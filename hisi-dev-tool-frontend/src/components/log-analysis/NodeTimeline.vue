@@ -125,9 +125,9 @@ function statusIcon(status: NodeState['status']): string {
 <style scoped>
 .node-timeline {
   padding: 16px;
-  background: #fafafa;
+  background: var(--el-fill-color-extra-light);
   border-radius: 8px;
-  border: 1px solid #ebeef5;
+  border: 1px solid var(--el-border-color);
 }
 .timeline-header {
   display: flex;
@@ -138,7 +138,7 @@ function statusIcon(status: NodeState['status']): string {
 .timeline-title {
   font-weight: 600;
   font-size: 14px;
-  color: #303133;
+  color: var(--el-text-color-primary);
 }
 .timeline-nodes {
   display: flex;
@@ -164,11 +164,11 @@ function statusIcon(status: NodeState['status']): string {
   display: block;
   width: 100%;
   height: 2px;
-  background: #dcdfe6;
+  background: var(--el-border-color);
   transition: background 0.3s;
 }
 .connector-line.active {
-  background: #67c23a;
+  background: var(--color-success);
 }
 .node-badge {
   width: 28px;
@@ -178,19 +178,19 @@ function statusIcon(status: NodeState['status']): string {
   align-items: center;
   justify-content: center;
   background: #fff;
-  border: 2px solid #dcdfe6;
+  border: 2px solid var(--el-border-color);
   z-index: 1;
   transition: border-color 0.3s;
 }
 .status-running .node-badge {
-  border-color: #e6a23c;
+  border-color: var(--color-warn);
   animation: pulse 1.5s infinite;
 }
 .status-done .node-badge {
-  border-color: #67c23a;
+  border-color: var(--color-success);
 }
 .status-error .node-badge {
-  border-color: #f56c6c;
+  border-color: var(--color-danger);
 }
 .node-icon {
   font-size: 14px;
@@ -204,16 +204,16 @@ function statusIcon(status: NodeState['status']): string {
 }
 .node-label {
   font-size: 12px;
-  color: #606266;
+  color: var(--el-text-color-regular);
   font-weight: 500;
 }
 .node-duration {
   font-size: 11px;
-  color: #909399;
+  color: var(--el-text-color-secondary);
 }
 .node-error {
   font-size: 11px;
-  color: #f56c6c;
+  color: var(--color-danger);
   max-width: 120px;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -223,11 +223,11 @@ function statusIcon(status: NodeState['status']): string {
   margin-top: 12px;
   text-align: right;
   font-size: 12px;
-  color: #909399;
+  color: var(--el-text-color-secondary);
 }
 .timeline-empty {
   font-size: 12px;
-  color: #909399;
+  color: var(--el-text-color-secondary);
 }
 @keyframes pulse {
   0%, 100% { box-shadow: 0 0 0 0 rgba(230, 162, 60, 0.4); }

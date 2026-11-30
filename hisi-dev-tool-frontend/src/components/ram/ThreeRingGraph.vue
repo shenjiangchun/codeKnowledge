@@ -176,7 +176,7 @@ const LEGEND: { key: RingKey; label: string; desc: string }[] = [
           height="20"
           rx="10"
           fill="#ffffff"
-          stroke="#909399"
+          stroke="var(--el-text-color-secondary)"
           stroke-width="1"
         />
         <text
@@ -184,7 +184,7 @@ const LEGEND: { key: RingKey; label: string; desc: string }[] = [
           :y="ov.cy + 4"
           text-anchor="middle"
           font-size="11"
-          fill="#606266"
+          fill="var(--el-text-color-regular)"
         >
           +{{ ov.hiddenCount }} 个
         </text>
@@ -199,7 +199,7 @@ const LEGEND: { key: RingKey; label: string; desc: string }[] = [
         :y1="edge.y1"
         :x2="edge.x2"
         :y2="edge.y2"
-        stroke="#909399"
+        stroke="var(--el-text-color-secondary)"
         stroke-width="1"
         opacity="0.35"
         stroke-dasharray="2 4"
@@ -259,7 +259,7 @@ const LEGEND: { key: RingKey; label: string; desc: string }[] = [
   display: inline-block;
   background:
     radial-gradient(circle at 50% 50%, rgba(64, 158, 255, 0.05) 0%, transparent 60%),
-    #fafbfc;
+    var(--color-rail);
   border-radius: 12px;
 }
 .three-ring-graph {
@@ -276,7 +276,7 @@ const LEGEND: { key: RingKey; label: string; desc: string }[] = [
 }
 .ring-node-group:hover .ring-node {
   filter: drop-shadow(0 0 6px rgba(64, 158, 255, 0.6));
-  stroke: #409EFF;
+  stroke: var(--el-color-primary);
   stroke-width: 2;
 }
 .ring-node-label {
@@ -288,7 +288,7 @@ const LEGEND: { key: RingKey; label: string; desc: string }[] = [
   top: 12px;
   right: 12px;
   background: rgba(255, 255, 255, 0.9);
-  border: 1px solid #ebeef5;
+  border: 1px solid var(--el-border-color);
   border-radius: 8px;
   padding: 8px 10px;
   font-size: 11px;
@@ -309,23 +309,23 @@ const LEGEND: { key: RingKey; label: string; desc: string }[] = [
 }
 .legend-label {
   font-weight: 600;
-  color: #303133;
+  color: var(--el-text-color-primary);
 }
 .legend-desc {
-  color: #909399;
+  color: var(--el-text-color-secondary);
 }
 .reset-btn {
   margin-top: 4px;
   font-size: 11px;
-  border: 1px solid #DCDFE6;
+  border: 1px solid var(--el-border-color);
   background: #FFFFFF;
   border-radius: 4px;
   padding: 2px 8px;
   cursor: pointer;
-  color: #606266;
+  color: var(--el-text-color-regular);
 }
 .reset-btn:hover {
-  border-color: #409EFF;
-  color: #409EFF;
+  border-color: var(--el-color-primary);
+  color: var(--el-color-primary);
 }
 </style>

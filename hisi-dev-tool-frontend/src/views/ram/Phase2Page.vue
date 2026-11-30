@@ -397,12 +397,12 @@ function goBack(): void {
   gap: 12px;
 }
 .loading-text {
-  color: #606266;
+  color: var(--el-text-color-regular);
   font-size: 14px;
   font-weight: 500;
 }
 .loading-hint {
-  color: #909399;
+  color: var(--el-text-color-secondary);
   font-size: 12px;
 }
 .error-container {
@@ -413,18 +413,18 @@ function goBack(): void {
 }
 .section-content {
   padding: 12px;
-  background: #f5f7fa;
+  background: var(--el-fill-color-light);
   border-radius: 6px;
 }
 .empty-hint {
-  color: #909399;
+  color: var(--el-text-color-secondary);
   text-align: center;
   padding: 16px;
 }
 .empty-container {
   text-align: center;
   padding: 40px;
-  color: #909399;
+  color: var(--el-text-color-secondary);
 }
 /* V2 layered report styles */
 .layer-card {
@@ -433,7 +433,7 @@ function goBack(): void {
 .layer-title {
   font-weight: 600;
   font-size: 16px;
-  color: #303133;
+  color: var(--el-text-color-primary);
 }
 .detail-header {
   display: flex;
@@ -467,7 +467,7 @@ function goBack(): void {
 .recommendations-section h4 {
   margin: 0 0 12px;
   font-size: 14px;
-  color: #606266;
+  color: var(--el-text-color-regular);
 }
 .finding-item {
   display: flex;
@@ -475,10 +475,10 @@ function goBack(): void {
   align-items: baseline;
   gap: 8px;
   padding: 8px 0;
-  border-bottom: 1px solid #f0f0f0;
+  border-bottom: 1px solid var(--el-border-color-lighter);
 }
 .finding-desc {
-  color: #303133;
+  color: var(--el-text-color-primary);
 }
 .finding-chains {
   display: flex;
@@ -499,14 +499,14 @@ function goBack(): void {
 .impact-to {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 13px;
-  color: #409eff;
+  color: var(--el-color-primary);
 }
 .impact-desc {
-  color: #606266;
+  color: var(--el-text-color-regular);
 }
 .chain-summary {
   padding: 8px 0;
-  color: #303133;
+  color: var(--el-text-color-primary);
   line-height: 1.6;
 }
 .expandable-tag {

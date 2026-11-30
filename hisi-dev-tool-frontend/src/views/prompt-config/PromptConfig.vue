@@ -170,14 +170,14 @@ onMounted(() => {
 
 .config-header p {
   margin: 0;
-  color: #606266;
+  color: var(--el-text-color-regular);
 }
 
 .config-header code {
-  background: #f5f7fa;
+  background: var(--el-fill-color-light);
   padding: 2px 8px;
   border-radius: 4px;
-  color: #409eff;
+  color: var(--el-color-primary);
 }
 
 .config-content {
@@ -203,12 +203,12 @@ onMounted(() => {
 }
 
 .template-item:hover {
-  background: #f5f7fa;
+  background: var(--el-fill-color-light);
 }
 
 .template-item.active {
-  background: #ecf5ff;
-  border-color: #409eff;
+  background: var(--el-color-primary-light-9);
+  border-color: var(--el-color-primary);
 }
 
 .template-name {
@@ -218,7 +218,7 @@ onMounted(() => {
 
 .template-desc {
   font-size: 12px;
-  color: #909399;
+  color: var(--el-text-color-secondary);
 }
 
 .template-editor {
@@ -231,7 +231,7 @@ onMounted(() => {
 
 .editor-header {
   padding: 16px 24px;
-  border-bottom: 1px solid #e4e7ed;
+  border-bottom: 1px solid var(--el-border-color-light);
   display: flex;
   justify-content: space-between;
   align-items: center;
@@ -279,7 +279,7 @@ onMounted(() => {
 
 .variables-panel,
 .preview-panel {
-  background: #f5f7fa;
+  background: var(--el-fill-color-light);
   border-radius: 8px;
   padding: 16px;
 }
@@ -300,7 +300,7 @@ onMounted(() => {
 }
 
 .no-variables {
-  color: #909399;
+  color: var(--el-text-color-secondary);
   font-size: 13px;
 }
 
@@ -322,7 +322,7 @@ onMounted(() => {
 }
 
 .preview-content :deep(pre) {
-  background: #f5f7fa;
+  background: var(--el-fill-color-light);
   padding: 8px;
   border-radius: 4px;
   overflow-x: auto;

@@ -370,7 +370,7 @@
             <el-table-column prop="appId" label="应用" width="120">
               <template #default="{ row }">
                 <el-tag v-if="row.appId" type="info" size="small">{{ row.appId }}</el-tag>
-                <span v-else style="color: #909399">-</span>
+                <span v-else style="color: var(--el-text-color-secondary)">-</span>
               </template>
             </el-table-column>
             <el-table-column prop="status" label="状态" width="160">
@@ -397,13 +397,13 @@
             <el-table-column prop="errorType" label="错误类型" width="180">
               <template #default="{ row }">
                 <span v-if="row.errorType">{{ row.errorType }}</span>
-                <span v-else style="color: #909399">-</span>
+                <span v-else style="color: var(--el-text-color-secondary)">-</span>
               </template>
             </el-table-column>
             <el-table-column prop="serviceName" label="服务" width="150">
               <template #default="{ row }">
                 <span v-if="row.serviceName">{{ row.serviceName }}</span>
-                <span v-else style="color: #909399">-</span>
+                <span v-else style="color: var(--el-text-color-secondary)">-</span>
               </template>
             </el-table-column>
             <el-table-column prop="occurrenceCount" label="出现次数" width="100">
@@ -554,7 +554,7 @@
         <!-- 解析后的错误信息 -->
         <div class="detail-section" v-if="parsedLogDetail?.parseSuccess">
           <div class="section-title error-title">
-            <el-icon color="#f56c6c"><Warning /></el-icon>
+            <el-icon color="var(--color-danger)"><Warning /></el-icon>
             错误信息
           </div>
           <div class="error-info-card">
@@ -597,7 +597,7 @@
         <!-- Caused by 链 -->
         <div class="detail-section" v-if="parsedLogDetail?.causedByChain?.length">
           <div class="section-title caused-by-title">
-            <el-icon color="#e6a23c"><Cpu /></el-icon>
+            <el-icon color="var(--color-warn)"><Cpu /></el-icon>
             Caused By ({{ parsedLogDetail.causedByChain.length }} 层)
           </div>
           <div class="caused-by-chain">
@@ -649,11 +649,11 @@
           </el-descriptions-item>
           <el-descriptions-item label="错误类型">
             <el-tag v-if="selectedReport.errorType" type="danger">{{ selectedReport.errorType }}</el-tag>
-            <span v-else style="color: #909399">-</span>
+            <span v-else style="color: var(--el-text-color-secondary)">-</span>
           </el-descriptions-item>
           <el-descriptions-item label="服务">
             <span v-if="selectedReport.serviceName">{{ selectedReport.serviceName }}</span>
-            <span v-else style="color: #909399">-</span>
+            <span v-else style="color: var(--el-text-color-secondary)">-</span>
           </el-descriptions-item>
           <el-descriptions-item label="创建时间">{{ formatReportTime(selectedReport.createdAt) }}</el-descriptions-item>
           <el-descriptions-item label="更新时间">{{ formatReportTime(selectedReport.updatedAt) }}</el-descriptions-item>
@@ -1674,9 +1674,9 @@ const showDetail = (row: LogEntry) => {
   align-items: center;
   gap: 8px;
   padding: 8px 12px;
-  background: #f5f7fa;
+  background: var(--el-fill-color-light);
   border-radius: 6px;
-  border: 1px solid #ebeef5;
+  border: 1px solid var(--el-border-color);
 }
 
 .dsl-preview {
@@ -1696,7 +1696,7 @@ const showDetail = (row: LogEntry) => {
 
 .form-hint {
   margin-left: 8px;
-  color: #909399;
+  color: var(--el-text-color-secondary);
   font-size: 12px;
 }
 
@@ -1720,11 +1720,11 @@ const showDetail = (row: LogEntry) => {
 .query-card {
   cursor: pointer;
   transition: all 0.2s;
-  border: 1px solid #e4e7ed;
+  border: 1px solid var(--el-border-color-light);
 }
 
 .query-card:hover {
-  border-color: #409EFF;
+  border-color: var(--el-color-primary);
   box-shadow: 0 2px 12px rgba(64, 158, 255, 0.2);
 }
 
@@ -1733,17 +1733,17 @@ const showDetail = (row: LogEntry) => {
   align-items: center;
   gap: 8px;
   font-weight: 500;
-  color: #303133;
+  color: var(--el-text-color-primary);
 }
 
 .query-card-header .el-icon {
-  color: #409EFF;
+  color: var(--el-color-primary);
 }
 
 .query-desc {
   margin: 8px 0 0;
   font-size: 12px;
-  color: #909399;
+  color: var(--el-text-color-secondary);
 }
 
 .dsl-builder-header {
@@ -1765,13 +1765,13 @@ const showDetail = (row: LogEntry) => {
 
 .result-count {
   font-size: 13px;
-  color: #909399;
+  color: var(--el-text-color-secondary);
 }
 
 .trace-id {
   font-family: monospace;
   font-size: 12px;
-  color: #409eff;
+  color: var(--el-color-primary);
   cursor: pointer;
 }
 
@@ -1796,14 +1796,14 @@ const showDetail = (row: LogEntry) => {
 .section-title {
   font-size: 14px;
   font-weight: 500;
-  color: #303133;
+  color: var(--el-text-color-primary);
   margin-bottom: 8px;
   padding-left: 8px;
-  border-left: 3px solid #409eff;
+  border-left: 3px solid var(--el-color-primary);
 }
 
 .message-content {
-  background: #f5f7fa;
+  background: var(--el-fill-color-light);
   padding: 12px;
   border-radius: 6px;
   font-size: 13px;
@@ -1829,7 +1829,7 @@ const showDetail = (row: LogEntry) => {
 }
 
 .raw-fields {
-  background: #f5f7fa;
+  background: var(--el-fill-color-light);
   padding: 12px;
   border-radius: 6px;
   font-size: 12px;
@@ -1846,12 +1846,12 @@ const showDetail = (row: LogEntry) => {
   display: flex;
   align-items: center;
   gap: 8px;
-  border-left-color: #f56c6c;
-  color: #f56c6c;
+  border-left-color: var(--color-danger);
+  color: var(--color-danger);
 }
 
 .error-info-card {
-  background: #fef0f0;
+  background: var(--el-color-danger-light-9);
   border-radius: 8px;
   padding: 16px;
   border: 1px solid #fbc4c4;
@@ -1859,7 +1859,7 @@ const showDetail = (row: LogEntry) => {
 
 .error-info-card .label {
   font-size: 13px;
-  color: #909399;
+  color: var(--el-text-color-secondary);
   margin-right: 8px;
 }
 
@@ -1874,7 +1874,7 @@ const showDetail = (row: LogEntry) => {
 .error-message {
   font-family: 'Consolas', 'Monaco', monospace;
   font-size: 13px;
-  color: #303133;
+  color: var(--el-text-color-primary);
   background: #fff;
   padding: 8px 12px;
   border-radius: 4px;
@@ -1890,7 +1890,7 @@ const showDetail = (row: LogEntry) => {
 
 .header-message {
   font-size: 13px;
-  color: #606266;
+  color: var(--el-text-color-regular);
   line-height: 1.5;
 }
 
@@ -1956,8 +1956,8 @@ const showDetail = (row: LogEntry) => {
   display: flex;
   align-items: center;
   gap: 8px;
-  border-left-color: #e6a23c;
-  color: #e6a23c;
+  border-left-color: var(--color-warn);
+  color: var(--color-warn);
 }
 
 .caused-by-chain {
@@ -1967,7 +1967,7 @@ const showDetail = (row: LogEntry) => {
 }
 
 .caused-by-item {
-  background: #fdf6ec;
+  background: var(--el-color-warning-light-9);
   border-radius: 8px;
   padding: 12px;
   border: 1px solid #f5dab1;
@@ -1983,18 +1983,18 @@ const showDetail = (row: LogEntry) => {
 .cause-message {
   font-family: 'Consolas', 'Monaco', monospace;
   font-size: 12px;
-  color: #606266;
+  color: var(--el-text-color-regular);
 }
 
 .cause-frames {
   padding-left: 12px;
-  border-left: 2px solid #e6a23c;
+  border-left: 2px solid var(--color-warn);
   margin-top: 8px;
 }
 
 .more-frames {
   font-size: 11px;
-  color: #909399;
+  color: var(--el-text-color-secondary);
   padding-left: 8px;
   font-style: italic;
 }
@@ -2007,7 +2007,7 @@ const showDetail = (row: LogEntry) => {
 
 /* Markdown 渲染样式 */
 .markdown-content {
-  background: #f5f7fa;
+  background: var(--el-fill-color-light);
   padding: 16px;
   border-radius: 8px;
   font-size: 14px;
@@ -2019,7 +2019,7 @@ const showDetail = (row: LogEntry) => {
 .markdown-content h1, .markdown-content h2, .markdown-content h3,
 .markdown-content h4, .markdown-content h5, .markdown-content h6 {
   margin: 0 0 12px 0;
-  color: #303133;
+  color: var(--el-text-color-primary);
 }
 
 .markdown-content h1 { font-size: 18px; }
@@ -2040,7 +2040,7 @@ const showDetail = (row: LogEntry) => {
 }
 
 .markdown-content code {
-  background: #e4e7ed;
+  background: var(--el-border-color-light);
   padding: 2px 6px;
   border-radius: 4px;
   font-family: 'Consolas', 'Monaco', monospace;
@@ -2063,28 +2063,28 @@ const showDetail = (row: LogEntry) => {
 }
 
 .markdown-content strong {
-  color: #303133;
+  color: var(--el-text-color-primary);
   font-weight: 600;
 }
 
 .markdown-content a {
-  color: #409eff;
+  color: var(--el-color-primary);
   text-decoration: none;
 }
 
 .error-summary-md {
-  background: #fef0f0;
+  background: var(--el-color-danger-light-9);
   border: 1px solid #fbc4c4;
 }
 
 .root-cause-md {
-  background: #fdf6ec;
-  border: 1px solid #faecd8;
+  background: var(--el-color-warning-light-9);
+  border: 1px solid var(--el-color-warning-light-8);
 }
 
 .fix-suggestions-md {
-  background: #f0f9eb;
-  border: 1px solid #e1f3d8;
+  background: var(--el-color-success-light-9);
+  border: 1px solid var(--el-color-success-light-8);
 }
 
 .code-snippets-md {
@@ -2108,7 +2108,7 @@ const showDetail = (row: LogEntry) => {
   align-items: center;
   gap: 4px;
   margin-top: 6px;
-  color: #909399;
+  color: var(--el-text-color-secondary);
   font-size: 12px;
 }
 
@@ -2127,12 +2127,12 @@ const showDetail = (row: LogEntry) => {
 }
 
 .progress-percent {
-  color: #409eff;
+  color: var(--el-color-primary);
   font-weight: 500;
 }
 
 .progress-stage {
-  color: #909399;
+  color: var(--el-text-color-secondary);
   font-size: 11px;
 }
 </style>

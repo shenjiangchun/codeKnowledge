@@ -146,9 +146,9 @@ async function genRefactor() {
 .query-row { display: flex; gap: 12px; margin-bottom: 16px; }
 .suggestion-card { margin-bottom: 10px; }
 .suggestion-head { display: flex; gap: 8px; margin-bottom: 8px; }
-.suggestion-body { font-size: 14px; color: #303133; line-height: 1.6; }
-.suggestion-impact { margin-top: 6px; font-size: 12px; color: #909399; }
+.suggestion-body { font-size: 14px; color: var(--el-text-color-primary); line-height: 1.6; }
+.suggestion-impact { margin-top: 6px; font-size: 12px; color: var(--el-text-color-secondary); }
 .option-row { display: flex; flex-direction: column; line-height: 1.3; }
-.option-label { font-size: 14px; color: #303133; }
-.option-desc { font-size: 12px; color: #909399; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.option-label { font-size: 14px; color: var(--el-text-color-primary); }
+.option-desc { font-size: 12px; color: var(--el-text-color-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 </style>

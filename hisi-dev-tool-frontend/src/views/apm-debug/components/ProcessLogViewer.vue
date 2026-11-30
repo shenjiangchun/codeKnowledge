@@ -322,7 +322,7 @@ watch(
 }
 
 .log-line.level-info {
-  color: #8dd0ff;
+  color: var(--el-color-primary-light-5);
 }
 
 .log-line.level-debug {

@@ -254,7 +254,7 @@ const handleGroupedPageChange = (page: number) => {
   display: flex;
   justify-content: center;
   padding: 8px 0;
-  border-top: 1px solid #e4e7ed;
+  border-top: 1px solid var(--el-border-color-light);
 }
 
 .group-node {

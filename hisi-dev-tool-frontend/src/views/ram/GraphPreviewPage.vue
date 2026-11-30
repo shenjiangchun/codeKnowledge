@@ -105,9 +105,9 @@ onUnmounted(() => {
 .ram-graph-view { padding: 12px; display: flex; flex-direction: column; gap: 12px; height: 100%; }
 .topbar { display: flex; align-items: center; gap: 12px; }
 .title { font-weight: 600; }
-.sid { color: #909399; font-size: 12px; }
+.sid { color: var(--el-text-color-secondary); font-size: 12px; }
 .body { display: grid; grid-template-columns: 1fr 380px; gap: 12px; flex: 1; min-height: 0; }
-.canvas { position: relative; background: #fafafa; border: 1px solid #ebeef5; border-radius: 4px; overflow: hidden; }
+.canvas { position: relative; background: var(--el-fill-color-extra-light); border: 1px solid var(--el-border-color); border-radius: 4px; overflow: hidden; }
 .minimap-overlay { position: absolute; right: 12px; bottom: 12px; background: rgba(255,255,255,0.9); border-radius: 8px; padding: 4px; box-shadow: 0 1px 4px rgba(0,0,0,0.08); }
-.side { border: 1px solid #ebeef5; border-radius: 4px; overflow: hidden; }
+.side { border: 1px solid var(--el-border-color); border-radius: 4px; overflow: hidden; }
 </style>

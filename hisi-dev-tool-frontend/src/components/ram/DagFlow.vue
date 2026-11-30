@@ -99,9 +99,9 @@ function onCardClick(key: DagNodeKey): void {
 }
 
 function riskColor(level?: 'LOW' | 'MEDIUM' | 'HIGH'): string {
-  if (level === 'HIGH') return '#F56C6C'
-  if (level === 'MEDIUM') return '#E6A23C'
-  return '#67C23A'
+  if (level === 'HIGH') return 'var(--color-danger)'
+  if (level === 'MEDIUM') return 'var(--color-warn)'
+  return 'var(--color-success)'
 }
 
 defineExpose({ onCardClick })
@@ -128,12 +128,12 @@ defineExpose({ onCardClick })
           markerHeight="6"
           orient="auto"
         >
-          <path d="M 0 0 L 10 5 L 0 10 z" fill="#909399" />
+          <path d="M 0 0 L 10 5 L 0 10 z" fill="var(--el-text-color-secondary)" />
         </marker>
         <linearGradient id="dag-edge-flow" x1="0%" y1="0%" x2="100%" y2="0%">
-          <stop offset="0%" stop-color="#409EFF" stop-opacity="0" />
-          <stop offset="50%" stop-color="#409EFF" stop-opacity="1" />
-          <stop offset="100%" stop-color="#409EFF" stop-opacity="0" />
+          <stop offset="0%" stop-color="var(--el-color-primary)" stop-opacity="0" />
+          <stop offset="50%" stop-color="var(--el-color-primary)" stop-opacity="1" />
+          <stop offset="100%" stop-color="var(--el-color-primary)" stop-opacity="0" />
         </linearGradient>
       </defs>
 
@@ -148,7 +148,7 @@ defineExpose({ onCardClick })
           :y1="edge.y1"
           :x2="edge.x2"
           :y2="edge.y2"
-          stroke="#DCDFE6"
+          stroke="var(--el-border-color)"
           stroke-width="2"
           marker-end="url(#dag-arrow)"
           :data-from="edge.from"
@@ -177,7 +177,7 @@ defineExpose({ onCardClick })
           :height="CARD_HEIGHT"
           rx="12"
           ry="12"
-          :stroke="activeKey === card.node.key ? '#409EFF' : statusColor(card.node.status)"
+          :stroke="activeKey === card.node.key ? 'var(--el-color-primary)' : statusColor(card.node.status)"
           :stroke-width="activeKey === card.node.key ? 3 : 2"
           :stroke-dasharray="card.node.key === 'tech_plan' && card.node.status === 'pending' ? '8 4' : 'none'"
           fill="#FFFFFF"
@@ -219,18 +219,18 @@ defineExpose({ onCardClick })
           :y="64"
           font-size="20"
           font-weight="600"
-          fill="#303133"
+          fill="var(--el-text-color-primary)"
         >
           {{ card.node.label }}
         </text>
         <!-- Metrics row -->
         <g transform="translate(16, 80)">
-          <text font-size="11" fill="#909399">事件</text>
-          <text :x="36" font-size="12" font-weight="600" fill="#606266">
+          <text font-size="11" fill="var(--el-text-color-secondary)">事件</text>
+          <text :x="36" font-size="12" font-weight="600" fill="var(--el-text-color-regular)">
             {{ card.node.events }}
           </text>
-          <text :x="84" font-size="11" fill="#909399">Tokens</text>
-          <text :x="132" font-size="12" font-weight="600" fill="#606266">
+          <text :x="84" font-size="11" fill="var(--el-text-color-secondary)">Tokens</text>
+          <text :x="132" font-size="12" font-weight="600" fill="var(--el-text-color-regular)">
             {{ formatTokens(card.node.tokens) }}
           </text>
         </g>
@@ -268,13 +268,13 @@ defineExpose({ onCardClick })
           <title>{{ card.node.reasoning }}</title>
           <circle
             :r="9"
-            fill="#409EFF"
+            fill="var(--el-color-primary)"
             opacity="0.18"
           />
           <text
             :y="4"
             font-size="11"
-            fill="#409EFF"
+            fill="var(--el-color-primary)"
             text-anchor="middle"
             dominant-baseline="middle"
           >

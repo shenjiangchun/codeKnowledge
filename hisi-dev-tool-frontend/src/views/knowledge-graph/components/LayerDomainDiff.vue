@@ -3,6 +3,7 @@ import { onMounted, onUnmounted, ref, nextTick } from 'vue'
 import { ElCard, ElDrawer, ElRadioGroup, ElRadioButton, ElEmpty, ElTag, ElMessage } from 'element-plus'
 import { knowledgeGraphApi, type LayerDomainClass } from '@/api/knowledgeGraph'
 import * as echarts from 'echarts'
+import { chartColors } from '@/constants/chartColors'
 
 const props = defineProps<{ projectPaths: string[] }>()
 
@@ -15,10 +16,13 @@ const heatmapRef = ref<HTMLDivElement>()
 let sankeyChart: echarts.ECharts | null = null
 let heatmapChart: echarts.ECharts | null = null
 
-// 分层固定偏序 + 颜色（与包级图一致）
+// 分层固定偏序 + 颜色（与包级图一致：前 4 档对齐 V3，其余保留分类区分）
 const LAYER_BIAS = ['CONTROLLER', 'SERVICE', 'REPOSITORY', 'MODEL', 'UTILITY']
-const UNKNOWN_COLOR = '#bdbdbd'
-const LAYER_PALETTE = ['#1976d2', '#388e3c', '#f57c00', '#7b1fa2', '#607d8b', '#00838f']
+const UNKNOWN_COLOR = chartColors.borderStrong
+const LAYER_PALETTE = [
+  chartColors.primary, chartColors.success, chartColors.warn, chartColors.danger,
+  '#7b1fa2', '#607d8b',
+]
 
 // 聚合结果
 interface Aggregate {
@@ -59,7 +63,7 @@ function aggregate(): Aggregate {
 
 function layerColor(layer: string): string {
   const i = LAYER_BIAS.indexOf(layer)
-  return i >= 0 ? LAYER_PALETTE[i % LAYER_PALETTE.length] : (layer === 'UNKNOWN' ? UNKNOWN_COLOR : '#9e9e9e')
+  return i >= 0 ? LAYER_PALETTE[i % LAYER_PALETTE.length] : (layer === 'UNKNOWN' ? UNKNOWN_COLOR : chartColors.borderStrong)
 }
 
 // 某 (分层,领域) 组合下的类所属包全限定名（去重），用于 tooltip 展示「具体是哪些包」
@@ -122,7 +126,7 @@ function renderSankey() {
       nodeWidth: 16,
       nodeGap: 8,
       left: 8, right: 140, top: 16, bottom: 16,
-      label: { fontSize: 11, color: '#333' },
+      label: { fontSize: 11, color: chartColors.textPrimary },
       lineStyle: { color: 'gradient', curveness: 0.5, opacity: 0.3 },
       emphasis: { focus: 'adjacency' },
     }],
@@ -158,7 +162,7 @@ function renderHeatmap() {
     yAxis: { type: 'category', data: a.layers },
     visualMap: {
       min: 0, max: maxV, calculable: true, orient: 'vertical', right: 4, top: 'center',
-      inRange: { color: ['#f0f0f0', '#1976d2'] },
+      inRange: { color: [chartColors.surface2, chartColors.primary] },
     },
     series: [{
       type: 'heatmap',
@@ -236,8 +240,8 @@ onUnmounted(() => {
       <el-tag v-for="c in drillClasses" :key="c" class="class-tag" size="small" effect="plain">
         {{ c.split('.').pop() }}
       </el-tag>
-      <div v-if="!drillClasses.length" style="color:#909399;font-size:13px">无类</div>
-      <div style="margin-top:8px;color:#909399;font-size:12px">共 {{ drillClasses.length }} 个类</div>
+      <div v-if="!drillClasses.length" style="color:var(--el-text-color-secondary);font-size:13px">无类</div>
+      <div style="margin-top:8px;color:var(--el-text-color-secondary);font-size:12px">共 {{ drillClasses.length }} 个类</div>
     </div>
   </el-drawer>
 </template>

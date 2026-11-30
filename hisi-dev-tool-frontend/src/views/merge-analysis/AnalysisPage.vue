@@ -484,11 +484,11 @@ export default { components: { Loading } }
   align-items: center;
   justify-content: center;
   padding: 20px;
-  color: #409eff;
+  color: var(--el-color-primary);
 }
 .progress-text {
   margin-left: 12px;
-  color: #606266;
+  color: var(--el-text-color-regular);
   font-size: 13px;
 }
 .service-tags {
@@ -500,20 +500,20 @@ export default { components: { Loading } }
 }
 .service-label {
   font-size: 13px;
-  color: #606266;
+  color: var(--el-text-color-regular);
   margin-right: 2px;
 }
 .cross-note {
   font-size: 12px;
-  color: #e6a23c;
+  color: var(--color-warn);
   cursor: help;
 }
 .service-name {
   font-size: 12px;
-  color: #606266;
+  color: var(--el-text-color-regular);
 }
 .entry-key {
-  color: #909399;
+  color: var(--el-text-color-secondary);
 }
 .group-title {
   display: inline-flex;
@@ -524,7 +524,7 @@ export default { components: { Loading } }
   opacity: 0.85;
 }
 .impact-summary {
-  background: #f5f7fa;
+  background: var(--el-fill-color-light);
   padding: 12px;
   border-radius: 4px;
   margin-bottom: 16px;
@@ -537,7 +537,7 @@ export default { components: { Loading } }
 .test-group {
   margin-bottom: 16px;
   padding-bottom: 16px;
-  border-bottom: 1px solid #ebeef5;
+  border-bottom: 1px solid var(--el-border-color);
 }
 .test-group:last-child {
   border-bottom: none;
@@ -551,16 +551,16 @@ export default { components: { Loading } }
 .group-url {
   font-family: monospace;
   font-size: 12px;
-  color: #909399;
+  color: var(--el-text-color-secondary);
   margin-bottom: 8px;
 }
 .group-methods {
   font-family: monospace;
   font-size: 12px;
-  color: #606266;
+  color: var(--el-text-color-regular);
   margin-bottom: 8px;
   padding: 4px 8px;
-  background: #f5f7fa;
+  background: var(--el-fill-color-light);
   border-radius: 4px;
 }
 .test-cases {
@@ -572,7 +572,7 @@ export default { components: { Loading } }
   line-height: 1.6;
 }
 .case-reason {
-  color: #909399;
+  color: var(--el-text-color-secondary);
   font-size: 12px;
 }
 </style>

@@ -89,7 +89,7 @@ function truncate(s: string, max: number): string {
 <style scoped>
 .step-card {
   margin: 8px 0;
-  border: 1px solid #e4e7ed;
+  border: 1px solid var(--el-border-color-light);
   border-radius: 8px;
   overflow: hidden;
 }
@@ -98,26 +98,26 @@ function truncate(s: string, max: number): string {
   align-items: center;
   gap: 6px;
   padding: 8px 12px;
-  background: #f5f7fa;
+  background: var(--el-fill-color-light);
   cursor: pointer;
   font-size: 13px;
-  color: #606266;
+  color: var(--el-text-color-regular);
 }
 .step-header:hover {
-  background: #ecf5ff;
+  background: var(--el-color-primary-light-9);
 }
 .step-count {
   font-weight: 500;
 }
-.success-icon { color: #67c23a; }
-.error-icon { color: #f56c6c; }
-.loading-icon { color: #909399; }
+.success-icon { color: var(--color-success); }
+.error-icon { color: var(--color-danger); }
+.loading-icon { color: var(--el-text-color-secondary); }
 .step-list {
-  border-top: 1px solid #e4e7ed;
+  border-top: 1px solid var(--el-border-color-light);
 }
 .step-item {
   padding: 8px 12px;
-  border-bottom: 1px solid #f0f0f0;
+  border-bottom: 1px solid var(--el-border-color-lighter);
   font-size: 12px;
 }
 .step-item:last-child {
@@ -128,15 +128,15 @@ function truncate(s: string, max: number): string {
   align-items: center;
   gap: 4px;
   font-weight: 500;
-  color: #303133;
+  color: var(--el-text-color-primary);
 }
 .step-detail {
   margin-top: 4px;
-  color: #909399;
+  color: var(--el-text-color-secondary);
   word-break: break-all;
 }
 .detail-label {
   font-weight: 500;
-  color: #606266;
+  color: var(--el-text-color-regular);
 }
 </style>

@@ -515,9 +515,9 @@ defineExpose({ start, isRunning })
   align-items: center;
   gap: 8px;
   padding: 8px 16px;
-  border: 1px solid #e4e7ed;
+  border: 1px solid var(--el-border-color-light);
   border-radius: 8px;
-  background: #fafafa;
+  background: var(--el-fill-color-extra-light);
 }
 
 .node-dot {
@@ -528,17 +528,17 @@ defineExpose({ start, isRunning })
   justify-content: center;
   border-radius: 50%;
   font-size: 12px;
-  color: #909399;
-  border: 1px solid #dcdfe6;
+  color: var(--el-text-color-secondary);
+  border: 1px solid var(--el-border-color);
 }
 
-.node-dot .done { color: #67c23a; }
-.node-dot .error { color: #f56c6c; }
-.node-dot .running { color: #409eff; }
+.node-dot .done { color: var(--color-success); }
+.node-dot .error { color: var(--color-danger); }
+.node-dot .running { color: var(--el-color-primary); }
 
 .node-label {
   font-size: 13px;
-  color: #303133;
+  color: var(--el-text-color-primary);
   margin-bottom: 2px;
 }
 
@@ -546,7 +546,7 @@ defineExpose({ start, isRunning })
   margin: 8px 0;
   padding: 8px 12px;
   background: #f7f9fc;
-  border: 1px solid #e4e7ed;
+  border: 1px solid var(--el-border-color-light);
   border-radius: 8px;
   max-height: 220px;
   overflow-y: auto;
@@ -562,12 +562,12 @@ defineExpose({ start, isRunning })
 
 .log-node {
   flex-shrink: 0;
-  color: #409eff;
+  color: var(--el-color-primary);
   font-weight: 500;
 }
 
 .log-msg {
-  color: #606266;
+  color: var(--el-text-color-regular);
 }
 
 .hint {
@@ -587,16 +587,16 @@ defineExpose({ start, isRunning })
 .section-title {
   font-size: 16px;
   font-weight: 600;
-  color: #303133;
+  color: var(--el-text-color-primary);
   margin: 0 0 10px;
   padding-bottom: 6px;
-  border-bottom: 1px solid #ebeef5;
+  border-bottom: 1px solid var(--el-border-color);
 }
 
 .summary-text {
   margin: 0;
   line-height: 1.7;
-  color: #303133;
+  color: var(--el-text-color-primary);
   white-space: pre-wrap;
 }
 
@@ -615,7 +615,7 @@ defineExpose({ start, isRunning })
 .view-insight {
   margin: 0;
   line-height: 1.7;
-  color: #303133;
+  color: var(--el-text-color-primary);
   white-space: pre-wrap;
 }
 
@@ -643,13 +643,13 @@ defineExpose({ start, isRunning })
 
 .issue-title {
   font-weight: 600;
-  color: #303133;
+  color: var(--el-text-color-primary);
 }
 
 .issue-line {
   margin: 4px 0;
   line-height: 1.6;
-  color: #606266;
+  color: var(--el-text-color-regular);
 }
 
 .roadmap-level {
@@ -659,25 +659,25 @@ defineExpose({ start, isRunning })
 .roadmap-level-title {
   font-size: 14px;
   font-weight: 600;
-  color: #409eff;
+  color: var(--el-color-primary);
   margin: 0 0 8px;
 }
 
 .roadmap-action {
   font-weight: 600;
-  color: #303133;
+  color: var(--el-text-color-primary);
   margin-bottom: 4px;
 }
 
 .markdown-content {
   line-height: 1.7;
-  color: #303133;
+  color: var(--el-text-color-primary);
 }
 
 .markdown-content :deep(h2) {
   font-size: 18px;
   margin: 20px 0 8px;
-  border-bottom: 1px solid #ebeef5;
+  border-bottom: 1px solid var(--el-border-color);
   padding-bottom: 4px;
 }
 

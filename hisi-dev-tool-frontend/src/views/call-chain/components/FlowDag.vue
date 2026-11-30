@@ -20,7 +20,7 @@
           markerHeight="6"
           orient="auto-start-reverse"
         >
-          <path d="M0,0 L10,3 L0,6 Z" fill="#909399" />
+          <path d="M0,0 L10,3 L0,6 Z" fill="var(--el-text-color-secondary)" />
         </marker>
         <marker
           v-for="(color, bt) in BRIDGE_COLORS"
@@ -269,7 +269,7 @@ function cardStyle(node: FlowNode): Record<string, string> {
 
 function edgeColor(edge: FlowEdge): string {
   if (edge.weak) return REMOTE_EDGE_COLOR
-  return (BRIDGE_COLORS as Record<string, string>)[edge.callType] ?? '#909399'
+  return (BRIDGE_COLORS as Record<string, string>)[edge.callType] ?? 'var(--el-text-color-secondary)'
 }
 
 /** 环边：长虚线；跨服务弱依赖边：短虚线；普通边：实线 */
@@ -357,7 +357,7 @@ function onZoom(e: WheelEvent) {
   position: relative;
   width: 100%;
   height: 100%;
-  background: #fafbfc;
+  background: var(--color-rail);
   border-radius: 6px;
   overflow: hidden;
 }
@@ -388,18 +388,18 @@ svg.grabbing {
 }
 
 .flow-node-card.is-entry {
-  border: 2px solid #409eff;
+  border: 2px solid var(--el-color-primary);
   box-shadow: 0 0 0 2px rgba(64, 158, 255, 0.15), 0 1px 3px rgba(0, 0, 0, 0.08);
 }
 
 .flow-node-card.is-cycle {
-  background: #fffbe6;
+  background: var(--el-color-warning-light-9);
 }
 
 /* 跨服务目标未解析的占位节点：虚线边框、浅灰底 */
 .flow-node-card.is-external {
-  background: #f4f4f5;
-  border: 1px dashed #c0c4cc;
+  background: var(--el-border-color-lighter);
+  border: 1px dashed var(--el-text-color-placeholder);
 }
 
 .edge-label {
@@ -429,7 +429,7 @@ svg.grabbing {
   text-overflow: ellipsis;
   flex: 1;
   min-width: 0;
-  color: #303133;
+  color: var(--el-text-color-primary);
 }
 
 .bridge-tag {
@@ -443,7 +443,7 @@ svg.grabbing {
 }
 
 .node-class {
-  color: #909399;
+  color: var(--el-text-color-secondary);
   font-size: 11px;
   white-space: nowrap;
   overflow: hidden;
@@ -452,7 +452,7 @@ svg.grabbing {
 }
 
 .node-desc {
-  color: #909399;
+  color: var(--el-text-color-secondary);
   font-size: 11px;
   white-space: nowrap;
   overflow: hidden;
@@ -467,7 +467,7 @@ svg.grabbing {
   width: 18px;
   height: 18px;
   border-radius: 50%;
-  background: #f56c6c;
+  background: var(--color-danger);
   color: #fff;
   font-size: 10px;
   font-weight: 600;
@@ -510,7 +510,7 @@ svg.grabbing {
 }
 
 .legend-label {
-  color: #606266;
+  color: var(--el-text-color-regular);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;

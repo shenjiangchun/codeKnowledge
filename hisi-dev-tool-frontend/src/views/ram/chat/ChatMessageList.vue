@@ -200,29 +200,29 @@ watch(turns, async () => {
   word-break: break-word;
 }
 .user-bubble {
-  background: #409eff;
+  background: var(--el-color-primary);
   color: white;
   border-bottom-right-radius: 4px;
 }
 .assistant-bubble {
-  background: #f4f4f5;
-  color: #303133;
+  background: var(--el-border-color-lighter);
+  color: var(--el-text-color-primary);
   border-bottom-left-radius: 4px;
 }
 .error-bubble {
-  background: #fef0f0;
-  color: #f56c6c;
+  background: var(--el-color-danger-light-9);
+  color: var(--color-danger);
   font-size: 13px;
 }
 .thinking {
   display: flex;
   align-items: center;
   gap: 8px;
-  color: #909399;
+  color: var(--el-text-color-secondary);
 }
 .empty-state {
   text-align: center;
-  color: #c0c4cc;
+  color: var(--el-text-color-placeholder);
   padding: 40px;
 }
 .markdown-content :deep(code) {

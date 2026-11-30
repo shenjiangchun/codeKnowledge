@@ -509,7 +509,7 @@ onMounted(() => {
 }
 
 .project-path {
-  color: #909399;
+  color: var(--el-text-color-secondary);
   font-size: 12px;
 }
 
@@ -579,7 +579,7 @@ onMounted(() => {
 }
 
 .skill-icon {
-  color: #409eff;
+  color: var(--el-color-primary);
 }
 
 .skill-meta {
@@ -591,12 +591,12 @@ onMounted(() => {
   font-size: 16px;
   font-weight: 600;
   margin: 0 0 8px 0;
-  color: #303133;
+  color: var(--el-text-color-primary);
 }
 
 .skill-description {
   font-size: 13px;
-  color: #606266;
+  color: var(--el-text-color-regular);
   margin: 0 0 12px 0;
   line-height: 1.5;
   display: -webkit-box;
@@ -610,7 +610,7 @@ onMounted(() => {
   gap: 12px;
   margin-bottom: 8px;
   font-size: 12px;
-  color: #909399;
+  color: var(--el-text-color-secondary);
 }
 
 .skill-stats span {
@@ -620,7 +620,7 @@ onMounted(() => {
 }
 
 .skill-stats .version {
-  color: #409eff;
+  color: var(--el-color-primary);
 }
 
 .skill-tags {
@@ -671,7 +671,7 @@ onMounted(() => {
 
 .skill-files h4 {
   margin-bottom: 12px;
-  color: #303133;
+  color: var(--el-text-color-primary);
 }
 
 .detail-actions {
@@ -680,6 +680,6 @@ onMounted(() => {
   gap: 16px;
   margin-top: 24px;
   padding-top: 16px;
-  border-top: 1px solid #ebeef5;
+  border-top: 1px solid var(--el-border-color);
 }
 </style>

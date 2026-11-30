@@ -63,8 +63,8 @@ watch(() => props.source, renderDiagram)
 <style scoped>
 .mermaid-block {
   margin: 8px 0;
-  background: #fafbfc;
-  border: 1px solid #ebeef5;
+  background: var(--color-rail);
+  border: 1px solid var(--el-border-color);
   border-radius: 6px;
   padding: 10px;
   overflow-x: auto;
@@ -79,7 +79,7 @@ watch(() => props.source, renderDiagram)
 }
 .mermaid-fallback {
   background: #f5f5f5;
-  color: #303133;
+  color: var(--el-text-color-primary);
   padding: 8px;
   border-radius: 4px;
   font-size: 12px;
@@ -90,6 +90,6 @@ watch(() => props.source, renderDiagram)
 .mermaid-fallback-note {
   margin-top: 4px;
   font-size: 12px;
-  color: #f56c6c;
+  color: var(--color-danger);
 }
 </style>

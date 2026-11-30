@@ -180,7 +180,7 @@ function scrollToBottom(): void {
 <style scoped>
 .followup-panel {
   margin-top: 16px;
-  border: 1px solid #e4e7ed;
+  border: 1px solid var(--el-border-color-light);
   border-radius: 8px;
   overflow: hidden;
 }
@@ -189,13 +189,13 @@ function scrollToBottom(): void {
   align-items: center;
   gap: 8px;
   padding: 12px 16px;
-  background: #f5f7fa;
-  border-bottom: 1px solid #e4e7ed;
+  background: var(--el-fill-color-light);
+  border-bottom: 1px solid var(--el-border-color-light);
 }
 .panel-title {
   font-weight: 600;
   font-size: 14px;
-  color: #303133;
+  color: var(--el-text-color-primary);
   flex: 1;
 }
 .messages-container {
@@ -205,7 +205,7 @@ function scrollToBottom(): void {
 }
 .empty-hint {
   text-align: center;
-  color: #909399;
+  color: var(--el-text-color-secondary);
   padding: 24px;
   font-size: 13px;
 }
@@ -215,11 +215,11 @@ function scrollToBottom(): void {
 .message-role {
   font-size: 12px;
   font-weight: 600;
-  color: #909399;
+  color: var(--el-text-color-secondary);
   margin-bottom: 4px;
 }
-.role-user .message-role { color: #409eff; }
-.role-assistant .message-role { color: #67c23a; }
+.role-user .message-role { color: var(--el-color-primary); }
+.role-assistant .message-role { color: var(--color-success); }
 .message-body {
   padding: 10px 14px;
   border-radius: 8px;
@@ -227,12 +227,12 @@ function scrollToBottom(): void {
   line-height: 1.6;
 }
 .role-user .message-body {
-  background: #ecf5ff;
-  border: 1px solid #d9ecff;
+  background: var(--el-color-primary-light-9);
+  border: 1px solid var(--el-color-primary-light-8);
 }
 .role-assistant .message-body {
-  background: #f0f9eb;
-  border: 1px solid #e1f3d8;
+  background: var(--el-color-success-light-9);
+  border: 1px solid var(--el-color-success-light-8);
 }
 .tool-calls {
   display: flex;
@@ -252,7 +252,7 @@ function scrollToBottom(): void {
   margin: 8px 0;
 }
 .message-content :deep(code) {
-  background: #f5f7fa;
+  background: var(--el-fill-color-light);
   padding: 2px 4px;
   border-radius: 3px;
   font-size: 13px;
@@ -265,8 +265,8 @@ function scrollToBottom(): void {
   display: flex;
   gap: 8px;
   padding: 12px 16px;
-  border-top: 1px solid #e4e7ed;
-  background: #fafafa;
+  border-top: 1px solid var(--el-border-color-light);
+  background: var(--el-fill-color-extra-light);
   align-items: flex-end;
 }
 .input-area .el-input {

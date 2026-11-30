@@ -474,10 +474,10 @@ onUnmounted(stopStatusPolling)
   gap: 8px;
   font-size: 15px;
   font-weight: 600;
-  color: #303133;
+  color: var(--el-text-color-primary);
   margin-bottom: 12px;
   padding-left: 10px;
-  border-left: 3px solid #409eff;
+  border-left: 3px solid var(--el-color-primary);
 }
 
 /* 结构化展示：错误摘要 / 验证结果 / 证据 / 修复建议 / 关键堆栈帧 */
@@ -497,12 +497,12 @@ onUnmounted(stopStatusPolling)
 .sub-title {
   font-size: 13px;
   font-weight: 600;
-  color: #606266;
+  color: var(--el-text-color-regular);
   margin-bottom: 8px;
 }
 .verify-reason {
   font-size: 12px;
-  color: #e6a23c;
+  color: var(--color-warn);
 }
 .fix-list {
   margin: 0;
@@ -512,7 +512,7 @@ onUnmounted(stopStatusPolling)
 .fix-item {
   padding: 10px 12px;
   margin-bottom: 8px;
-  border: 1px solid #ebeef5;
+  border: 1px solid var(--el-border-color);
   border-radius: 6px;
   background: #fff;
 }
@@ -529,13 +529,13 @@ onUnmounted(stopStatusPolling)
   margin-top: 4px;
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 12px;
-  color: #606266;
+  color: var(--el-text-color-regular);
   word-break: break-all;
 }
 .fix-effect {
   margin-top: 4px;
   font-size: 12px;
-  color: #909399;
+  color: var(--el-text-color-secondary);
 }
 .frame-list {
   margin: 0;
@@ -544,7 +544,7 @@ onUnmounted(stopStatusPolling)
 }
 .frame-item {
   padding: 6px 0;
-  border-bottom: 1px dashed #ebeef5;
+  border-bottom: 1px dashed var(--el-border-color);
   font-size: 13px;
 }
 .frame-item:last-child {
@@ -552,12 +552,12 @@ onUnmounted(stopStatusPolling)
 }
 .frame-loc {
   margin-left: 8px;
-  color: #909399;
+  color: var(--el-text-color-secondary);
   font-size: 12px;
 }
 
 .section-content {
-  background: #f5f7fa;
+  background: var(--el-fill-color-light);
   padding: 16px;
   border-radius: 6px;
   font-size: 14px;
@@ -572,18 +572,18 @@ onUnmounted(stopStatusPolling)
 }
 
 .error-summary {
-  background: #fef0f0;
+  background: var(--el-color-danger-light-9);
   border: 1px solid #fde2e2;
 }
 
 .root-cause {
-  background: #fdf6ec;
-  border: 1px solid #faecd8;
+  background: var(--el-color-warning-light-9);
+  border: 1px solid var(--el-color-warning-light-8);
 }
 
 .fix-suggestions {
-  background: #f0f9eb;
-  border: 1px solid #e1f3d8;
+  background: var(--el-color-success-light-9);
+  border: 1px solid var(--el-color-success-light-8);
 }
 
 .code-snippets {
@@ -606,7 +606,7 @@ onUnmounted(stopStatusPolling)
 .markdown-content h1, .markdown-content h2, .markdown-content h3,
 .markdown-content h4, .markdown-content h5, .markdown-content h6 {
   margin: 0 0 12px 0;
-  color: #303133;
+  color: var(--el-text-color-primary);
 }
 
 .markdown-content h1 { font-size: 18px; }
@@ -623,7 +623,7 @@ onUnmounted(stopStatusPolling)
 .markdown-content li { margin-bottom: 6px; }
 
 .markdown-content code {
-  background: #e4e7ed;
+  background: var(--el-border-color-light);
   padding: 2px 6px;
   border-radius: 4px;
   font-family: 'Consolas', 'Monaco', monospace;
@@ -646,12 +646,12 @@ onUnmounted(stopStatusPolling)
 }
 
 .markdown-content strong {
-  color: #303133;
+  color: var(--el-text-color-primary);
   font-weight: 600;
 }
 
 .error-summary.markdown-content {
-  background: #fef0f0;
+  background: var(--el-color-danger-light-9);
   border: 1px solid #fbc4c4;
 }
 
@@ -668,13 +668,13 @@ onUnmounted(stopStatusPolling)
 }
 
 .root-cause.markdown-content {
-  background: #fdf6ec;
-  border: 1px solid #faecd8;
+  background: var(--el-color-warning-light-9);
+  border: 1px solid var(--el-color-warning-light-8);
 }
 
 .fix-suggestions.markdown-content {
-  background: #f0f9eb;
-  border: 1px solid #e1f3d8;
+  background: var(--el-color-success-light-9);
+  border: 1px solid var(--el-color-success-light-8);
 }
 
 .code-snippets.markdown-content {

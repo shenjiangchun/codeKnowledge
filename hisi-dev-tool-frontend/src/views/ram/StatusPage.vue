@@ -453,12 +453,12 @@ async function onStartPhase2(): Promise<void> {
   gap: 12px;
 }
 .loading-text {
-  color: #606266;
+  color: var(--el-text-color-regular);
   font-size: 14px;
   font-weight: 500;
 }
 .loading-hint {
-  color: #909399;
+  color: var(--el-text-color-secondary);
   font-size: 12px;
 }
 .error-container {
@@ -471,7 +471,7 @@ async function onStartPhase2(): Promise<void> {
   padding: 16px;
 }
 .markdown-section {
-  background: #fafafa;
+  background: var(--el-fill-color-extra-light);
   padding: 20px;
   border-radius: 8px;
 }
@@ -487,7 +487,7 @@ async function onStartPhase2(): Promise<void> {
 }
 .markdown-content h1 {
   font-size: 20px;
-  border-bottom: 1px solid #ebeef5;
+  border-bottom: 1px solid var(--el-border-color);
   padding-bottom: 8px;
 }
 .markdown-content h2 {
@@ -507,14 +507,14 @@ async function onStartPhase2(): Promise<void> {
 }
 .markdown-content th,
 .markdown-content td {
-  border: 1px solid #ebeef5;
+  border: 1px solid var(--el-border-color);
   padding: 8px 12px;
 }
 .markdown-content th {
-  background: #f5f7fa;
+  background: var(--el-fill-color-light);
 }
 .markdown-content code {
-  background: #f5f7fa;
+  background: var(--el-fill-color-light);
   padding: 2px 6px;
   border-radius: 4px;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
@@ -532,22 +532,22 @@ async function onStartPhase2(): Promise<void> {
 }
 .section-content {
   padding: 12px;
-  background: #f5f7fa;
+  background: var(--el-fill-color-light);
   border-radius: 6px;
 }
 .chain-item {
   padding: 8px 12px;
-  border-bottom: 1px solid #ebeef5;
+  border-bottom: 1px solid var(--el-border-color);
 }
 .chain-item:last-child {
   border-bottom: none;
 }
 .chain-desc {
-  color: #606266;
+  color: var(--el-text-color-regular);
   margin-left: 8px;
 }
 .empty-hint {
-  color: #909399;
+  color: var(--el-text-color-secondary);
   text-align: center;
   padding: 16px;
 }
@@ -559,9 +559,9 @@ async function onStartPhase2(): Promise<void> {
 }
 .question-label {
   font-weight: 600;
-  color: #409eff;
+  color: var(--el-color-primary);
 }
 .question-text {
-  color: #303133;
+  color: var(--el-text-color-primary);
 }
 </style>

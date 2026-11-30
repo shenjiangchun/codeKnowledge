@@ -112,7 +112,7 @@ const errorColumns = [
     <!-- Errors table -->
     <el-card v-if="report.errors.length > 0" shadow="never" class="error-card">
       <template #header>
-        <span style="color: #f56c6c">错误列表 ({{ report.errors.length }})</span>
+        <span style="color: var(--color-danger)">错误列表 ({{ report.errors.length }})</span>
       </template>
       <el-table :data="report.errors" stripe size="small">
         <el-table-column
@@ -146,13 +146,13 @@ const errorColumns = [
 
 .stat-label {
   font-size: 13px;
-  color: #909399;
+  color: var(--el-text-color-secondary);
 }
 
 .stat-value {
   font-size: 20px;
   font-weight: bold;
-  color: #303133;
+  color: var(--el-text-color-primary);
 }
 
 .trace-info {
@@ -161,7 +161,7 @@ const errorColumns = [
 
 .trace-info code {
   font-family: monospace;
-  background: #f5f7fa;
+  background: var(--el-fill-color-light);
   padding: 2px 6px;
   border-radius: 3px;
   font-size: 12px;

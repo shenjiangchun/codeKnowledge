@@ -433,9 +433,9 @@ function getFrontendDetailValue(item: VectorSearchResultItem): string {
 .sub-queries-section {
   margin-bottom: 16px;
   padding: 12px 16px;
-  background: linear-gradient(135deg, #ecf5ff 0%, #f0f9eb 100%);
+  background: linear-gradient(135deg, var(--el-color-primary-light-9) 0%, var(--el-color-success-light-9) 100%);
   border-radius: 8px;
-  border: 1px solid #d9ecff;
+  border: 1px solid var(--el-color-primary-light-8);
 }
 
 .sub-queries-header {

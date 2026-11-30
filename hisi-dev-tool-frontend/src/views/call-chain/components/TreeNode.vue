@@ -96,11 +96,11 @@ const depthStyle = computed(() => {
   const depth = currentDepth.value
   // 深度越大颜色越深
   const colors = [
-    '#409eff', // 0 - 蓝色
-    '#67c23a', // 1 - 绿色
-    '#e6a23c', // 2 - 橙色
-    '#f56c6c', // 3 - 红色
-    '#909399', // 4 - 灰色
+    'var(--el-color-primary)', // 0 - 蓝色
+    'var(--color-success)', // 1 - 绿色
+    'var(--color-warn)', // 2 - 橙色
+    'var(--color-danger)', // 3 - 红色
+    'var(--el-text-color-secondary)', // 4 - 灰色
     '#b37feb', // 5 - 紫色
     '#ff85c0', // 6 - 粉色
     '#36cfc9', // 7 - 青色
@@ -152,8 +152,8 @@ const handleContextMenu = (event: MouseEvent) => {
   align-items: center;
   gap: 8px;
   padding: 10px 12px;
-  background: #f5f7fa;
-  border: 1px solid #e4e7ed;
+  background: var(--el-fill-color-light);
+  border: 1px solid var(--el-border-color-light);
   border-radius: 6px;
   cursor: pointer;
   transition: background 0.2s;
@@ -161,11 +161,11 @@ const handleContextMenu = (event: MouseEvent) => {
 
 .tree-row:hover {
   background: #e8f4ff;
-  border-color: #409eff;
+  border-color: var(--el-color-primary);
 }
 
 .tree-row.is-external {
-  background: #fffbe6;
+  background: var(--el-color-warning-light-9);
   border-color: #f5d44d;
 }
 
@@ -173,14 +173,14 @@ const handleContextMenu = (event: MouseEvent) => {
   width: 18px;
   text-align: center;
   font-size: 10px;
-  color: #909399;
+  color: var(--el-text-color-secondary);
   cursor: pointer;
   user-select: none;
   flex-shrink: 0;
 }
 
 .tree-toggle.has-children {
-  color: #409eff;
+  color: var(--el-color-primary);
 }
 
 .tree-depth {
@@ -204,7 +204,7 @@ const handleContextMenu = (event: MouseEvent) => {
 .tree-name {
   font-size: 14px;
   font-weight: 500;
-  color: #303133;
+  color: var(--el-text-color-primary);
 }
 
 .tree-name :deep(mark) {
@@ -215,7 +215,7 @@ const handleContextMenu = (event: MouseEvent) => {
 
 .tree-class {
   font-size: 12px;
-  color: #909399;
+  color: var(--el-text-color-secondary);
   margin-top: 2px;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -227,20 +227,20 @@ const handleContextMenu = (event: MouseEvent) => {
   display: inline-block;
   margin-top: 2px;
   padding: 0 6px;
-  background: #fdf6ec;
+  background: var(--el-color-warning-light-9);
   color: #d9822b;
-  border: 1px solid #faecd8;
+  border: 1px solid var(--el-color-warning-light-8);
   border-radius: 4px;
   font-size: 11px;
 }
 
 .tree-description {
   font-size: 12px;
-  color: #606266;
+  color: var(--el-text-color-regular);
   margin-top: 3px;
   padding: 2px 6px;
-  background: #f0f7ff;
-  border-left: 2px solid #409eff;
+  background: var(--el-color-primary-light-9);
+  border-left: 2px solid var(--el-color-primary);
   border-radius: 2px;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -259,6 +259,6 @@ const handleContextMenu = (event: MouseEvent) => {
 .tree-children {
   margin-top: 4px;
   padding-left: 8px;
-  border-left: 2px solid #dcdfe6;
+  border-left: 2px solid var(--el-border-color);
 }
 </style>

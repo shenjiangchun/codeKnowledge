@@ -143,7 +143,7 @@ defineExpose({ onSubmit, onCancel, answers, submitting })
 <style scoped>
 .clarify-node {
   margin: 0 0 12px;
-  color: #606266;
+  color: var(--el-text-color-regular);
   font-size: 13px;
 }
 </style>

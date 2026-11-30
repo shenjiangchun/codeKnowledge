@@ -86,7 +86,7 @@ async function onDeleteSession(sid: string) {
 }
 .chat-sidebar {
   width: 280px;
-  border-right: 1px solid #e5e7eb;
+  border-right: 1px solid var(--el-border-color);
   flex-shrink: 0;
 }
 .chat-main {
@@ -97,7 +97,7 @@ async function onDeleteSession(sid: string) {
 }
 .chat-header {
   padding: 12px 20px;
-  border-bottom: 1px solid #e5e7eb;
+  border-bottom: 1px solid var(--el-border-color);
 }
 .chat-header h2 {
   margin: 0;
@@ -115,7 +115,7 @@ async function onDeleteSession(sid: string) {
   overflow-y: auto;
 }
 .chat-input {
-  border-top: 1px solid #e5e7eb;
+  border-top: 1px solid var(--el-border-color);
 }
 .chat-empty {
   flex: 1;
@@ -123,6 +123,6 @@ async function onDeleteSession(sid: string) {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  color: #909399;
+  color: var(--el-text-color-secondary);
 }
 </style>

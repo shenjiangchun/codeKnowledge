@@ -213,7 +213,7 @@
             <template #description>
               <div style="text-align: center;">
                 <p>请先选择项目</p>
-                <p style="color: #909399; font-size: 12px; margin-top: 8px;">
+                <p style="color: var(--el-text-color-secondary); font-size: 12px; margin-top: 8px;">
                   在「项目管理」页面勾选项目后，点击「确认选择」按钮，再返回本页面
                 </p>
               </div>
@@ -233,7 +233,7 @@
             <template #description>
               <div style="text-align: center;">
                 <p>请先选择项目</p>
-                <p style="color: #909399; font-size: 12px; margin-top: 8px;">
+                <p style="color: var(--el-text-color-secondary); font-size: 12px; margin-top: 8px;">
                   在「项目管理」页面勾选项目后，点击「确认选择」按钮
                 </p>
               </div>
@@ -253,7 +253,7 @@
             <template #description>
               <div style="text-align: center;">
                 <p>请先选择项目</p>
-                <p style="color: #909399; font-size: 12px; margin-top: 8px;">
+                <p style="color: var(--el-text-color-secondary); font-size: 12px; margin-top: 8px;">
                   在「项目管理」页面勾选项目后，点击「确认选择」按钮
                 </p>
               </div>
@@ -270,7 +270,7 @@
             <template #description>
               <div style="text-align: center;">
                 <p>请先选择项目</p>
-                <p style="color: #909399; font-size: 12px; margin-top: 8px;">
+                <p style="color: var(--el-text-color-secondary); font-size: 12px; margin-top: 8px;">
                   在「项目管理」页面勾选项目后，点击「确认选择」按钮
                 </p>
               </div>
@@ -287,7 +287,7 @@
             <template #description>
               <div style="text-align: center;">
                 <p>请先选择项目</p>
-                <p style="color: #909399; font-size: 12px; margin-top: 8px;">
+                <p style="color: var(--el-text-color-secondary); font-size: 12px; margin-top: 8px;">
                   在「项目管理」页面勾选项目后，点击「确认选择」按钮
                 </p>
               </div>
@@ -347,7 +347,7 @@
       title="术语配置"
       width="700px"
       destroy-on-close
-    >      <p style="color: #909399; margin: 0 0 16px 0; font-size: 13px;">
+    >      <p style="color: var(--el-text-color-secondary); margin: 0 0 16px 0; font-size: 13px;">
         配置术语对照表后，LLM 生成语义描述时将自动遵守术语规范（重新生成向量后生效）
       </p>
 
@@ -389,7 +389,7 @@
       width="800px"
       destroy-on-close
     >
-      <p style="color: #909399; margin: 0 0 16px 0; font-size: 13px;">
+      <p style="color: var(--el-text-color-secondary); margin: 0 0 16px 0; font-size: 13px;">
         当 PROJECT_DIR 配置变更后，KG 数据可能使用旧路径存储，导致查询失败。使用此工具诊断和修复路径不一致问题。
       </p>
 
@@ -416,7 +416,7 @@
         </el-descriptions>
 
         <div v-if="(pathDiagnosisResult?.inconsistentPaths?.length ?? 0) > 0" style="margin-top: 16px;">
-          <p style="color: #e6a23c; font-weight: 600;">以下路径与当前配置不一致：</p>
+          <p style="color: var(--color-warn); font-weight: 600;">以下路径与当前配置不一致：</p>
           <el-table :data="pathDiagnosisResult?.inconsistentPaths ?? []" stripe size="small" max-height="300">
             <el-table-column prop="path" label="KG 存储路径" show-overflow-tooltip />
             <el-table-column prop="expectedPath" label="期望路径" show-overflow-tooltip />
@@ -440,7 +440,7 @@
           </el-form-item>
           <el-form-item label="预览模式">
             <el-switch v-model="migrationDryRun" />
-            <span style="color: #909399; font-size: 12px; margin-left: 8px;">
+            <span style="color: var(--el-text-color-secondary); font-size: 12px; margin-left: 8px;">
               开启预览模式只显示将要更新的节点，不执行实际迁移
             </span>
           </el-form-item>
@@ -516,7 +516,7 @@
             </template>
           </el-table-column>
         </el-table>
-        <div v-if="projectNameGroups.length === 0 && !loadingProjectNameGroups" style="text-align: center; color: #909399; padding: 24px">
+        <div v-if="projectNameGroups.length === 0 && !loadingProjectNameGroups" style="text-align: center; color: var(--el-text-color-secondary); padding: 24px">
           暂无分组，点击上方按钮新增
         </div>
       </div>
@@ -1473,7 +1473,7 @@ watch(() => appStore.selectedProjectNames, (newNames) => {
   display: flex;
   gap: 24px;
   padding: 16px;
-  background: #f5f7fa;
+  background: var(--el-fill-color-light);
   border-radius: 4px;
   margin-bottom: 16px;
 }
@@ -1488,12 +1488,12 @@ watch(() => appStore.selectedProjectNames, (newNames) => {
 .stat-value {
   font-size: 24px;
   font-weight: 600;
-  color: #409EFF;
+  color: var(--el-color-primary);
 }
 
 .stat-label {
   font-size: 12px;
-  color: #909399;
+  color: var(--el-text-color-secondary);
   margin-top: 4px;
 }
 
@@ -1505,8 +1505,8 @@ watch(() => appStore.selectedProjectNames, (newNames) => {
 
 .vector-progress {
   font-size: 12px;
-  color: #606266;
-  background: #f5f7fa;
+  color: var(--el-text-color-regular);
+  background: var(--el-fill-color-light);
   padding: 2px 8px;
   border-radius: 4px;
 }
@@ -1521,15 +1521,15 @@ watch(() => appStore.selectedProjectNames, (newNames) => {
 }
 
 .stat-value-warning {
-  color: #E6A23C !important;
+  color: var(--color-warn) !important;
 }
 
 .stat-value-success {
-  color: #67C23A !important;
+  color: var(--color-success) !important;
 }
 
 .stat-item-vector {
-  border-left: 1px solid #dcdfe6;
+  border-left: 1px solid var(--el-border-color);
   padding-left: 24px;
 }
 
@@ -1545,13 +1545,13 @@ watch(() => appStore.selectedProjectNames, (newNames) => {
 
 .missing-hint {
   font-size: 13px;
-  color: #909399;
+  color: var(--el-text-color-secondary);
   margin-bottom: 12px;
 }
 
 .missing-more {
   font-size: 12px;
-  color: #909399;
+  color: var(--el-text-color-secondary);
   text-align: center;
   margin-top: 8px;
 }
@@ -1560,10 +1560,10 @@ watch(() => appStore.selectedProjectNames, (newNames) => {
 .grouped-project-selector {
   max-height: 400px;
   overflow-y: auto;
-  border: 1px solid #dcdfe6;
+  border: 1px solid var(--el-border-color);
   border-radius: 4px;
   padding: 8px;
-  background: #fafafa;
+  background: var(--el-fill-color-extra-light);
   min-width: 300px;
 }
 
@@ -1576,14 +1576,14 @@ watch(() => appStore.selectedProjectNames, (newNames) => {
   align-items: center;
   gap: 8px;
   padding: 6px 8px;
-  background: #f5f7fa;
+  background: var(--el-fill-color-light);
   border-radius: 4px;
   cursor: pointer;
   font-weight: 500;
 }
 
 .group-header:hover {
-  background: #e4e7ed;
+  background: var(--el-border-color-light);
 }
 
 .group-header .el-icon {

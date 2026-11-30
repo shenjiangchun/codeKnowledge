@@ -118,12 +118,12 @@ function truncate(s: string | null, max = 80): string {
 .empty-hint {
   text-align: center;
   padding: 40px 0;
-  color: #909399;
+  color: var(--el-text-color-secondary);
   font-size: 14px;
 }
 .session-count {
   font-size: 12px;
-  color: #909399;
+  color: var(--el-text-color-secondary);
   margin-bottom: 12px;
 }
 .session-cards {
@@ -136,14 +136,14 @@ function truncate(s: string | null, max = 80): string {
   align-items: center;
   justify-content: space-between;
   padding: 12px 16px;
-  border: 1px solid #ebeef5;
+  border: 1px solid var(--el-border-color);
   border-radius: 8px;
   cursor: pointer;
   transition: border-color 0.2s, background 0.2s;
 }
 .session-card:hover {
-  border-color: #409eff;
-  background: #f0f7ff;
+  border-color: var(--el-color-primary);
+  background: var(--el-color-primary-light-9);
 }
 .card-main {
   flex: 1;
@@ -154,12 +154,12 @@ function truncate(s: string | null, max = 80): string {
 }
 .card-intent {
   font-weight: 500;
-  color: #303133;
+  color: var(--el-text-color-primary);
   font-size: 14px;
 }
 .card-paths {
   font-size: 12px;
-  color: #909399;
+  color: var(--el-text-color-secondary);
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -174,7 +174,7 @@ function truncate(s: string | null, max = 80): string {
 }
 .card-time {
   font-size: 12px;
-  color: #909399;
+  color: var(--el-text-color-secondary);
   white-space: nowrap;
 }
 </style>

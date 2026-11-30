@@ -187,7 +187,7 @@
         </el-form-item>
         <el-form-item label="禁用SSL验证" v-if="proxyForm.enabled">
           <el-switch v-model="proxyForm.disableSslVerification" />
-          <span style="color: #909399; margin-left: 12px; font-size: 12px">仅用于内网/测试环境，生产环境请勿开启</span>
+          <span style="color: var(--el-text-color-secondary); margin-left: 12px; font-size: 12px">仅用于内网/测试环境，生产环境请勿开启</span>
         </el-form-item>
         <el-form-item v-if="proxyForm.enabled">
           <el-button type="primary" @click="saveProxy" :loading="savingProxy">
@@ -632,7 +632,7 @@ onMounted(() => {
 
 :deep(.el-collapse-item__header) {
   font-size: 13px;
-  color: #909399;
+  color: var(--el-text-color-secondary);
   height: 36px;
   line-height: 36px;
 }

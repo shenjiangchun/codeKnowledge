@@ -78,7 +78,7 @@ function formatTime(ts: number) {
 }
 .sidebar-header {
   padding: 12px;
-  border-bottom: 1px solid #e5e7eb;
+  border-bottom: 1px solid var(--el-border-color);
 }
 .session-list {
   flex: 1;
@@ -87,15 +87,15 @@ function formatTime(ts: number) {
 .session-item {
   padding: 12px;
   cursor: pointer;
-  border-bottom: 1px solid #f0f0f0;
+  border-bottom: 1px solid var(--el-border-color-lighter);
   transition: background-color 0.2s;
 }
 .session-item:hover {
-  background: #ecf5ff;
+  background: var(--el-color-primary-light-9);
 }
 .session-item.active {
-  background: #d9ecff;
-  border-left: 3px solid #409eff;
+  background: var(--el-color-primary-light-8);
+  border-left: 3px solid var(--el-color-primary);
 }
 .session-title {
   font-size: 14px;
@@ -106,7 +106,7 @@ function formatTime(ts: number) {
 }
 .session-intent {
   font-size: 12px;
-  color: #909399;
+  color: var(--el-text-color-secondary);
   margin-top: 4px;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -118,11 +118,11 @@ function formatTime(ts: number) {
   align-items: center;
   margin-top: 4px;
   font-size: 11px;
-  color: #c0c4cc;
+  color: var(--el-text-color-placeholder);
 }
 .empty-tip {
   padding: 24px;
   text-align: center;
-  color: #c0c4cc;
+  color: var(--el-text-color-placeholder);
 }
 </style>

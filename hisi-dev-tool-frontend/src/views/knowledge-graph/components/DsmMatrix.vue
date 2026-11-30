@@ -3,6 +3,7 @@ import { onMounted, onUnmounted, ref, watch, nextTick, computed } from 'vue'
 import { knowledgeGraphApi, type DsmData } from '@/api/knowledgeGraph'
 import { ElSkeleton, ElEmpty, ElAlert, ElTag, ElSelect, ElOption, ElButton, ElMessage } from 'element-plus'
 import * as echarts from 'echarts'
+import { chartColors } from '@/constants/chartColors'
 
 /** 全量类调用图（快照离线类级下钻数据源） */
 interface ClassCallGraphNode { className: string; packageName: string }
@@ -156,14 +157,14 @@ function renderDsm() {
     yAxis: { type: 'category', data: labels, inverse: true, name: '依赖方（行）', nameLocation: 'middle', nameGap: 110, axisLabel: { fontSize: 10 } },
     visualMap: {
       min: 0, max: maxCell.value, calculable: true, orient: 'horizontal', left: 'center', bottom: 10,
-      inRange: { color: ['#f5f5f5', '#1565c0'] },
+      inRange: { color: [chartColors.surface2, chartColors.primary] },
       text: ['高依赖', '无依赖']
     },
     series: [{
       type: 'heatmap',
       data: matrix.flatMap((row, i) => row.map((v, j) => [j, i, v])),
       label: { show: true, fontSize: 9, formatter: (p: any) => (p.value[2] > 0 ? p.value[2] : '') },
-      emphasis: { itemStyle: { borderColor: '#333', borderWidth: 1 } }
+      emphasis: { itemStyle: { borderColor: chartColors.textPrimary, borderWidth: 1 } }
     }]
   })
 }
@@ -222,6 +223,6 @@ onUnmounted(() => {
 <style scoped>
 .desc-bar { margin-bottom: 12px; }
 .matrix-meta { display: flex; align-items: center; gap: 12px; margin-bottom: 8px; }
-.meta-hint { font-size: 12px; color: #909399; }
+.meta-hint { font-size: 12px; color: var(--el-text-color-secondary); }
 .dsm-container { width: 100%; height: 560px; }
 </style>

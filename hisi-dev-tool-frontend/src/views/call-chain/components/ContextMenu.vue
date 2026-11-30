@@ -74,7 +74,7 @@ onUnmounted(() => {
 .context-menu {
   position: fixed;
   background: #fff;
-  border: 1px solid #e4e7ed;
+  border: 1px solid var(--el-border-color-light);
   border-radius: 4px;
   box-shadow: 0 2px 12px rgba(0, 0, 0, 0.1);
   z-index: 3000;
@@ -92,12 +92,12 @@ onUnmounted(() => {
 }
 
 .menu-item:hover {
-  background: #f5f7fa;
+  background: var(--el-fill-color-light);
 }
 
 .menu-divider {
   height: 1px;
-  background: #e4e7ed;
+  background: var(--el-border-color-light);
   margin: 4px 0;
 }
 </style>

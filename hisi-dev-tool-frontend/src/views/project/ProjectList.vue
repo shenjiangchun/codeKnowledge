@@ -595,7 +595,7 @@
       <el-checkbox v-model="genVector" class="mt-4" style="display:block">语义&amp;向量（生成方法自然语言描述 + 向量）</el-checkbox>
       <el-checkbox v-model="genArchitecture" class="mt-2" style="display:block">架构现状（领域划分 / DSM / 热点）</el-checkbox>
       <div class="mt-3">
-        <span style="font-size: 13px; color: #606266;">构建模式：</span>
+        <span style="font-size: 13px; color: var(--el-text-color-regular);">构建模式：</span>
         <el-select v-model="genBuildMode" style="width: 160px">
           <el-option label="全量-复用" value="reuse" />
           <el-option label="全量-全删" value="wipe" />
@@ -2693,7 +2693,7 @@ const handleScheduleSubmit = async () => {
 .schedule-hint {
   margin-left: 8px;
   font-size: 12px;
-  color: #909399;
+  color: var(--el-text-color-secondary);
 }
 
 .card-header {
@@ -2738,7 +2738,7 @@ const handleScheduleSubmit = async () => {
 }
 
 .text-muted {
-  color: #909399;
+  color: var(--el-text-color-secondary);
 }
 
 /* Status indicator styles */
@@ -2757,24 +2757,24 @@ const handleScheduleSubmit = async () => {
 }
 
 .status-none {
-  background-color: #c0c4cc;
+  background-color: var(--el-text-color-placeholder);
   box-shadow: 0 0 4px rgba(192, 196, 204, 0.5);
 }
 
 .status-pending {
-  background-color: #e6a23c;
+  background-color: var(--color-warn);
   box-shadow: 0 0 8px rgba(230, 162, 60, 0.7);
   animation: pulse-pending 1.5s ease-in-out infinite;
 }
 
 .status-running {
-  background-color: #409eff;
+  background-color: var(--el-color-primary);
   box-shadow: 0 0 12px rgba(64, 158, 255, 0.8);
   animation: pulse-running 0.8s ease-in-out infinite;
 }
 
 .status-completed {
-  background-color: #67c23a;
+  background-color: var(--color-success);
   box-shadow: 0 0 6px rgba(103, 194, 58, 0.6);
 }
 
@@ -2791,7 +2791,7 @@ const handleScheduleSubmit = async () => {
 }
 
 .status-failed {
-  background-color: #f56c6c;
+  background-color: var(--color-danger);
   box-shadow: 0 0 6px rgba(245, 108, 108, 0.6);
   animation: pulse-failed 2s ease-in-out infinite;
 }
@@ -2844,7 +2844,7 @@ const handleScheduleSubmit = async () => {
 
 .status-text {
   font-size: 12px;
-  color: #606266;
+  color: var(--el-text-color-regular);
 }
 
 /* Vector status styles */
@@ -2857,7 +2857,7 @@ const handleScheduleSubmit = async () => {
 
 .progress-text {
   font-size: 11px;
-  color: #909399;
+  color: var(--el-text-color-secondary);
 }
 
 /* Commit dialog styles */
@@ -2875,7 +2875,7 @@ const handleScheduleSubmit = async () => {
   justify-content: center;
   gap: 8px;
   padding: 40px;
-  color: #909399;
+  color: var(--el-text-color-secondary);
 }
 
 /* Update result styles */
@@ -2896,12 +2896,12 @@ const handleScheduleSubmit = async () => {
 
 .kg-exclude-hint {
   font-size: 13px;
-  color: #606266;
+  color: var(--el-text-color-regular);
   line-height: 1.6;
 }
 
 .kg-exclude-hint code {
-  background: #f4f4f5;
+  background: var(--el-border-color-lighter);
   padding: 1px 6px;
   border-radius: 3px;
   font-size: 12px;
@@ -2920,7 +2920,7 @@ const handleScheduleSubmit = async () => {
 
 .glossary-hint {
   font-size: 13px;
-  color: #606266;
+  color: var(--el-text-color-regular);
   line-height: 1.6;
   margin-bottom: 16px;
 }

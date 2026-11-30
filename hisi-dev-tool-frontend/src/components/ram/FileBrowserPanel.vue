@@ -142,15 +142,15 @@ function exportCsv(): void {
 
 <style scoped>
 .file-browser { display: flex; flex-direction: column; height: 100%; }
-.toolbar { display: flex; gap: 8px; padding: 8px; border-bottom: 1px solid #ebeef5; }
-.search { flex: 1; padding: 4px 8px; border: 1px solid #dcdfe6; border-radius: 4px; font-size: 12px; }
+.toolbar { display: flex; gap: 8px; padding: 8px; border-bottom: 1px solid var(--el-border-color); }
+.search { flex: 1; padding: 4px 8px; border: 1px solid var(--el-border-color); border-radius: 4px; font-size: 12px; }
 .groups { flex: 1; overflow: auto; }
-.file-group-header { margin: 0; padding: 6px 10px; font-weight: 600; font-size: 12px; color: #909399; background: #fafafa; }
+.file-group-header { margin: 0; padding: 6px 10px; font-weight: 600; font-size: 12px; color: var(--el-text-color-secondary); background: var(--el-fill-color-extra-light); }
 .file-row { display: flex; align-items: center; gap: 6px; padding: 4px 10px; font-size: 12px; cursor: pointer; font-family: ui-monospace, monospace; }
-.file-row:hover, .file-row.is-hovered { background: #ecf5ff; }
-.file-row.is-selected { background: #d9ecff; }
+.file-row:hover, .file-row.is-hovered { background: var(--el-color-primary-light-9); }
+.file-row.is-selected { background: var(--el-color-primary-light-8); }
 .file-row.is-checked { font-weight: 600; }
-.file-row:focus-visible { outline: 2px solid #409eff; outline-offset: -2px; }
+.file-row:focus-visible { outline: 2px solid var(--el-color-primary); outline-offset: -2px; }
 .file { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.risk-tag { font-size: 11px; color: #f56c6c; }
+.risk-tag { font-size: 11px; color: var(--color-danger); }
 </style>

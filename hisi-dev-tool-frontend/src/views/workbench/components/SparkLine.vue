@@ -3,7 +3,7 @@
 import { computed } from 'vue'
 
 const props = withDefaults(defineProps<{ values: number[]; width?: number; height?: number; color?: string }>(), {
-  width: 56, height: 18, color: '#2563eb',
+  width: 56, height: 18, color: 'var(--el-color-primary)',
 })
 const points = computed(() => {
   const max = Math.max(1, ...props.values)

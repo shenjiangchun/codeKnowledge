@@ -367,7 +367,7 @@ onMounted(() => {
         >
           <div style="display: flex; justify-content: space-between; align-items: center">
             <span>
-              <span style="font-weight: 500">{{ shortClassName(item.className) }}</span>.<span style="color: #409eff">{{ item.methodName }}</span>
+              <span style="font-weight: 500">{{ shortClassName(item.className) }}</span>.<span style="color: var(--el-color-primary)">{{ item.methodName }}</span>
             </span>
             <span style="color: #999; font-size: 11px; margin-left: 12px; max-width: 250px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap">
               {{ item.filePath }}
@@ -470,7 +470,7 @@ onMounted(() => {
       >
         <el-table-column prop="methodName" label="方法名" min-width="160">
           <template #default="{ row }">
-            <span style="color: #409eff; font-weight: 500; cursor: pointer">{{ row.methodName }}</span>
+            <span style="color: var(--el-color-primary); font-weight: 500; cursor: pointer">{{ row.methodName }}</span>
           </template>
         </el-table-column>
         <el-table-column prop="description" label="描述" min-width="200" show-overflow-tooltip />
@@ -512,7 +512,7 @@ onMounted(() => {
         <div style="display: flex; justify-content: space-between; align-items: center">
           <div>
             <span class="detail-class">{{ shortClassName(methodDetail.className) }}</span>
-            <span style="color: #909399; margin: 0 4px">.</span>
+            <span style="color: var(--el-text-color-secondary); margin: 0 4px">.</span>
             <span class="detail-method">{{ methodDetail.methodName }}</span>
           </div>
           <div>
@@ -612,7 +612,7 @@ onMounted(() => {
         <!-- Downstream -->
         <el-tab-pane label="下游调用" name="downstream">
           <div v-if="downstreamData" v-loading="downstreamLoading">
-            <div style="margin-bottom: 8px; color: #909399; font-size: 12px">
+            <div style="margin-bottom: 8px; color: var(--el-text-color-secondary); font-size: 12px">
               共 {{ downstreamData.totalNodes }} 个节点，最大深度 {{ downstreamData.maxDepth }}
             </div>
             <el-table
@@ -673,7 +673,7 @@ onMounted(() => {
 }
 .browse-count {
   font-size: 12px;
-  color: #909399;
+  color: var(--el-text-color-secondary);
 }
 .browse-pagination {
   margin-top: 8px;
@@ -686,7 +686,7 @@ onMounted(() => {
   font-size: 15px;
 }
 .detail-method {
-  color: #409eff;
+  color: var(--el-color-primary);
   font-weight: 600;
   font-size: 15px;
 }

@@ -73,41 +73,41 @@ function formatTokens(value: number): string {
   font-size: 13px;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   border: 1px solid transparent;
-  background: #f5f7fa;
-  color: #303133;
+  background: var(--el-fill-color-light);
+  color: var(--el-text-color-primary);
 }
 .cost-meter__label {
-  color: #909399;
+  color: var(--el-text-color-secondary);
 }
 .cost-meter__value {
   font-weight: 600;
 }
 .cost-meter__sep {
-  color: #c0c4cc;
+  color: var(--el-text-color-placeholder);
 }
 .cost-meter__budget {
-  color: #606266;
+  color: var(--el-text-color-regular);
 }
 .cost-meter__ratio {
   font-weight: 600;
 }
 .cost-neutral {
-  background: #f5f7fa;
-  border-color: #e4e7ed;
+  background: var(--el-fill-color-light);
+  border-color: var(--el-border-color-light);
 }
 .cost-green {
-  background: #f0f9eb;
-  border-color: #67c23a;
-  color: #67c23a;
+  background: var(--el-color-success-light-9);
+  border-color: var(--color-success);
+  color: var(--color-success);
 }
 .cost-orange {
-  background: #fdf6ec;
-  border-color: #e6a23c;
-  color: #e6a23c;
+  background: var(--el-color-warning-light-9);
+  border-color: var(--color-warn);
+  color: var(--color-warn);
 }
 .cost-red {
-  background: #fef0f0;
-  border-color: #f56c6c;
-  color: #f56c6c;
+  background: var(--el-color-danger-light-9);
+  border-color: var(--color-danger);
+  color: var(--color-danger);
 }
 </style>

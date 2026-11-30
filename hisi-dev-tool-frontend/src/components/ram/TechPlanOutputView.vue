@@ -224,7 +224,7 @@ const totalTests = computed(() => {
 
 /* ─── Sections ─── */
 .section {
-  border-bottom: 1px solid #ebeef5;
+  border-bottom: 1px solid var(--el-border-color);
   padding-bottom: 12px;
 }
 
@@ -247,19 +247,19 @@ const totalTests = computed(() => {
 .section-title {
   font-size: 14px;
   font-weight: 600;
-  color: #303133;
+  color: var(--el-text-color-primary);
 }
 
 .section-desc {
   font-size: 12px;
-  color: #909399;
+  color: var(--el-text-color-secondary);
   margin-bottom: 8px;
   line-height: 1.5;
 }
 
 /* ─── Method Detail Cards ─── */
 .method-detail-card {
-  background: #f5f7fa;
+  background: var(--el-fill-color-light);
   border-radius: 6px;
   padding: 10px 12px;
   margin-bottom: 8px;
@@ -280,29 +280,29 @@ const totalTests = computed(() => {
 .method-name {
   font-family: 'Cascadia Code', 'Fira Code', 'JetBrains Mono', monospace;
   font-size: 13px;
-  background: #ecf5ff;
+  background: var(--el-color-primary-light-9);
   padding: 2px 6px;
   border-radius: 3px;
-  color: #409eff;
+  color: var(--el-color-primary);
   font-weight: 600;
 }
 
 .method-file {
   font-size: 11px;
-  color: #909399;
+  color: var(--el-text-color-secondary);
   font-family: 'Cascadia Code', 'Fira Code', 'JetBrains Mono', monospace;
 }
 
 .method-field {
   font-size: 12px;
-  color: #303133;
+  color: var(--el-text-color-primary);
   line-height: 1.6;
   margin-top: 4px;
 }
 
 .field-label {
   font-weight: 500;
-  color: #909399;
+  color: var(--el-text-color-secondary);
 }
 
 .method-pseudocode pre {
@@ -338,7 +338,7 @@ const totalTests = computed(() => {
 .test-group-label {
   font-size: 12px;
   font-weight: 600;
-  color: #606266;
+  color: var(--el-text-color-regular);
   margin-bottom: 4px;
 }
 
@@ -346,7 +346,7 @@ const totalTests = computed(() => {
   margin: 0;
   padding-left: 20px;
   font-size: 12px;
-  color: #303133;
+  color: var(--el-text-color-primary);
   line-height: 1.8;
 }
 
@@ -360,33 +360,33 @@ const totalTests = computed(() => {
 .risk-table th {
   text-align: left;
   font-weight: 500;
-  color: #909399;
-  border-bottom: 1px solid #ebeef5;
+  color: var(--el-text-color-secondary);
+  border-bottom: 1px solid var(--el-border-color);
   padding: 4px 8px;
   font-size: 12px;
 }
 
 .risk-table td {
   padding: 6px 8px;
-  border-bottom: 1px solid #f5f7fa;
+  border-bottom: 1px solid var(--el-fill-color-light);
   vertical-align: top;
 }
 
 .col-risk {
-  color: #e6a23c;
+  color: var(--color-warn);
   font-weight: 500;
   width: 40%;
 }
 
 .col-mitigation {
-  color: #303133;
+  color: var(--el-text-color-primary);
   width: 60%;
 }
 
 /* ─── Empty ─── */
 .empty-hint {
   font-size: 13px;
-  color: #c0c4cc;
+  color: var(--el-text-color-placeholder);
   font-style: italic;
 }
 
@@ -421,8 +421,8 @@ const totalTests = computed(() => {
 .reasoning-text {
   font-size: 12px;
   line-height: 1.6;
-  color: #606266;
-  background: #f5f7fa;
+  color: var(--el-text-color-regular);
+  background: var(--el-fill-color-light);
   padding: 10px 12px;
   border-radius: 4px;
   white-space: pre-wrap;
@@ -435,7 +435,7 @@ const totalTests = computed(() => {
 .markdown-body {
   font-size: 13px;
   line-height: 1.6;
-  color: #303133;
+  color: var(--el-text-color-primary);
 }
 
 .markdown-body :deep(h2) {
@@ -443,7 +443,7 @@ const totalTests = computed(() => {
   font-weight: 600;
   margin: 0 0 12px;
   padding-bottom: 6px;
-  border-bottom: 1px solid #ebeef5;
+  border-bottom: 1px solid var(--el-border-color);
 }
 
 .markdown-body :deep(h3) {
@@ -461,24 +461,24 @@ const totalTests = computed(() => {
 
 .markdown-body :deep(th) {
   text-align: left;
-  background: #f5f7fa;
+  background: var(--el-fill-color-light);
   padding: 6px 8px;
-  border: 1px solid #ebeef5;
+  border: 1px solid var(--el-border-color);
   font-weight: 500;
 }
 
 .markdown-body :deep(td) {
   padding: 6px 8px;
-  border: 1px solid #ebeef5;
+  border: 1px solid var(--el-border-color);
 }
 
 .markdown-body :deep(code) {
   font-family: 'Cascadia Code', 'Fira Code', 'JetBrains Mono', monospace;
   font-size: 12px;
-  background: #f0f2f5;
+  background: var(--el-border-color-lighter);
   padding: 1px 4px;
   border-radius: 3px;
-  color: #409eff;
+  color: var(--el-color-primary);
 }
 
 .markdown-body :deep(ul) {

@@ -210,7 +210,7 @@ onUnmounted(() => {
   flex-direction: column;
   height: calc(100vh - 60px);
   overflow: hidden;
-  background: #f5f7fa;
+  background: var(--el-fill-color-light);
 }
 
 .fix-header {
@@ -219,7 +219,7 @@ onUnmounted(() => {
   align-items: center;
   padding: 10px 20px;
   background: #fff;
-  border-bottom: 1px solid #e5e7eb;
+  border-bottom: 1px solid var(--el-border-color);
   flex-shrink: 0;
 }
 
@@ -232,7 +232,7 @@ onUnmounted(() => {
 .header-title {
   font-size: 16px;
   font-weight: 600;
-  color: #303133;
+  color: var(--el-text-color-primary);
 }
 
 .status-tag {
@@ -247,9 +247,9 @@ onUnmounted(() => {
 
 .branch-name {
   font-size: 13px;
-  color: #606266;
+  color: var(--el-text-color-regular);
   font-family: monospace;
-  background: #f0f2f5;
+  background: var(--el-border-color-lighter);
   padding: 2px 8px;
   border-radius: 4px;
 }
@@ -271,6 +271,6 @@ onUnmounted(() => {
   justify-content: center;
   gap: 12px;
   padding: 60px 0;
-  color: #909399;
+  color: var(--el-text-color-secondary);
 }
 </style>

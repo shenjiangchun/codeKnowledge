@@ -391,6 +391,7 @@
 import { ref, computed, watch, nextTick } from 'vue'
 import { ElMessage } from 'element-plus'
 import * as echarts from 'echarts'
+import { chartColors } from '@/constants/chartColors'
 import { useAppStore } from '@/stores/app'
 import { getReport, getSnapshots, getSnapshotReport, exportReport } from '@/api/architectureDiagnosis'
 import type { DiagnosisReport, SnapshotItem, MethodHotspot, ClassMetric } from '@/types/architectureDiagnosis'
@@ -493,10 +494,10 @@ function envelopeItems(chapter: 'project' | 'module' | 'class' | 'method', key: 
 
 const scoreColor = computed(() => {
   const score = report.value?.healthScore ?? 100
-  if (score >= 90) return '#67C23A'
-  if (score >= 75) return '#409EFF'
-  if (score >= 60) return '#E6A23C'
-  return '#F56C6C'
+  if (score >= 90) return 'var(--color-success)'
+  if (score >= 75) return 'var(--el-color-primary)'
+  if (score >= 60) return 'var(--color-warn)'
+  return 'var(--color-danger)'
 })
 
 const gradeTagType = computed(() => {
@@ -665,7 +666,7 @@ function renderMethodTreemap() {
         itemStyle: { color: `rgba(${Math.round(h.riskScore * 255)},${Math.round((1 - h.riskScore) * 200)},0,0.85)` }
       })),
       label: { show: true, formatter: '{b}' },
-      levels: [{ itemStyle: { borderWidth: 1, borderColor: '#fff', gapWidth: 2 } }]
+      levels: [{ itemStyle: { borderWidth: 1, borderColor: chartColors.surface, gapWidth: 2 } }]
     }]
   })
 }
@@ -685,7 +686,7 @@ function renderGodClassChart() {
     grid: { left: 150, right: 30, top: 10, bottom: 30 },
     xAxis: { type: 'value', name: 'WMC' },
     yAxis: { type: 'category', data: sorted.map(g => shortName(g.className)), inverse: true },
-    series: [{ type: 'bar', data: sorted.map(g => g.wmc), itemStyle: { color: '#e6a23c' } }]
+    series: [{ type: 'bar', data: sorted.map(g => g.wmc), itemStyle: { color: chartColors.warn } }]
   })
 }
 
@@ -706,8 +707,8 @@ function renderHubClassChart() {
     xAxis: { type: 'value' },
     yAxis: { type: 'category', data: sorted.map(g => shortName(g.className)), inverse: true },
     series: [
-      { name: '扇入', type: 'bar', data: sorted.map(g => g.inDegree), itemStyle: { color: '#409eff' } },
-      { name: '扇出', type: 'bar', data: sorted.map(g => g.outDegree), itemStyle: { color: '#67c23a' } }
+      { name: '扇入', type: 'bar', data: sorted.map(g => g.inDegree), itemStyle: { color: chartColors.primary } },
+      { name: '扇出', type: 'bar', data: sorted.map(g => g.outDegree), itemStyle: { color: chartColors.success } }
     ]
   })
 }
@@ -797,7 +798,7 @@ watch(() => appStore.selectedProjects, (projects) => {
 }
 
 .score-label {
-  color: #909399;
+  color: var(--el-text-color-secondary);
   font-size: 14px;
 }
 
@@ -812,12 +813,12 @@ watch(() => appStore.selectedProjects, (projects) => {
   display: flex;
   justify-content: space-between;
   padding: 4px 8px;
-  background: #f5f7fa;
+  background: var(--el-fill-color-light);
   border-radius: 4px;
 }
 
 .kpi-label {
-  color: #909399;
+  color: var(--el-text-color-secondary);
 }
 
 .kpi-value {
@@ -835,13 +836,13 @@ watch(() => appStore.selectedProjects, (projects) => {
 }
 
 .issue-count {
-  color: #909399;
+  color: var(--el-text-color-secondary);
   font-size: 12px;
 }
 
 .chapter-content h4 {
   margin: 12px 0 8px;
-  color: #303133;
+  color: var(--el-text-color-primary);
 }
 
 .chapter-content h4:first-child {
@@ -875,7 +876,7 @@ watch(() => appStore.selectedProjects, (projects) => {
 
 .empty-snapshot {
   text-align: center;
-  color: #909399;
+  color: var(--el-text-color-secondary);
   padding: 20px;
 }
 
@@ -884,13 +885,13 @@ watch(() => appStore.selectedProjects, (projects) => {
 }
 
 .chapter-intro {
-  color: #909399;
+  color: var(--el-text-color-secondary);
   font-size: 13px;
   margin-bottom: 8px;
 }
 
 .metric-desc {
-  color: #909399;
+  color: var(--el-text-color-secondary);
   font-size: 12px;
   line-height: 1.6;
   margin: 0 0 8px;

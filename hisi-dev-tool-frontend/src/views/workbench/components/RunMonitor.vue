@@ -236,10 +236,10 @@ watch(() => props.runId, () => {
 .mo-head { display: flex; align-items: center; gap: 14px; }
 .mo-head b { font-size: 16px; white-space: nowrap; }
 .mo-head .wb-dots { flex: 1; max-width: 480px; }
-.mo-status { font-size: 12px; padding: 2px 10px; border-radius: 12px; background: #dbeafe; color: #1d4ed8; }
-.mo-status.WAITING_CONFIRM { background: #fef3c7; color: #b45309; }
-.mo-status.FAILED, .mo-status.ABORTED { background: #fee2e2; color: #b91c1c; }
-.mo-status.DONE { background: #dcfce7; color: #15803d; }
+.mo-status { font-size: 12px; padding: 2px 10px; border-radius: 12px; background: var(--el-color-primary-light-8); color: var(--color-accent-hover); }
+.mo-status.WAITING_CONFIRM { background: var(--el-color-warning-light-7); color: var(--color-warn); }
+.mo-status.FAILED, .mo-status.ABORTED { background: var(--el-color-danger-light-7); color: var(--color-danger); }
+.mo-status.DONE { background: var(--el-color-success-light-7); color: var(--color-success); }
 .spacer { flex: 1; }
 .mo-hint { font-size: 12px; }
 .mo-body { flex: 1; min-height: 0; display: grid; grid-template-columns: 260px minmax(0, 1fr) minmax(300px, 32%); gap: 12px; }
@@ -254,32 +254,32 @@ watch(() => props.runId, () => {
 .mo-left h3 { font-size: 14px; line-height: 1.5; margin: 8px 0 4px; }
 .mo-loc { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mo-tl { list-style: none; margin-top: 14px; }
-.mo-tl li { display: flex; align-items: center; gap: 8px; padding: 5px 8px; border-radius: 6px; font-size: 13px; color: #6b7280; cursor: pointer; }
-.mo-tl li:hover, .mo-tl li.sel { background: #eff6ff; color: #1d4ed8; }
+.mo-tl li { display: flex; align-items: center; gap: 8px; padding: 5px 8px; border-radius: 6px; font-size: 13px; color: var(--el-text-color-secondary); cursor: pointer; }
+.mo-tl li:hover, .mo-tl li.sel { background: #eff6ff; color: var(--color-accent-hover); }
 .mo-tl i { width: 8px; height: 8px; border-radius: 50%; background: #d1d5db; flex-shrink: 0; }
-.mo-tl li.done i { background: #2563eb; }
-.mo-tl li.active i { background: #2563eb; box-shadow: 0 0 0 3px #dbeafe; }
-.mo-tl li.waiting i { background: #f59e0b; box-shadow: 0 0 0 3px #fef3c7; }
+.mo-tl li.done i { background: var(--el-color-primary); }
+.mo-tl li.active i { background: var(--el-color-primary); box-shadow: 0 0 0 3px var(--el-color-primary-light-8); }
+.mo-tl li.waiting i { background: #f59e0b; box-shadow: 0 0 0 3px var(--el-color-warning-light-7); }
 .mo-tl li.failed i { background: #dc2626; }
-.mo-tl li.waiting { color: #b45309; font-weight: 600; }
-.mo-tl li.failed { color: #b91c1c; }
+.mo-tl li.waiting { color: var(--color-warn); font-weight: 600; }
+.mo-tl li.failed { color: var(--color-danger); }
 .mo-tl em { margin-left: auto; font-style: normal; font-size: 12px; }
-.mo-meta { margin-top: 14px; padding-top: 10px; border-top: 1px solid #f3f4f6; display: grid; gap: 6px; }
+.mo-meta { margin-top: 14px; padding-top: 10px; border-top: 1px solid var(--el-fill-color-light); display: grid; gap: 6px; }
 .mo-meta div { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; }
-.mo-meta dt { color: #6b7280; }
+.mo-meta dt { color: var(--el-text-color-secondary); }
 .mo-meta dd { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mo-center { padding: 14px 18px; overflow-y: auto; }
 .mo-stage-head { display: flex; align-items: baseline; gap: 10px; margin-bottom: 10px; }
 .mo-stage-head b { font-size: 14px; }
 .mo-stage-head .wb-muted { font-size: 12px; }
-.confirm-box { margin-top: 16px; padding: 12px; border: 1px solid #fde68a; background: #fffbeb; border-radius: 8px; }
+.confirm-box { margin-top: 16px; padding: 12px; border: 1px solid #fde68a; background: var(--el-color-warning-light-9); border-radius: 8px; }
 .confirm-title { font-weight: 600; margin-bottom: 8px; }
 .confirm-options { display: grid; gap: 6px; }
 .confirm-option { display: flex; gap: 8px; align-items: flex-start; font-size: 13px; }
-.confirm-option input { margin-top: 3px; accent-color: #2563eb; }
-.push-choice { display: flex; gap: 6px; align-items: center; margin-top: 10px; font-size: 12px; color: #4b5563; }
+.confirm-option input { margin-top: 3px; accent-color: var(--el-color-primary); }
+.push-choice { display: flex; gap: 6px; align-items: center; margin-top: 10px; font-size: 12px; color: var(--el-text-color-regular); }
 .confirm-actions { display: flex; gap: 8px; align-items: center; margin-top: 10px; flex-wrap: wrap; }
 .mo-console { display: flex; flex-direction: column; min-height: 0; background: #0f172a; border-radius: 8px; overflow: hidden; }
-.log-head { display: flex; justify-content: space-between; gap: 12px; padding: 8px 12px; font-size: 11px; color: #94a3b8; border-bottom: 1px solid #1e293b; }
-.log-body { flex: 1; margin: 0; padding: 8px 12px; overflow-y: auto; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; line-height: 1.7; color: #cbd5e1; white-space: pre-wrap; word-break: break-all; }
+.log-head { display: flex; justify-content: space-between; gap: 12px; padding: 8px 12px; font-size: 11px; color: var(--el-text-color-secondary); border-bottom: 1px solid #1e293b; }
+.log-body { flex: 1; margin: 0; padding: 8px 12px; overflow-y: auto; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; line-height: 1.7; color: var(--el-border-color); white-space: pre-wrap; word-break: break-all; }
 </style>

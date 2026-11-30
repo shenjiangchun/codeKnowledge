@@ -66,8 +66,8 @@ watch(() => props.source, renderDiagram)
 
 <style scoped>
 .mermaid-diagram {
-  background: #fafbfc;
-  border: 1px solid #ebeef5;
+  background: var(--color-rail);
+  border: 1px solid var(--el-border-color);
   border-radius: 6px;
   padding: 12px;
   overflow-x: auto;
@@ -76,7 +76,7 @@ watch(() => props.source, renderDiagram)
 .mermaid-title {
   font-size: 13px;
   font-weight: 600;
-  color: #303133;
+  color: var(--el-text-color-primary);
   margin-bottom: 8px;
 }
 
@@ -92,9 +92,9 @@ watch(() => props.source, renderDiagram)
 
 .mermaid-error {
   font-size: 12px;
-  color: #f56c6c;
+  color: var(--color-danger);
   padding: 8px;
-  background: #fef0f0;
+  background: var(--el-color-danger-light-9);
   border-radius: 4px;
 }
 </style>

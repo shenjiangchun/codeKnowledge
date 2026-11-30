@@ -38,10 +38,10 @@ const states = computed(() => {
 
 <style scoped>
 .wb-dots { display: flex; gap: 3px; align-items: center; }
-.wb-dot { flex: 1; height: 4px; border-radius: 2px; background: #e5e7eb; }
-.wb-dot.done { background: #2563eb; }
-.wb-dot.active { background: linear-gradient(to right, #2563eb 40%, #e5e7eb 40%); }
+.wb-dot { flex: 1; height: 4px; border-radius: 2px; background: var(--el-border-color); }
+.wb-dot.done { background: var(--el-color-primary); }
+.wb-dot.active { background: linear-gradient(to right, var(--el-color-primary) 40%, var(--el-border-color) 40%); }
 .wb-dot.waiting { background: #f59e0b; }
-.wb-dot.queued { background: #9ca3af; }
+.wb-dot.queued { background: var(--el-text-color-placeholder); }
 .wb-dot.failed { background: #dc2626; }
 </style>

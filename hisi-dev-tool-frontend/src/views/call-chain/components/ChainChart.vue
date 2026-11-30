@@ -123,7 +123,7 @@
             </div>
             <div class="level-arrow" v-if="depth < maxDepth">
               <svg viewBox="0 0 24 24" width="24" height="24">
-                <path fill="#409eff" d="M12 4l-1.41 1.41L16.17 11H4v2h12.17l-5.58 5.59L12 20l8-8z" transform="rotate(90 12 12)"/>
+                <path fill="var(--el-color-primary)" d="M12 4l-1.41 1.41L16.17 11H4v2h12.17l-5.58 5.59L12 20l8-8z" transform="rotate(90 12 12)"/>
               </svg>
             </div>
           </div>
@@ -667,18 +667,18 @@ const shortClass = (className: string) => {
 
 // 桥接类型相关工具函数
 const getBridgeNodeColor = (node: ChainNode): string => {
-  if (!node.bridgeType) return '#409eff' // 默认蓝色
+  if (!node.bridgeType) return 'var(--el-color-primary)' // 默认蓝色
 
   const colorMap: Record<BridgeType, string> = {
-    'MAPPER': '#67c23a',    // 绿色
-    'JPA': '#409eff',        // 蓝色
-    'MQ': '#e6a23c',         // 紫色
-    'FEIGN': '#f56c6c',      // 橙色
+    'MAPPER': 'var(--color-success)',    // 绿色
+    'JPA': 'var(--el-color-primary)',        // 蓝色
+    'MQ': 'var(--color-warn)',         // 紫色
+    'FEIGN': 'var(--color-danger)',      // 橙色
     'HTTP': '#f5d44d',       // 黄色
     'ASPECT': '#b37feb',     // 紫色
-    'DIRECT': '#409eff'      // 蓝色
+    'DIRECT': 'var(--el-color-primary)'      // 蓝色
   }
-  return colorMap[node.bridgeType] || '#409eff'
+  return colorMap[node.bridgeType] || 'var(--el-color-primary)'
 }
 
 const getBridgeTagType = (type: BridgeType): '' | 'success' | 'warning' | 'danger' | 'info' => {
@@ -959,7 +959,7 @@ onUnmounted(() => {
   border-bottom: 1px solid #eee;
   flex-wrap: wrap;
   gap: 12px;
-  background: #fafafa;
+  background: var(--el-fill-color-extra-light);
 }
 
 /* 统计栏 */
@@ -968,7 +968,7 @@ onUnmounted(() => {
   gap: 24px;
   padding: 12px 20px;
   background: #f0f5ff;
-  border-bottom: 1px solid #d6e4ff;
+  border-bottom: 1px solid var(--el-color-primary-light-8);
 }
 
 .stat-item {
@@ -1040,7 +1040,7 @@ onUnmounted(() => {
 .level-badge {
   display: inline-block;
   padding: 4px 16px;
-  background: linear-gradient(135deg, #409eff 0%, #66b1ff 100%);
+  background: linear-gradient(135deg, var(--el-color-primary) 0%, var(--el-color-primary-light-3) 100%);
   color: #fff;
   border-radius: 16px;
   font-size: 12px;
@@ -1062,7 +1062,7 @@ onUnmounted(() => {
   min-width: 180px;
   max-width: 280px;
   background: #fff;
-  border: 2px solid #e4e7ed;
+  border: 2px solid var(--el-border-color-light);
   border-radius: 10px;
   cursor: pointer;
   transition: all 0.2s;
@@ -1070,45 +1070,45 @@ onUnmounted(() => {
 }
 
 .flow-node:hover {
-  border-color: #409eff;
+  border-color: var(--el-color-primary);
   box-shadow: 0 4px 16px rgba(64, 158, 255, 0.2);
   transform: translateY(-2px);
 }
 
 .flow-node.is-external {
-  background: linear-gradient(135deg, #fffbe6 0%, #fff9e0 100%);
+  background: linear-gradient(135deg, var(--el-color-warning-light-9) 0%, #fff9e0 100%);
   border-color: #f5d44d;
 }
 
 .flow-node.is-match {
   border-color: #18a058;
-  background: linear-gradient(135deg, #f0fff4 0%, #e8ffec 100%);
+  background: linear-gradient(135deg, var(--el-color-success-light-9) 0%, var(--el-color-success-light-9) 100%);
 }
 
 .flow-node.is-root {
-  border-color: #409eff;
+  border-color: var(--el-color-primary);
   background: linear-gradient(135deg, #e8f4ff 0%, #d6e9ff 100%);
 }
 
 /* 桥接节点样式 */
 .flow-node.is-mapper {
-  background: linear-gradient(135deg, #f0fff4 0%, #e8ffec 100%);
+  background: linear-gradient(135deg, var(--el-color-success-light-9) 0%, var(--el-color-success-light-9) 100%);
 }
 
 .flow-node.is-feign {
-  background: linear-gradient(135deg, #fef0f0 0%, #fde2e2 100%);
+  background: linear-gradient(135deg, var(--el-color-danger-light-9) 0%, #fde2e2 100%);
 }
 
 .flow-node.is-mq {
-  background: linear-gradient(135deg, #fdf6ec 0%, #faecd8 100%);
+  background: linear-gradient(135deg, var(--el-color-warning-light-9) 0%, var(--el-color-warning-light-8) 100%);
 }
 
 .flow-node.is-http {
-  background: linear-gradient(135deg, #fffbf0 0%, #fff7e6 100%);
+  background: linear-gradient(135deg, var(--el-color-warning-light-9) 0%, var(--el-color-warning-light-9) 100%);
 }
 
 .flow-node.is-jpa {
-  background: linear-gradient(135deg, #ecf5ff 0%, #d9ecff 100%);
+  background: linear-gradient(135deg, var(--el-color-primary-light-9) 0%, var(--el-color-primary-light-8) 100%);
 }
 
 .flow-node.is-aspect {
@@ -1121,7 +1121,7 @@ onUnmounted(() => {
   left: 50%;
   transform: translateX(-50%);
   padding: 2px 12px;
-  background: #409eff;
+  background: var(--el-color-primary);
   color: #fff;
   border-radius: 10px;
   font-size: 10px;
@@ -1132,24 +1132,24 @@ onUnmounted(() => {
 .node-name {
   font-size: 14px;
   font-weight: 600;
-  color: #303133;
+  color: var(--el-text-color-primary);
   margin-top: 4px;
   word-break: break-all;
 }
 
 .node-class {
   font-size: 12px;
-  color: #909399;
+  color: var(--el-text-color-secondary);
   margin-top: 4px;
 }
 
 .node-description {
   font-size: 11px;
-  color: #606266;
+  color: var(--el-text-color-regular);
   margin-top: 4px;
   padding: 2px 6px;
-  background: #f0f7ff;
-  border-left: 2px solid #409eff;
+  background: var(--el-color-primary-light-9);
+  border-left: 2px solid var(--el-color-primary);
   border-radius: 2px;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1172,9 +1172,9 @@ onUnmounted(() => {
   display: inline-block;
   margin-top: 4px;
   padding: 1px 6px;
-  background: #fdf6ec;
+  background: var(--el-color-warning-light-9);
   color: #d9822b;
-  border: 1px solid #faecd8;
+  border: 1px solid var(--el-color-warning-light-8);
   border-radius: 4px;
   font-size: 11px;
 }
@@ -1192,10 +1192,10 @@ onUnmounted(() => {
 
 .node-bridge-info {
   font-size: 11px;
-  color: #606266;
+  color: var(--el-text-color-regular);
   margin-top: 6px;
   padding-top: 6px;
-  border-top: 1px dashed #dcdfe6;
+  border-top: 1px dashed var(--el-border-color);
   word-break: break-all;
 }
 
@@ -1222,10 +1222,10 @@ onUnmounted(() => {
 .list-header {
   display: flex;
   align-items: center;
-  background: #f5f7fa;
-  border-bottom: 2px solid #e4e7ed;
+  background: var(--el-fill-color-light);
+  border-bottom: 2px solid var(--el-border-color-light);
   font-weight: 600;
-  color: #606266;
+  color: var(--el-text-color-regular);
   position: sticky;
   top: 0;
   z-index: 10;
@@ -1244,24 +1244,24 @@ onUnmounted(() => {
 .list-row {
   display: flex;
   align-items: center;
-  border-bottom: 1px solid #ebeef5;
+  border-bottom: 1px solid var(--el-border-color);
   transition: background 0.2s;
 }
 
 .list-row:hover {
-  background: #f5f7fa;
+  background: var(--el-fill-color-light);
 }
 
 .list-row.is-external {
-  background: #fffbf0;
+  background: var(--el-color-warning-light-9);
 }
 
 .list-row.is-external:hover {
-  background: #fff7e6;
+  background: var(--el-color-warning-light-9);
 }
 
 .list-row.is-match {
-  background: #f0fff4;
+  background: var(--el-color-success-light-9);
 }
 
 .list-row.depth-0 {
@@ -1284,7 +1284,7 @@ onUnmounted(() => {
   justify-content: center;
   width: 28px;
   height: 28px;
-  background: linear-gradient(135deg, #409eff 0%, #66b1ff 100%);
+  background: linear-gradient(135deg, var(--el-color-primary) 0%, var(--el-color-primary-light-3) 100%);
   color: #fff;
   border-radius: 50%;
   font-size: 12px;
@@ -1301,19 +1301,19 @@ onUnmounted(() => {
 
 .method-indent {
   flex-shrink: 0;
-  border-left: 2px solid #d9ecff;
+  border-left: 2px solid var(--el-color-primary-light-8);
   height: 100%;
   margin-right: 8px;
 }
 
 .method-name {
   cursor: pointer;
-  color: #303133;
+  color: var(--el-text-color-primary);
   font-weight: 500;
 }
 
 .method-name:hover {
-  color: #409eff;
+  color: var(--el-color-primary);
 }
 
 .method-name :deep(mark) {
@@ -1325,7 +1325,7 @@ onUnmounted(() => {
 .col-class {
   width: 200px;
   padding: 10px 16px;
-  color: #909399;
+  color: var(--el-text-color-secondary);
   font-size: 13px;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1363,11 +1363,11 @@ onUnmounted(() => {
   cursor: pointer;
   transition: background 0.2s;
   font-size: 14px;
-  color: #303133;
+  color: var(--el-text-color-primary);
 }
 
 .menu-item:hover {
-  background: #f5f7fa;
+  background: var(--el-fill-color-light);
 }
 
 .menu-icon {
@@ -1394,29 +1394,29 @@ onUnmounted(() => {
 .detail-label {
   display: block;
   font-size: 12px;
-  color: #909399;
+  color: var(--el-text-color-secondary);
   margin-bottom: 6px;
 }
 
 .detail-value {
   font-size: 14px;
-  color: #303133;
+  color: var(--el-text-color-primary);
 }
 
 .detail-value.name {
   font-size: 16px;
   font-weight: 600;
-  color: #409eff;
+  color: var(--el-color-primary);
 }
 
 .detail-value.description {
-  color: #606266;
+  color: var(--el-text-color-regular);
   font-size: 13px;
   line-height: 1.6;
   padding: 8px 12px;
-  background: #f5f7fa;
+  background: var(--el-fill-color-light);
   border-radius: 4px;
-  border-left: 3px solid #409eff;
+  border-left: 3px solid var(--el-color-primary);
 }
 
 .detail-code {
@@ -1445,7 +1445,7 @@ onUnmounted(() => {
 .no-result {
   text-align: center;
   padding: 40px;
-  color: #909399;
+  color: var(--el-text-color-secondary);
 }
 
 .recursive-list {
@@ -1457,10 +1457,10 @@ onUnmounted(() => {
   align-items: center;
   gap: 12px;
   padding: 10px 12px;
-  background: #f5f7fa;
+  background: var(--el-fill-color-light);
   border-radius: 6px;
   margin-bottom: 8px;
-  border-left: 3px solid #409eff;
+  border-left: 3px solid var(--el-color-primary);
 }
 
 .recursive-depth {
@@ -1469,7 +1469,7 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   justify-content: center;
-  background: #409eff;
+  background: var(--el-color-primary);
   color: #fff;
   border-radius: 4px;
   font-size: 12px;
@@ -1479,12 +1479,12 @@ onUnmounted(() => {
 .recursive-name {
   font-size: 14px;
   font-weight: 500;
-  color: #303133;
+  color: var(--el-text-color-primary);
 }
 
 .recursive-package {
   font-size: 12px;
-  color: #909399;
+  color: var(--el-text-color-secondary);
   margin-left: auto;
 }
 
@@ -1496,21 +1496,21 @@ onUnmounted(() => {
   padding: 6px 12px;
   font-family: monospace;
   font-size: 13px;
-  border-bottom: 1px solid #f0f2f5;
+  border-bottom: 1px solid var(--el-border-color-lighter);
   white-space: nowrap;
   overflow-x: auto;
 }
 
 .tree-row:hover {
-  background: #f5f7fa;
+  background: var(--el-fill-color-light);
 }
 
 .tree-row.tree-cycle {
-  background: #fff7e6;
+  background: var(--el-color-warning-light-9);
 }
 
 .tree-connector {
-  color: #c0c4cc;
+  color: var(--el-text-color-placeholder);
   white-space: pre;
   flex-shrink: 0;
 }
@@ -1521,8 +1521,8 @@ onUnmounted(() => {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  background: #ecf5ff;
-  color: #409eff;
+  background: var(--el-color-primary-light-9);
+  color: var(--el-color-primary);
   border-radius: 10px;
   font-size: 11px;
   font-weight: 600;
@@ -1530,7 +1530,7 @@ onUnmounted(() => {
 }
 
 .tree-method {
-  color: #303133;
+  color: var(--el-text-color-primary);
   flex: 1;
   word-break: break-all;
 }
@@ -1538,7 +1538,7 @@ onUnmounted(() => {
 .uri-tag.cycle-tag {
   font-size: 12px;
   color: #fff;
-  background: #e6a23c;
+  background: var(--color-warn);
   padding: 2px 8px;
   border-radius: 10px;
   margin-left: 8px;
@@ -1552,7 +1552,7 @@ onUnmounted(() => {
 
 .uri-count {
   font-size: 14px;
-  color: #606266;
+  color: var(--el-text-color-regular);
   margin-bottom: 16px;
   padding-left: 8px;
 }
@@ -1562,16 +1562,16 @@ onUnmounted(() => {
   align-items: center;
   gap: 12px;
   padding: 12px 16px;
-  background: #f5f7fa;
+  background: var(--el-fill-color-light);
   border-radius: 6px;
   margin-bottom: 8px;
-  border-left: 3px solid #409eff;
+  border-left: 3px solid var(--el-color-primary);
   transition: all 0.2s;
 }
 
 .uri-item:hover {
   background: #e8f4ff;
-  border-left-color: #66b1ff;
+  border-left-color: var(--el-color-primary-light-3);
 }
 
 .uri-index {
@@ -1580,7 +1580,7 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   justify-content: center;
-  background: #409eff;
+  background: var(--el-color-primary);
   color: #fff;
   border-radius: 50%;
   font-size: 12px;
@@ -1590,15 +1590,15 @@ onUnmounted(() => {
 .uri-text {
   font-size: 14px;
   font-family: monospace;
-  color: #303133;
+  color: var(--el-text-color-primary);
   word-break: break-all;
   flex: 1;
 }
 
 .uri-meta {
   font-size: 12px;
-  color: #909399;
-  background: #f0f2f5;
+  color: var(--el-text-color-secondary);
+  background: var(--el-border-color-lighter);
   padding: 2px 6px;
   border-radius: 3px;
   margin-left: 8px;
@@ -1608,13 +1608,13 @@ onUnmounted(() => {
 
 .uri-item.is-entry {
   background: #f0f9ff;
-  border-left: 3px solid #409eff;
+  border-left: 3px solid var(--el-color-primary);
 }
 
 .uri-tag.entry-tag {
   font-size: 12px;
   color: #fff;
-  background: #409eff;
+  background: var(--el-color-primary);
   padding: 2px 8px;
   border-radius: 10px;
   margin-left: 8px;
@@ -1629,12 +1629,12 @@ onUnmounted(() => {
 
 /* 环节点高亮样式 */
 :deep(.cycle-node) {
-  border: 3px dashed #f56c6c !important;
+  border: 3px dashed var(--color-danger) !important;
   background: linear-gradient(135deg, #fff5f5 0%, #ffe8e8 100%) !important;
 }
 
 :deep(.cycle-edge) {
-  stroke: #f56c6c !important;
+  stroke: var(--color-danger) !important;
   stroke-dasharray: 5, 5 !important;
 }
 
@@ -1645,7 +1645,7 @@ onUnmounted(() => {
 
 /* 详情弹窗桥接信息样式 */
 .bridge-info-row {
-  background: #f5f7fa;
+  background: var(--el-fill-color-light);
   padding: 12px;
   border-radius: 4px;
   margin-bottom: 16px;
@@ -1659,12 +1659,12 @@ onUnmounted(() => {
 
 .bridge-description {
   font-size: 13px;
-  color: #606266;
+  color: var(--el-text-color-regular);
 }
 
 .sql-id {
   font-family: monospace;
   font-size: 13px;
-  color: #67c23a;
+  color: var(--color-success);
 }
 </style>

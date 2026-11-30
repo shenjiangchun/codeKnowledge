@@ -205,7 +205,7 @@ onMounted(() => {
 
 .page-header p {
   margin: 0;
-  color: #606266;
+  color: var(--el-text-color-regular);
   font-size: 14px;
 }
 </style>

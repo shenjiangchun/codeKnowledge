@@ -265,7 +265,7 @@ fetchProjects()
   gap: 8px;
 }
 .image-hint {
-  color: #909399;
+  color: var(--el-text-color-secondary);
   font-size: 12px;
 }
 .image-preview-list {
@@ -278,7 +278,7 @@ fetchProjects()
   position: relative;
   width: 100px;
   height: 100px;
-  border: 1px solid #dcdfe6;
+  border: 1px solid var(--el-border-color);
   border-radius: 6px;
   overflow: hidden;
 }

@@ -328,7 +328,7 @@ watch(() => props.entry, () => {
   justify-content: space-between;
   align-items: center;
   padding: 12px;
-  background: #f5f7fa;
+  background: var(--el-fill-color-light);
   border-radius: 4px;
   margin-bottom: 12px;
 }
@@ -356,14 +356,14 @@ watch(() => props.entry, () => {
 .desc-label {
   display: inline-block;
   font-size: 12px;
-  color: #909399;
+  color: var(--el-text-color-secondary);
   margin-right: 8px;
   min-width: 60px;
 }
 
 .desc-text {
   font-size: 13px;
-  color: #606266;
+  color: var(--el-text-color-regular);
   line-height: 1.6;
 }
 

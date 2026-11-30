@@ -374,8 +374,8 @@ function onCancel(): void {
 }
 
 .output-preview {
-  background: #f5f7fa;
-  border: 1px solid #ebeef5;
+  background: var(--el-fill-color-light);
+  border: 1px solid var(--el-border-color);
   border-radius: 6px;
   padding: 16px;
   max-height: 320px;
@@ -388,7 +388,7 @@ function onCancel(): void {
   word-break: break-word;
   font-size: 13px;
   line-height: 1.6;
-  color: #303133;
+  color: var(--el-text-color-primary);
 }
 
 .feedback-section {
@@ -424,7 +424,7 @@ function onCancel(): void {
 }
 
 .output-section {
-  border-bottom: 1px solid #ebeef5;
+  border-bottom: 1px solid var(--el-border-color);
   padding-bottom: 12px;
 }
 
@@ -436,7 +436,7 @@ function onCancel(): void {
 .section-label {
   font-size: 13px;
   font-weight: 600;
-  color: #606266;
+  color: var(--el-text-color-regular);
   margin-bottom: 6px;
   letter-spacing: 0.5px;
 }
@@ -444,7 +444,7 @@ function onCancel(): void {
 .section-text {
   font-size: 14px;
   line-height: 1.6;
-  color: #303133;
+  color: var(--el-text-color-primary);
   padding: 4px 0;
 }
 
@@ -457,7 +457,7 @@ function onCancel(): void {
 .section-list li {
   font-size: 13px;
   line-height: 1.8;
-  color: #303133;
+  color: var(--el-text-color-primary);
 }
 
 .constraint-pairs {

@@ -13,6 +13,7 @@ import {
 import LayerDomainDiff from './LayerDomainDiff.vue'
 import DsmMatrix from './DsmMatrix.vue'
 import * as echarts from 'echarts'
+import { chartColors } from '@/constants/chartColors'
 
 const props = defineProps<{ projectPaths: string[]; language?: string }>()
 const loading = ref(false)
@@ -29,8 +30,12 @@ let resizeObserver: ResizeObserver | null = null
 // 单一来源：@/constants/layerOrder（与后端 ClassLayerRoleDetector.layerOrderList() 一致）
 import { LAYER_ORDER } from '@/constants/layerOrder'
 const LAYER_BIAS: string[] = [...LAYER_ORDER]
-const UNKNOWN_COLOR = '#bdbdbd'
-const PALETTE = ['#1976d2', '#388e3c', '#f57c00', '#7b1fa2', '#607d8b', '#00838f', '#6d4c41', '#ad1457', '#558b2f', '#4527a0']
+const UNKNOWN_COLOR = chartColors.borderStrong
+// 分类色：前 4 档对齐 V3 语义/强调色，其余保留分类区分
+const PALETTE = [
+  chartColors.primary, chartColors.success, chartColors.warn, chartColors.danger,
+  '#7b1fa2', '#607d8b', '#00838f', '#6d4c41', '#ad1457', '#558b2f',
+]
 
 // 从后端返回的角色集合动态派生：有序层列表 + 颜色（未知层自动追加，UNKNOWN 恒在末尾）
 function buildLayerMeta(roles: Iterable<string>): { order: string[]; color: (r: string) => string } {
@@ -139,9 +144,9 @@ function renderPackageGraph() {
       x: LEFT_PAD + (idx + 1) * xGap,
       y: (li + 1) * yGap,
       itemStyle: {
-        color: inCycle.has(n.moduleName) ? '#ef5350' : roleColor(role),
+        color: inCycle.has(n.moduleName) ? chartColors.danger : roleColor(role),
       },
-      label: { show: true, fontSize: 11, color: '#333' }
+      label: { show: true, fontSize: 11, color: chartColors.textPrimary }
     }
   })
 
@@ -174,7 +179,7 @@ function renderPackageGraph() {
       formatter: (p: any) => {
         if (p.dataType === 'edge') {
           const bad = badEdges.has(p.data.source + '→' + p.data.target)
-          return `${p.data.source}<br/>↓<br/>${p.data.target}${bad ? '<br/><span style="color:#ef5350">⚠ 违规依赖（点击下钻类级）</span>' : ''}`
+          return `${p.data.source}<br/>↓<br/>${p.data.target}${bad ? '<br/><span style="color:${chartColors.danger}">⚠ 违规依赖（点击下钻类级）</span>' : ''}`
         }
         return `${p.data.id}<br/>职责：${p.data.role}`
       }
@@ -192,8 +197,8 @@ function renderPackageGraph() {
           source: e.source,
           target: e.target,
           lineStyle: bad
-            ? { color: '#ef5350', width: 2, opacity: 0.9, curveness: 0.15 }
-            : { color: '#c5cae9', width: 1, opacity: 0.5, curveness: 0.15 },
+            ? { color: chartColors.danger, width: 2, opacity: 0.9, curveness: 0.15 }
+            : { color: chartColors.border, width: 1, opacity: 0.5, curveness: 0.15 },
         }
       }),
       emphasis: { focus: 'adjacency', lineStyle: { width: 2, opacity: 1 } }
@@ -291,7 +296,7 @@ function renderClassDrill(g: ClassEgoNet) {
       shape: { width: boxW, height: PACKAGE_H, r: 6 },
       style: {
         fill: isCenter ? 'rgba(64,158,255,0.06)' : 'rgba(144,147,153,0.04)',
-        stroke: isCenter ? '#409eff' : '#c0c4cc',
+        stroke: isCenter ? chartColors.primary : chartColors.borderStrong,
         lineWidth: isCenter ? 2 : 1,
       },
       z: -1,
@@ -301,7 +306,7 @@ function renderClassDrill(g: ClassEgoNet) {
       left: LEFT_PAD + 10, top: boxTop + 8,
       style: {
         text: `${pkg}（${nodes.length} 类${isCenter ? ' · 中心' : ''}）`,
-        fill: isCenter ? '#409eff' : '#606266', fontSize: 12, fontWeight: isCenter ? 'bold' : 'normal',
+        fill: isCenter ? chartColors.primary : chartColors.textSecondary, fontSize: 12, fontWeight: isCenter ? 'bold' : 'normal',
       },
       z: 10,
     })
@@ -319,12 +324,12 @@ function renderClassDrill(g: ClassEgoNet) {
         x: LEFT_PAD + (ni + 1) * xGap,
         y: boxTop + PACKAGE_H / 2 + 6,
         itemStyle: {
-          color: violationNodes.has(n.className) ? '#ef5350' : roleColor(n.classRole ?? 'UNKNOWN'),
-          borderColor: n.center ? '#409eff' : (n.classRoleSource === 'LLM' ? '#ff9800' : 'transparent'),
+          color: violationNodes.has(n.className) ? chartColors.danger : roleColor(n.classRole ?? 'UNKNOWN'),
+          borderColor: n.center ? chartColors.primary : (n.classRoleSource === 'LLM' ? chartColors.warn : 'transparent'),
           borderWidth: n.center ? 2 : (n.classRoleSource === 'LLM' ? 2 : 0),
           opacity: n.classRoleSource === 'LLM' ? 0.7 : 1,
         },
-        label: { show: true, fontSize: 9, color: '#333' }
+        label: { show: true, fontSize: 9, color: chartColors.textPrimary }
       })
     })
   })
@@ -351,7 +356,7 @@ function renderClassDrill(g: ClassEgoNet) {
       links: g.edges.map(e => ({
         source: e.source,
         target: e.target,
-        lineStyle: { color: '#c5cae9', width: 0.8, opacity: 0.5, curveness: 0.15 }
+        lineStyle: { color: chartColors.border, width: 0.8, opacity: 0.5, curveness: 0.15 }
       })),
       emphasis: { focus: 'adjacency', lineStyle: { width: 2, opacity: 1 } }
     }]
@@ -454,7 +459,7 @@ onUnmounted(() => {
         <template #description>
           <div style="line-height: 1.8">
             <p>架构分析基于包级依赖（DEPENDS_ON）+ 类级依赖（CALLS 间接聚合）。</p>
-            <p style="color:#909399;font-size:12px">需先执行「生成图谱」。</p>
+            <p style="color:var(--el-text-color-secondary);font-size:12px">需先执行「生成图谱」。</p>
           </div>
         </template>
       </el-empty>
@@ -475,10 +480,10 @@ onUnmounted(() => {
 .insight-card { min-height: 120px; }
 .insight-title { display: flex; align-items: center; gap: 6px; font-weight: 600; }
 .insight-item { margin-bottom: 8px; }
-.vio-item { display: flex; align-items: flex-start; gap: 8px; padding: 6px 0; border-bottom: 1px solid #f5f5f5; }
-.vio-msg { color: #303133; font-size: 13px; line-height: 1.5; word-break: break-all; }
+.vio-item { display: flex; align-items: flex-start; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--el-border-color-lighter); }
+.vio-msg { color: var(--el-text-color-primary); font-size: 13px; line-height: 1.5; word-break: break-all; }
 .graph-header { display: flex; justify-content: space-between; align-items: center; }
-.graph-hint { color: #909399; font-size: 12px; }
+.graph-hint { color: var(--el-text-color-secondary); font-size: 12px; }
 .graph-container { width: 100%; height: 500px; }
 .drill-container { width: 100%; height: calc(100vh - 120px); }
 </style>

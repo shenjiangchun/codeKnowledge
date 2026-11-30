@@ -106,12 +106,12 @@ onMounted(async () => {
           </el-col>
           <el-col :span="8">
             <el-statistic title="新增行" :value="diffResult.totalAdditions">
-              <template #prefix><span style="color: #67c23a">+</span></template>
+              <template #prefix><span style="color: var(--color-success)">+</span></template>
             </el-statistic>
           </el-col>
           <el-col :span="8">
             <el-statistic title="删除行" :value="diffResult.totalDeletions">
-              <template #prefix><span style="color: #f56c6c">-</span></template>
+              <template #prefix><span style="color: var(--color-danger)">-</span></template>
             </el-statistic>
           </el-col>
         </el-row>
@@ -134,9 +134,9 @@ onMounted(async () => {
                 <span class="file-path">{{ file.filePath }}</span>
               </div>
               <span class="file-stats">
-                <span style="color: #67c23a">+{{ file.additions }}</span>
+                <span style="color: var(--color-success)">+{{ file.additions }}</span>
                 /
-                <span style="color: #f56c6c">-{{ file.deletions }}</span>
+                <span style="color: var(--color-danger)">-{{ file.deletions }}</span>
               </span>
             </div>
           </template>

@@ -128,7 +128,7 @@ function labelOf(id: string): string {
         :key="`e-${i}`"
         class="dag-edge"
         :d="edgePath(edge.points)"
-        :stroke="isEdgeHighlighted(edge.from, edge.to) ? '#409EFF' : '#C0C4CC'"
+        :stroke="isEdgeHighlighted(edge.from, edge.to) ? 'var(--el-color-primary)' : 'var(--el-text-color-placeholder)'"
         :stroke-width="edge.strokeWidth"
         :stroke-dasharray="edge.dashed ? '4 4' : 'none'"
         fill="none"
@@ -171,7 +171,7 @@ function labelOf(id: string): string {
           :y="node.y + node.radius + 11"
           text-anchor="middle"
           font-size="10"
-          fill="#606266"
+          fill="var(--el-text-color-regular)"
         >
           {{ labelOf(node.id) }}
         </text>
@@ -181,15 +181,15 @@ function labelOf(id: string): string {
 </template>
 
 <style scoped>
-.dag-graph { display: block; background: #fafbfc; border-radius: 8px; }
+.dag-graph { display: block; background: var(--color-rail); border-radius: 8px; }
 .dag-node-group { cursor: pointer; outline: none; }
 .dag-node-group:focus-visible .dag-node {
-  stroke: #409EFF;
+  stroke: var(--el-color-primary);
   stroke-width: 3;
   /* Visible focus ring on the circle itself so keyboard users see selection. */
-  filter: drop-shadow(0 0 2px #409EFF);
+  filter: drop-shadow(0 0 2px var(--el-color-primary));
 }
-.dag-node.is-seed { stroke: #303133; stroke-width: 2; }
-.dag-node.is-highlighted { stroke: #409EFF; stroke-width: 2.5; }
+.dag-node.is-seed { stroke: var(--el-text-color-primary); stroke-width: 2; }
+.dag-node.is-highlighted { stroke: var(--el-color-primary); stroke-width: 2.5; }
 .dag-node-label { pointer-events: none; user-select: none; }
 </style>

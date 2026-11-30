@@ -411,7 +411,7 @@ async function onSubmit(): Promise<void> {
   gap: 12px;
 }
 .card-header .hint {
-  color: #909399;
+  color: var(--el-text-color-secondary);
   font-size: 12px;
 }
 .project-row {
@@ -428,7 +428,7 @@ async function onSubmit(): Promise<void> {
 }
 .empty-hint {
   margin-top: 6px;
-  color: #909399;
+  color: var(--el-text-color-secondary);
   font-size: 12px;
 }
 .option-row {
@@ -437,7 +437,7 @@ async function onSubmit(): Promise<void> {
   gap: 8px;
 }
 .option-count {
-  color: #909399;
+  color: var(--el-text-color-secondary);
   font-size: 12px;
 }
 .selected-project-hint {
@@ -446,18 +446,18 @@ async function onSubmit(): Promise<void> {
   gap: 6px;
   margin-top: 6px;
   padding: 6px 10px;
-  background: #f0f9eb;
-  border: 1px solid #e1f3d8;
+  background: var(--el-color-success-light-9);
+  border: 1px solid var(--el-color-success-light-8);
   border-radius: 6px;
   font-size: 13px;
-  color: #67c23a;
+  color: var(--color-success);
 }
 .selected-project-hint .selected-name {
   font-weight: 600;
   color: #529b2e;
 }
 .selected-project-hint .selected-path {
-  color: #909399;
+  color: var(--el-text-color-secondary);
   font-size: 12px;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   margin-left: 4px;
@@ -483,11 +483,11 @@ async function onSubmit(): Promise<void> {
 }
 .advanced-toggle {
   font-size: 13px;
-  color: #409eff;
+  color: var(--el-color-primary);
   cursor: pointer;
 }
 .advanced-toggle:hover {
-  color: #66b1ff;
+  color: var(--el-color-primary-light-3);
 }
 .advanced-content {
   padding: 12px 0;
@@ -499,7 +499,7 @@ async function onSubmit(): Promise<void> {
 }
 .manual-hint {
   margin-top: 6px;
-  color: #909399;
+  color: var(--el-text-color-secondary);
   font-size: 12px;
 }
 
@@ -510,7 +510,7 @@ async function onSubmit(): Promise<void> {
   gap: 8px;
 }
 .image-hint {
-  color: #909399;
+  color: var(--el-text-color-secondary);
   font-size: 12px;
 }
 .image-preview-list {
@@ -523,7 +523,7 @@ async function onSubmit(): Promise<void> {
   position: relative;
   width: 100px;
   height: 100px;
-  border: 1px solid #dcdfe6;
+  border: 1px solid var(--el-border-color);
   border-radius: 6px;
   overflow: hidden;
 }
