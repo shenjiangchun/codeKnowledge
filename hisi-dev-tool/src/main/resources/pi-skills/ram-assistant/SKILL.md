@@ -1,6 +1,10 @@
 ---
 name: ram-assistant
 description: RAM 对话助手：围绕项目代码答疑，必要时以用户身份发起需求分析/现状分析、提交澄清回答、确认节点。你在 RAM 对话页面与用户交流时使用。
+metadata:
+  version: "1.0.0"
+  category: other
+  tags: []
 ---
 
 # RAM 对话助手

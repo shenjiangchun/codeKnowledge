@@ -76,7 +76,7 @@ public class LogVerifyNodeV2 implements LogAnalysisDagNode {
     private final int evaluatorMaxTokens;
 
     public LogVerifyNodeV2(AgentLlmClient llm,
-                           @Value("${loganalysis.v2.evaluator.enabled:false}") boolean evaluatorEnabled,
+                           @Value("${loganalysis.v2.evaluator.enabled:true}") boolean evaluatorEnabled,
                            @Value("${loganalysis.v2.evaluator-max-tokens:1500}") int evaluatorMaxTokens) {
         this.llm = llm;
         this.evaluatorEnabled = evaluatorEnabled;
@@ -267,7 +267,9 @@ public class LogVerifyNodeV2 implements LogAnalysisDagNode {
                 user.append("- ").append(h.get("id")).append("：").append(h.get("title")).append('\n');
                 user.append("  根因：").append(h.get("rootCause")).append('\n');
                 user.append("  因果链：").append(h.get("causalChain")).append('\n');
-                user.append("  修复：").append(((Map<?, ?>) h.get("fix")).get("suggestion")).append('\n');
+                // 缺 fix 的假设（历史数据/上游降级）不能把整轮评审炸掉——评审提示里如实标注
+                Object fix = h.get("fix");
+                user.append("  修复：").append(fix instanceof Map<?, ?> f ? f.get("suggestion") : "（无）").append('\n');
             }
             Map<String, Object> json = llm.completeJson(EVALUATOR_SYSTEM_PROMPT, user.toString(), evaluatorMaxTokens);
 
@@ -287,6 +289,12 @@ public class LogVerifyNodeV2 implements LogAnalysisDagNode {
                             verdicts.stream().filter(v -> v.get("id").equals(issue.get("id"))).forEach(v -> {
                                 v.put("kept", false);
                                 ((List<String>) v.get("reasons")).add("评审未通过：" + issue.get("detail"));
+                                // 结构化留痕：评审意见按 id 挂在 verdict 上（compactVerification 白名单带出）
+                                @SuppressWarnings("unchecked")
+                                List<Map<String, Object>> is = (List<Map<String, Object>>) v.computeIfAbsent(
+                                        "issues", k -> new java.util.ArrayList<>());
+                                is.add(Map.of("type", String.valueOf(issue.get("type")),
+                                        "detail", String.valueOf(issue.get("detail"))));
                             });
                         }
                     }

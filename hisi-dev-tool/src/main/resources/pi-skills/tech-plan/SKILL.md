@@ -1,6 +1,10 @@
 ---
 name: tech-plan
 description: 需求分析最后的技术方案阶段：把影响面与实现方案整理成可评审的技术方案（待改方法明细、时序/流程图、测试范围）。任务要求生成技术方案时使用。
+metadata:
+  version: "1.0.0"
+  category: generation
+  tags: []
 ---
 
 # 技术方案生成

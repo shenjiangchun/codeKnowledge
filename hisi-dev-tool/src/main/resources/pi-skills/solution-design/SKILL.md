@@ -1,6 +1,10 @@
 ---
 name: solution-design
 description: 需求分析中的实现方案阶段：根据影响面（要改的方法、受影响入口）产出实现方案。任务要求给出 biz_plan、api_changes、state_machine_changes、data_changes 时使用。
+metadata:
+  version: "1.0.0"
+  category: generation
+  tags: []
 ---
 
 # 实现方案设计

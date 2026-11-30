@@ -1,6 +1,10 @@
 ---
 name: fix-proposal
 description: 技术债自动修复的方案阶段：根据证据与影响面生成候选修复方案。任务要求给出候选方案与风险时使用。
+metadata:
+  version: "1.0.0"
+  category: generation
+  tags: []
 ---
 
 # 修复方案生成

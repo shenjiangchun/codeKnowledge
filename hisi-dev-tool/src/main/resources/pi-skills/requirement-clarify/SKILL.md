@@ -1,6 +1,10 @@
 ---
 name: requirement-clarify
 description: 需求澄清阶段：读代码判断一条需求是否清晰到可以动手，答不上来的才问用户。当任务要求从需求原文提取意图、验收标准、目标模块/方法时使用。
+metadata:
+  version: "1.0.0"
+  category: analysis
+  tags: []
 ---
 
 # 需求澄清

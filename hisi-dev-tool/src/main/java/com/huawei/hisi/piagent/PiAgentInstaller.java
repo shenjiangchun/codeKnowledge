@@ -40,6 +40,7 @@ public class PiAgentInstaller {
     private final PiAgentProperties properties;
     private final Environment environment;
     private final com.huawei.hisi.llmgateway.LlmGatewayProperties gatewayProperties;
+    private final com.huawei.hisi.skill.SkillCatalog skillCatalog;
     private final ObjectMapper objectMapper = new ObjectMapper();
 
     // 可能被多个流的线程读写（ensureReady 会重入 ensure），要保证可见性
@@ -52,10 +53,12 @@ public class PiAgentInstaller {
 
     public PiAgentInstaller(PiAgentProperties properties,
                             Environment environment,
-                            com.huawei.hisi.llmgateway.LlmGatewayProperties gatewayProperties) {
+                            com.huawei.hisi.llmgateway.LlmGatewayProperties gatewayProperties,
+                            com.huawei.hisi.skill.SkillCatalog skillCatalog) {
         this.properties = properties;
         this.environment = environment;
         this.gatewayProperties = gatewayProperties;
+        this.skillCatalog = skillCatalog;
     }
 
     /**
@@ -311,6 +314,10 @@ public class PiAgentInstaller {
                 : com.huawei.hisi.agentbase.AgentRegistry.agents().values()) {
             for (String name : agent.skills()) {
                 kept.add(name);
+                // 启动校验：声明引用的技能必须在单一事实源（SkillCatalog）里存在
+                if (skillCatalog.get(name) == null) {
+                    log.error("[PiAgent] skill 未注册: {}（AgentRegistry 声明了它，但 pi-skills 目录里没有）", name);
+                }
                 org.springframework.core.io.Resource resource = new org.springframework.core.io.ClassPathResource(
                         "pi-skills/" + name + "/SKILL.md", getClass().getClassLoader());
                 if (!resource.exists()) {

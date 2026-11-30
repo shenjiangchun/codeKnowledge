@@ -1,6 +1,10 @@
 ---
 name: status-review
 description: 项目现状分析：把图谱统计与质量数据写成一份给管理者看的现状报告。任务要求生成项目现状/健康度报告时使用。
+metadata:
+  version: "1.0.0"
+  category: analysis
+  tags: []
 ---
 
 # 项目现状报告

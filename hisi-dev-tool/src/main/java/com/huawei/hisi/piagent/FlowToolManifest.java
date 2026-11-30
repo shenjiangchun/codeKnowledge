@@ -181,6 +181,9 @@ public final class FlowToolManifest {
             args.add("--no-mcp");
         }
         args.add("--no-approve");
+        // 关闭技能自动发现（用户级 ~/.agents/skills 与 <agentDir>/skills 全会进系统提示，
+        // 声明名单形同虚设）；本流需要的技能仍由显式 --skill 传入，不受影响
+        args.add("--no-skills");
         if (readOnly()) {
             args.add("--no-context-files");
         }

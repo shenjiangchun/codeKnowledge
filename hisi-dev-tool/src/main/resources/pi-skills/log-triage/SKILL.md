@@ -1,6 +1,10 @@
 ---
 name: log-triage
 description: 日志异常根因探查：拿到异常日志、堆栈与图谱证据后，形成并验证根因假设。任务要求分析日志异常或围绕日志报告追问时使用。
+metadata:
+  version: "1.0.0"
+  category: diagnosis
+  tags: []
 ---
 
 # 日志根因探查

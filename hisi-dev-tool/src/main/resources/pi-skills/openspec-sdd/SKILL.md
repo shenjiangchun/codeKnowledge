@@ -1,6 +1,10 @@
 ---
 name: openspec-sdd
 description: 技术债自动修复的 OpenSpec 变更目录约定：读取与回写 openspec/changes/<id>/ 下的 proposal.md、tasks.md 与 specs/<capability>/spec.md。任务要求在 worktree 内按 OpenSpec 变更实施修复时使用。
+metadata:
+  version: "1.0.0"
+  category: other
+  tags: []
 ---
 
 # OpenSpec 变更目录约定（自动修复流）

@@ -1,6 +1,10 @@
 ---
 name: fix-tasks
 description: 技术债自动修复的任务拆分阶段：把 Spec 拆成可独立验证的开发任务。任务要求拆分任务清单时使用。
+metadata:
+  version: "1.0.0"
+  category: generation
+  tags: []
 ---
 
 # 任务拆分

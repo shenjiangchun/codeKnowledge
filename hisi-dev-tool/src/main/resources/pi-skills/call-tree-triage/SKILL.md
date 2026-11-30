@@ -1,6 +1,10 @@
 ---
 name: call-tree-triage
 description: Phase2 精准定位：顺着调用链排查某个异常/缺陷的根因。任务给出入口与异常信息、要求顺调用链定位时使用。
+metadata:
+  version: "1.0.0"
+  category: diagnosis
+  tags: []
 ---
 
 # 调用链精准定位

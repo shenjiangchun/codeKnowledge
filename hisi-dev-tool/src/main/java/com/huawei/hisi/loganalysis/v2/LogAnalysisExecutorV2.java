@@ -184,6 +184,9 @@ public class LogAnalysisExecutorV2 {
                 item.put("citedIds", v.get("citedIds"));
                 item.put("unknownIds", v.get("unknownIds"));
                 item.put("reasons", v.get("reasons"));
+                if (v.get("issues") instanceof List<?> is && !is.isEmpty()) {
+                    item.put("issues", is);
+                }
                 hypotheses.add(item);
             }
         }

@@ -1,6 +1,10 @@
 ---
 name: java-fix-tdd
 description: 在独立 git worktree 里完成 Java 技术债修复的开发任务：按任务清单改代码、把 Spec 的测试用例落成自动化用例、编译到通过。使用 edit/write/bash 工具改代码时加载本技能。
+metadata:
+  version: "1.0.0"
+  category: generation
+  tags: []
 ---
 
 # Java 修复开发（TDD 流程）

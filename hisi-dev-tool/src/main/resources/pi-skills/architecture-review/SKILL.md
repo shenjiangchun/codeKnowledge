@@ -1,6 +1,10 @@
 ---
 name: architecture-review
 description: 架构深度分析的查证方法。当你拿到一份架构诊断证据包（循环依赖、分层违规、上帝类、实现类外泄等候选问题），需要逐条判定真伪并产出根因、建议与路线图时使用。
+metadata:
+  version: "1.0.0"
+  category: diagnosis
+  tags: []
 ---
 
 # 架构问题查证

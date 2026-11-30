@@ -67,7 +67,7 @@ class FlowToolManifestTest {
         assertFalse(manifest.useMcp());
         assertTrue(manifest.hasThinkingLevel());
         assertEquals("off", manifest.thinkingLevel(), "优先关思考（最快）；网关不接受时再降级 low");
-        assertEquals(List.of("--no-tools", "--no-mcp", "--no-approve", "--no-context-files", "--thinking", "off"),
+        assertEquals(List.of("--no-tools", "--no-mcp", "--no-approve", "--no-skills", "--no-context-files", "--thinking", "off"),
                 manifest.cliArgs());
     }
 
@@ -79,7 +79,7 @@ class FlowToolManifestTest {
         assertFalse(manifest.useMcp());
         // 网关 400/1210 明确只接受 low/high/max 档：low 是其中开销最小的一档
         assertEquals("low", manifest.thinkingLevel());
-        assertEquals(List.of("--no-tools", "--no-mcp", "--no-approve", "--no-context-files", "--thinking", "low"),
+        assertEquals(List.of("--no-tools", "--no-mcp", "--no-approve", "--no-skills", "--no-context-files", "--thinking", "low"),
                 manifest.cliArgs());
     }
 

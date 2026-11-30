@@ -1,6 +1,10 @@
 ---
 name: fix-spec
 description: 技术债自动修复的 Spec 阶段：把已确认的方案写成目标、验收标准与测试用例。任务要求生成修复 Spec 时使用。
+metadata:
+  version: "1.0.0"
+  category: generation
+  tags: []
 ---
 
 # 修复 Spec 生成

@@ -1,6 +1,10 @@
 ---
 name: merge-triage
 description: 合并影响分析：对分支合并的 diff 归类影响面、风险与测试范围。任务要求分析合并影响或圈定测试范围时使用。
+metadata:
+  version: "1.0.0"
+  category: analysis
+  tags: []
 ---
 
 # 合并影响分析
