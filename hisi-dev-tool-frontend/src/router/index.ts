@@ -72,7 +72,8 @@ const routes: RouteRecordRaw[] = [
     name: 'KnowledgeGraph',
     component: () => import('@/views/knowledge-graph/KnowledgeGraphView.vue'),
     meta: {
-      title: '知识图谱分析'
+      title: '知识图谱分析',
+      fullBleed: true
     }
   },
   {

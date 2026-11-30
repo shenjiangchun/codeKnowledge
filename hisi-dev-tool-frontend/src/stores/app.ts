@@ -63,6 +63,7 @@ export const useAppStore = defineStore('app', () => {
     'kg-skills-kit': true, // KG Skills Kit - independent tool
     'merge-analysis': true, // Has its own project selector inside
     'prompt-config': true,
+    'glossary': true, // 术语管理 - 独立工具
     'settings': true,
     'apm-debug': true,
     'workbench': true, // 首页工作台：聚合所有项目的日志与架构待办

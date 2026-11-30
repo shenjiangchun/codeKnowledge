@@ -1,307 +1,228 @@
 <script setup lang="ts">
-import { Document, Folder, Shop, DataAnalysis, Setting, Cpu, MagicStick, Connection, User, Tools, ChatDotRound, HomeFilled } from '@element-plus/icons-vue'
+import {
+  Document, Folder, Shop, DataAnalysis, Setting, Cpu, MagicStick, Connection,
+  User, Tools, ChatDotRound, HomeFilled, TrendCharts, Files, EditPen, Collection,
+} from '@element-plus/icons-vue'
 import { useRoute } from 'vue-router'
-import { computed, reactive, watch } from 'vue'
+import { computed } from 'vue'
 import type { Component } from 'vue'
 import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
+import { useShell } from '@/composables/useShell'
 
-// Define menu key type that matches availableMenus keys
-type MenuKey = 'log-analysis' | 'project-management' | 'prompt-config' | 'skill-market' | 'kg-skills-kit' | 'knowledge-graph' | 'architecture-diagnosis' | 'settings' | 'apm-debug' | 'ram' | 'ram-demand' | 'ram-chat' | 'merge-analysis' | 'workbench'
+// 菜单 key 与 availableMenus 对齐（stores/app.ts）
+type MenuKey = 'log-analysis' | 'project-management' | 'prompt-config' | 'glossary' | 'skill-market'
+  | 'kg-skills-kit' | 'knowledge-graph' | 'architecture-diagnosis' | 'settings' | 'apm-debug'
+  | 'ram' | 'ram-demand' | 'ram-status' | 'ram-chat' | 'merge-analysis' | 'workbench'
 
 interface MenuItem {
   index: string
   title: string
   icon: Component
   menuKey: MenuKey
-  groupLabel?: string
-  children?: { index: string; title: string }[]
 }
+
+/** V3 五导航组：工作台 / 项目洞察 / 问题诊断 / 变更评估 / 平台管理 */
+const baseGroups: { label: string; items: MenuItem[] }[] = [
+  {
+    label: '工作台',
+    items: [
+      { index: '/workbench', title: '工作台', icon: HomeFilled, menuKey: 'workbench' },
+      { index: '/ram/chat', title: 'Agent 会话', icon: ChatDotRound, menuKey: 'ram-chat' },
+    ],
+  },
+  {
+    label: '项目洞察',
+    items: [
+      { index: '/ram/status', title: '项目现状', icon: TrendCharts, menuKey: 'ram-status' },
+      { index: '/architecture', title: '架构诊断', icon: Connection, menuKey: 'architecture-diagnosis' },
+      { index: '/knowledge-graph', title: '代码图谱', icon: DataAnalysis, menuKey: 'knowledge-graph' },
+    ],
+  },
+  {
+    label: '问题诊断',
+    items: [
+      { index: '/log-analysis', title: '诊断报告', icon: Document, menuKey: 'log-analysis' },
+      { index: '/apm-debug', title: 'APM 调试', icon: Cpu, menuKey: 'apm-debug' },
+    ],
+  },
+  {
+    label: '变更评估',
+    items: [
+      { index: '/ram', title: '需求分析', icon: MagicStick, menuKey: 'ram-demand' },
+      { index: '/merge-analysis', title: '合入分析', icon: Files, menuKey: 'merge-analysis' },
+    ],
+  },
+  {
+    label: '平台管理',
+    items: [
+      { index: '/project', title: '项目管理', icon: Folder, menuKey: 'project-management' },
+      { index: '/skill-market', title: '技能市场', icon: Shop, menuKey: 'skill-market' },
+      { index: '/kg-skills-kit', title: 'KG 套件', icon: Tools, menuKey: 'kg-skills-kit' },
+      { index: '/prompt-config', title: '提示词', icon: EditPen, menuKey: 'prompt-config' },
+      { index: '/glossary', title: '术语', icon: Collection, menuKey: 'glossary' },
+      { index: '/settings', title: '设置', icon: Setting, menuKey: 'settings' },
+    ],
+  },
+]
 
 const route = useRoute()
 const appStore = useAppStore()
 const authStore = useAuthStore()
+const shell = useShell()
 
-const baseMenuItems: MenuItem[] = [
-  {
-    index: '/workbench',
-    title: '工作台',
-    icon: HomeFilled,
-    menuKey: 'workbench',
-    groupLabel: '分析工具'
-  },
-  {
-    index: '/ram/chat',
-    title: 'Agent 会话',
-    icon: ChatDotRound,
-    menuKey: 'ram-chat' as MenuKey
-  },
-  {
-    index: '/project',
-    title: '项目管理',
-    icon: Folder,
-    menuKey: 'project-management'
-  },
-  {
-    index: '/knowledge-graph',
-    title: '知识图谱',
-    icon: DataAnalysis,
-    menuKey: 'knowledge-graph',
-    children: [
-      { index: '/knowledge-graph', title: '图谱总览' },
-      { index: '/prompt-config', title: '提示词配置' },
-      { index: '/glossary', title: '术语管理' }
-    ]
-  },
-  {
-    index: '/architecture',
-    title: '架构诊断',
-    icon: Connection,
-    menuKey: 'architecture-diagnosis'
-  },
-  {
-    index: '/log-analysis',
-    title: '日志分析',
-    icon: Document,
-    menuKey: 'log-analysis'
-  },
-  {
-    index: '/apm-debug',
-    title: 'APM 调试',
-    icon: Cpu,
-    menuKey: 'apm-debug' as MenuKey
-  },
-  {
-    index: '/ram',
-    title: '需求分析大师',
-    icon: MagicStick,
-    menuKey: 'ram-demand',
-    groupLabel: 'AI Agent'
-  },
-  {
-    index: '/merge-analysis',
-    title: '合入分析',
-    icon: Connection,
-    menuKey: 'merge-analysis'
-  },
-  {
-    index: '/skill-market',
-    title: '技能市场',
-    icon: Shop,
-    menuKey: 'skill-market'
-  },
-  {
-    index: '/kg-skills-kit',
-    title: 'KG Skills 套件',
-    icon: Tools,
-    menuKey: 'kg-skills-kit' as MenuKey
-  },
-  {
-    index: '/settings',
-    title: '系统设置',
-    icon: Setting,
-    menuKey: 'settings'
-  },
-]
-
-const menuItems = computed(() => {
-  const items = baseMenuItems.map(item => ({
-    ...item,
-    disabled: !appStore.availableMenus[item.menuKey]
+/** 不可用菜单保留可见但禁用（提示先选项目），管理员在平台管理组拼接用户管理 */
+const groups = computed(() => {
+  const gs = baseGroups.map(g => ({
+    label: g.label,
+    items: g.items.map(item => ({
+      ...item,
+      disabled: !appStore.availableMenus[item.menuKey],
+    })),
   }))
-  // Add admin-only menu items
   if (authStore.isAdmin) {
-    items.splice(items.length - 1, 0, {
+    gs[gs.length - 1].items.push({
       index: '/admin/users',
       title: '用户管理',
       icon: User,
       menuKey: 'settings' as MenuKey,
-      disabled: false
+      disabled: false,
     })
   }
-  return items
+  return gs
 })
 
-// Reactive submenu open state — initialized from current route
-const openedSubmenus = reactive(new Set<string>())
-
-function updateOpenSubmenus() {
-  menuItems.value.forEach(item => {
-    if (item.children?.some(child => route.path.startsWith(child.index))) {
-      openedSubmenus.add(item.index)
-    }
-  })
-}
-updateOpenSubmenus()
-watch(() => route.path, updateOpenSubmenus)
-
-function toggleSubmenu(index: string) {
-  if (openedSubmenus.has(index)) {
-    openedSubmenus.delete(index)
-  } else {
-    openedSubmenus.add(index)
-  }
-}
-
 function isActive(item: MenuItem): boolean {
-  if (item.children) {
-    return item.children.some(child => route.path.startsWith(child.index))
-  }
   return route.path.startsWith(item.index) || route.path === item.index
 }
 </script>
 
 <template>
-  <aside class="app-sidebar">
-    <div class="sidebar-brand">HiSi DevTool</div>
+  <aside class="app-sidebar" :class="{ collapsed: shell.railCollapsed }">
+    <div class="sidebar-brand">
+      <span class="brand-glyph" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12 3 4 7.5v9L12 21l8-4.5v-9L12 3Z" />
+          <path d="M4 7.5 12 12l8-4.5" />
+          <path d="M12 12v9" />
+        </svg>
+      </span>
+      <span class="brand-name">HiSi DevTool</span>
+    </div>
     <nav class="sidebar-nav">
-      <template v-for="item in menuItems" :key="item.index">
-        <!-- Group label -->
-        <div v-if="item.groupLabel" class="nav-group-label">
-          {{ item.groupLabel }}
-        </div>
-
-        <!-- Menu item with children (submenu) -->
-        <template v-if="item.children && !item.disabled">
-          <div
-            class="nav-item"
-            :class="{ active: isActive(item), opened: openedSubmenus.has(item.index) }"
-            @click="toggleSubmenu(item.index)"
-            @keydown.enter="toggleSubmenu(item.index)"
-            @keydown.space.prevent="toggleSubmenu(item.index)"
-            tabindex="0"
-            role="button"
-            :aria-expanded="openedSubmenus.has(item.index)"
-          >
-            <el-icon><component :is="item.icon" /></el-icon>
-            <span>{{ item.title }}</span>
-            <svg
-              class="nav-chevron"
-              :class="{ rotated: openedSubmenus.has(item.index) }"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="2"
-              width="14"
-              height="14"
-            >
-              <polyline points="6 9 12 15 18 9" />
-            </svg>
-          </div>
-          <Transition name="submenu-slide">
-            <div v-show="openedSubmenus.has(item.index)" class="sub-nav">
-              <router-link
-                v-for="child in item.children"
-                :key="child.index"
-                :to="child.index"
-                class="nav-item sub-item"
-                :class="{ active: route.path === child.index }"
-              >
-                {{ child.title }}
-              </router-link>
-            </div>
-          </Transition>
-        </template>
-
-        <!-- Regular menu item (no children) -->
+      <template v-for="group in groups" :key="group.label">
+        <div class="nav-group-label">{{ group.label }}</div>
         <router-link
-          v-else
+          v-for="item in group.items"
+          :key="item.index"
           :to="item.index"
           class="nav-item"
-          :class="{
-            active: isActive(item),
-            disabled: item.disabled
-          }"
+          :class="{ active: isActive(item), disabled: item.disabled }"
           :tabindex="item.disabled ? -1 : 0"
           @click.prevent="item.disabled ? undefined : undefined"
         >
           <el-icon><component :is="item.icon" /></el-icon>
-          <span>{{ item.title }}</span>
+          <span class="grow">{{ item.title }}</span>
         </router-link>
       </template>
     </nav>
-    <div class="sidebar-footer">
-      <router-link to="/settings" class="footer-item">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" width="16" height="16">
-          <circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 010 2.83 2 2 0 01-2.83 0l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 01-4 0v-.09A1.65 1.65 0 009 19.4a1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 01-2.83-2.83l.06-.06A1.65 1.65 0 004.68 15a1.65 1.65 0 00-1.51-1H3a2 2 0 010-4h.09A1.65 1.65 0 004.6 9a1.65 1.65 0 00-.33-1.82l-.06-.06a2 2 0 012.83-2.83l.06.06A1.65 1.65 0 009 4.68a1.65 1.65 0 001-1.51V3a2 2 0 014 0v.09a1.65 1.65 0 001 1.51 1.65 1.65 0 001.82-.33l.06-.06a2 2 0 012.83 2.83l-.06.06A1.65 1.65 0 0019.4 9a1.65 1.65 0 001.51 1H21a2 2 0 010 4h-.09a1.65 1.65 0 00-1.51 1z"/>
-        </svg>
-        系统设置
-      </router-link>
-    </div>
   </aside>
 </template>
 
 <style scoped>
 .app-sidebar {
-  width: 220px;
-  background: var(--color-surface);
+  width: var(--rail-w);
+  background: var(--color-rail);
   border-right: 1px solid var(--color-border);
   display: flex;
   flex-direction: column;
   flex-shrink: 0;
   overflow: hidden;
+  transition: width var(--dur) ease;
 }
 
+/* ── 品牌区 ── */
 .sidebar-brand {
-  height: 48px;
+  height: var(--topbar-h);
   display: flex;
   align-items: center;
-  padding: 0 18px;
-  font-size: 15px;
-  font-weight: 700;
-  color: var(--color-text-primary);
+  gap: 10px;
+  padding: 0 12px 0 16px;
   border-bottom: 1px solid var(--color-border);
   flex-shrink: 0;
 }
 
+.brand-glyph {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  background: var(--color-ink);
+  color: #fff;
+  flex: none;
+}
+
+.brand-glyph svg {
+  width: 15px;
+  height: 15px;
+}
+
+.brand-name {
+  font-family: var(--font-display);
+  font-weight: 600;
+  font-size: var(--fs-14);
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+
+/* ── 导航 ── */
 .sidebar-nav {
   flex: 1;
   overflow-y: auto;
-  padding: 8px 10px;
+  padding: 10px 8px;
+  scrollbar-width: thin;
 }
 
 .nav-group-label {
   padding: 14px 10px 6px;
-  font-size: 10px;
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 1px;
+  font-size: var(--fs-12);
+  font-weight: 600;
+  letter-spacing: 0.05em;
   color: var(--color-text-muted);
+  white-space: nowrap;
 }
 
 .nav-item {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 9px 12px;
-  border-radius: var(--radius-md);
-  font-size: 13.5px;
-  color: var(--color-text-secondary);
+  height: 34px;
+  padding: 0 10px;
+  border-radius: var(--radius-sm);
+  font-size: var(--fs-14);
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  color: var(--color-text-primary);
   cursor: pointer;
-  transition:
-    background-color 0.12s,
-    color 0.12s;
   text-decoration: none;
-  font-weight: 450;
   margin: 1px 0;
   min-width: 0;
   white-space: nowrap;
-}
-
-.nav-item span {
-  overflow: hidden;
-  text-overflow: ellipsis;
+  transition: background-color var(--dur), color var(--dur);
 }
 
 .nav-item:hover:not(.disabled) {
-  background: var(--color-hover);
-  color: var(--color-text-primary);
+  background: var(--color-surface-2);
 }
 
 .nav-item.active {
   background: var(--color-accent-light);
-  color: var(--color-accent);
-  font-weight: 550;
+  color: var(--color-accent-hover);
+}
+
+.nav-item.active :deep(.el-icon) {
+  color: var(--color-accent-hover);
 }
 
 .nav-item.disabled {
@@ -313,74 +234,60 @@ function isActive(item: MenuItem): boolean {
 .nav-item:focus-visible {
   outline: 2px solid var(--color-accent);
   outline-offset: -2px;
-  border-radius: var(--radius-md);
 }
 
 .nav-item :deep(.el-icon) {
   flex-shrink: 0;
-  width: 18px;
-  height: 18px;
+  width: 16px;
+  height: 16px;
+  color: var(--color-icon);
 }
 
-.nav-chevron {
-  margin-left: auto;
-  transition: transform 0.15s ease;
-  flex-shrink: 0;
-  color: var(--color-text-muted);
-}
-
-.nav-chevron.rotated {
-  transform: rotate(180deg);
-}
-
-/* Sub-navigation */
-.sub-nav {
-  padding-left: 16px;
+.grow {
+  flex: 1;
+  min-width: 0;
   overflow: hidden;
+  text-overflow: ellipsis;
 }
 
-.sub-item {
-  font-size: 13px;
-  padding: 7px 12px;
-  padding-left: 20px;
+/* ── 收起态（手动开关或 ≤1024px 自动） ── */
+.app-sidebar.collapsed {
+  width: var(--rail-w-c);
 }
 
-/* Transition */
-.submenu-slide-enter-active,
-.submenu-slide-leave-active {
-  transition: all 0.15s ease;
+.app-sidebar.collapsed .brand-name,
+.app-sidebar.collapsed .nav-group-label,
+.app-sidebar.collapsed .grow {
+  display: none;
 }
 
-.submenu-slide-enter-from,
-.submenu-slide-leave-to {
-  opacity: 0;
-  transform: translateY(-4px);
+.app-sidebar.collapsed .sidebar-brand {
+  padding: 0 0 0 17px;
 }
 
-/* Footer */
-.sidebar-footer {
-  border-top: 1px solid var(--color-border);
-  padding: 8px 10px;
-  flex-shrink: 0;
+.app-sidebar.collapsed .nav-item {
+  justify-content: center;
+  padding: 0;
 }
 
-.footer-item {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 8px 12px;
-  border-radius: var(--radius-md);
-  font-size: 13px;
-  color: var(--color-text-muted);
-  text-decoration: none;
-  cursor: pointer;
-  transition:
-    background-color 0.12s,
-    color 0.12s;
-}
+@media (max-width: 1024px) {
+  .app-sidebar {
+    width: var(--rail-w-c);
+  }
 
-.footer-item:hover {
-  background: var(--color-hover);
-  color: var(--color-text-secondary);
+  .app-sidebar .brand-name,
+  .app-sidebar .nav-group-label,
+  .app-sidebar .grow {
+    display: none;
+  }
+
+  .app-sidebar .sidebar-brand {
+    padding: 0 0 0 17px;
+  }
+
+  .app-sidebar .nav-item {
+    justify-content: center;
+    padding: 0;
+  }
 }
 </style>

@@ -1,47 +1,237 @@
 <script setup lang="ts">
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { Menu, Search, Bell, Loading } from '@element-plus/icons-vue'
 import UserDropdown from '@/components/auth/UserDropdown.vue'
+import CommandPalette from './CommandPalette.vue'
+import CenterDrawer from './CenterDrawer.vue'
+import ProjectSwitchDrawer from './ProjectSwitchDrawer.vue'
+import { useShell } from '@/composables/useShell'
+import { useAuthStore } from '@/stores/auth'
+import { useAppStore } from '@/stores/app'
+import { pendingItems, runningItems } from '@/api/center'
+
+/**
+ * V3 顶栏：项目切换（在看）/ Ctrl+K 面板 / 待确认徽章 / 运行中徽章 / 头像菜单。
+ * 徽章轮询聚合接口 /api/center（30s），登录后才启动。
+ */
+const shell = useShell()
+const authStore = useAuthStore()
+const appStore = useAppStore()
+
+const paletteOpen = ref(false)
+const inboxOpen = ref(false)
+const trayOpen = ref(false)
+const projectOpen = ref(false)
+
+const pendingCount = ref(0)
+const runningCount = ref(0)
+
+const scopeName = computed(() => {
+  const n = appStore.selectedProjects.length
+  if (n === 0) return '未选择项目'
+  if (n === 1) return appStore.selectedProjects[0].name
+  return `${appStore.selectedProjects[0].name} 等 ${n} 个项目`
+})
+
+function toggleRail() {
+  shell.railCollapsed.value = !shell.railCollapsed.value
+}
+
+let timer: ReturnType<typeof setInterval> | null = null
+let fetching = false
+
+async function refreshCenter() {
+  if (!authStore.isLoggedIn || fetching) return
+  fetching = true
+  try {
+    const [pending, running] = await Promise.all([pendingItems(), runningItems()])
+    pendingCount.value = pending.length
+    runningCount.value = running.length
+  } catch {
+    /* 后端不可用时静默，下个周期重试 */
+  } finally {
+    fetching = false
+  }
+}
+
+function onGlobalKeydown(e: KeyboardEvent) {
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+    e.preventDefault()
+    paletteOpen.value = true
+  }
+}
+
+onMounted(() => {
+  window.addEventListener('keydown', onGlobalKeydown)
+  refreshCenter()
+  timer = setInterval(refreshCenter, 30_000)
+})
+
+onUnmounted(() => {
+  window.removeEventListener('keydown', onGlobalKeydown)
+  if (timer) clearInterval(timer)
+})
+
+watch(() => authStore.isLoggedIn, (v) => {
+  if (v) refreshCenter()
+})
 </script>
 
 <template>
   <el-header class="app-header">
-    <div class="header-content">
-      <h1 class="app-title">HiSi DevTool</h1>
-      <div class="header-right">
-        <UserDropdown />
-      </div>
-    </div>
+    <button class="tb-btn menu-btn" type="button" aria-label="收起/展开导航" @click="toggleRail">
+      <el-icon><Menu /></el-icon>
+    </button>
+
+    <button class="tb-btn bordered proj-switch" type="button" @click="projectOpen = true">
+      <i class="proj-dot" aria-hidden="true"></i>
+      <span class="path">{{ scopeName }}</span>
+      <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="m7 10 5 5 5-5" />
+      </svg>
+    </button>
+
+    <span class="spring"></span>
+
+    <button class="tb-btn" type="button" @click="paletteOpen = true">
+      <el-icon><Search /></el-icon>
+      <span class="lbl">搜索</span>
+      <kbd>Ctrl K</kbd>
+    </button>
+
+    <button class="tb-btn" type="button" @click="inboxOpen = true">
+      <el-icon><Bell /></el-icon>
+      <span class="lbl">待确认</span>
+      <span v-if="pendingCount > 0" class="count warn">{{ pendingCount }}</span>
+    </button>
+
+    <button class="tb-btn" type="button" @click="trayOpen = true">
+      <el-icon><Loading /></el-icon>
+      <span class="lbl">运行中</span>
+      <span v-if="runningCount > 0" class="count">{{ runningCount }}</span>
+    </button>
+
+    <UserDropdown />
   </el-header>
+
+  <CommandPalette v-model="paletteOpen" />
+  <CenterDrawer v-model="inboxOpen" kind="pending" />
+  <CenterDrawer v-model="trayOpen" kind="running" />
+  <ProjectSwitchDrawer v-model="projectOpen" />
 </template>
 
 <style scoped>
 .app-header {
-  background-color: var(--color-surface);
-  color: var(--color-text-primary);
+  background: var(--color-surface);
   border-bottom: 1px solid var(--color-border);
-  padding: 0 20px;
-  height: 48px;
+  padding: 0 24px 0 16px;
+  height: var(--topbar-h);
   display: flex;
   align-items: center;
+  gap: 8px;
 }
 
-.header-content {
-  display: flex;
+/* ── V3 顶栏按钮 ── */
+.tb-btn {
+  display: inline-flex;
   align-items: center;
-  height: 100%;
-  width: 100%;
-}
-
-.app-title {
-  font-size: 15px;
-  font-weight: 700;
-  margin: 0;
+  justify-content: center;
+  gap: 6px;
+  height: 32px;
+  min-width: 32px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
   color: var(--color-text-primary);
-  letter-spacing: 0.3px;
+  font: inherit;
+  font-size: var(--fs-14);
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  cursor: pointer;
+  white-space: nowrap;
 }
 
-.header-right {
-  margin-left: auto;
-  display: flex;
-  align-items: center;
+.tb-btn:hover {
+  background: var(--color-surface-2);
+}
+
+.tb-btn.bordered {
+  border-color: var(--color-border-strong);
+}
+
+.tb-btn .count {
+  display: inline-grid;
+  place-items: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 9px;
+  background: var(--color-ink);
+  color: #fff;
+  font-size: var(--fs-12);
+  font-weight: 500;
+  line-height: 1;
+}
+
+.tb-btn .count.warn {
+  background: var(--color-warn);
+}
+
+.tb-btn kbd {
+  font-family: var(--font-mono);
+  font-size: var(--fs-12);
+  color: var(--color-text-muted);
+  padding: 1px 5px;
+  border: 1px solid var(--color-border-strong);
+  border-radius: 4px;
+  background: var(--color-surface);
+}
+
+.proj-switch {
+  max-width: 320px;
+}
+
+.proj-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  background: var(--color-ink);
+  flex: none;
+}
+
+.proj-switch .path {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.chev {
+  width: 12px;
+  height: 12px;
+  color: var(--color-icon);
+  flex: none;
+}
+
+.spring {
+  flex: 1;
+  min-width: 0;
+}
+
+@media (max-width: 1024px) {
+  .tb-btn .lbl,
+  .tb-btn kbd {
+    display: none;
+  }
+
+  .app-header {
+    padding: 0 8px;
+    gap: 4px;
+  }
+
+  .proj-switch .path {
+    max-width: 120px;
+  }
 }
 </style>
