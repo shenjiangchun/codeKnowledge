@@ -74,10 +74,13 @@ public class Neo4jVectorIndexService {
         embeddingDimension = embeddingService.getEmbeddingDimension();
         log.info("当前 Embedding 维度: {}", embeddingDimension);
 
+        // SQL 向量索引（Sql.sqlEmbedding）由 Neo4jInitializer 单独管理（sql_node_vector_index），
+        // 不在这里重复创建：同 label+property 上的第二个向量索引会被 Neo4j 的等价索引限制
+        // 静默忽略（CREATE ... IF NOT EXISTS 不报错也不创建），随后按旧名轮询等满 120 秒超时，
+        // 把 vectorIndexAvailable 拖成 false，向量检索整体降级为全表扫描。
         vectorIndexes = List.of(
             new VectorIndexConfig("method_description_vector_index", "Method", "descriptionEmbedding", embeddingDimension),
-            new VectorIndexConfig("method_code_vector_index", "Method", "codeEmbedding", embeddingDimension),
-            new VectorIndexConfig("sql_vector_index", "Sql", "sqlEmbedding", embeddingDimension)
+            new VectorIndexConfig("method_code_vector_index", "Method", "codeEmbedding", embeddingDimension)
         );
 
         try {
