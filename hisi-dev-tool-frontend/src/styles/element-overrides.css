@@ -1,22 +1,93 @@
-/* Element Plus 全局主题覆盖 — Clean Light */
+/* Element Plus 全局主题覆盖 — V3 令牌映射（浅色阶按 30/50/70/80/90% 白混合） */
 :root {
+  /* 主色（沿用产品蓝 #2563eb） */
   --el-color-primary: #2563eb;
-  --el-color-primary-light-3: #60a5fa;
-  --el-color-primary-light-5: #93bbfd;
-  --el-color-primary-light-7: #bfdbfe;
-  --el-color-primary-light-8: #dbeafe;
-  --el-color-primary-light-9: #eff6ff;
+  --el-color-primary-light-3: #6692f1;
+  --el-color-primary-light-5: #92b1f5;
+  --el-color-primary-light-7: #bed0f9;
+  --el-color-primary-light-8: #d3e0fb;
+  --el-color-primary-light-9: #eaf1fe;
   --el-color-primary-dark-2: #1d4ed8;
+
+  /* 语义色（V3） */
+  --el-color-success: #137333;
+  --el-color-success-light-3: #5a9d70;
+  --el-color-success-light-5: #89b999;
+  --el-color-success-light-7: #b8d5c2;
+  --el-color-success-light-8: #d0e3d6;
+  --el-color-success-light-9: #e8f5ec;
+  --el-color-success-dark-2: #0f5a28;
+  --el-color-warning: #9a5407;
+  --el-color-warning-light-3: #b88751;
+  --el-color-warning-light-5: #cca983;
+  --el-color-warning-light-7: #e1ccb5;
+  --el-color-warning-light-8: #ebddcd;
+  --el-color-warning-light-9: #fdf1df;
+  --el-color-warning-dark-2: #7a4205;
+  --el-color-danger: #b42318;
+  --el-color-danger-light-3: #cb655d;
+  --el-color-danger-light-5: #da918c;
+  --el-color-danger-light-7: #e9bdba;
+  --el-color-danger-light-8: #f0d3d1;
+  --el-color-danger-light-9: #fdecea;
+  --el-color-danger-dark-2: #8f1c13;
+  --el-color-error: #b42318;
+  --el-color-error-light-3: #cb655d;
+  --el-color-error-light-5: #da918c;
+  --el-color-error-light-7: #e9bdba;
+  --el-color-error-light-8: #f0d3d1;
+  --el-color-error-light-9: #fdecea;
+  --el-color-error-dark-2: #8f1c13;
+  --el-color-info: #6f7a89;
+  --el-color-info-light-3: #9aa3ae;
+  --el-color-info-light-5: #b7bdc6;
+  --el-color-info-light-7: #d4d8de;
+  --el-color-info-light-8: #e2e5e9;
+  --el-color-info-light-9: #f1f3f6;
+  --el-color-info-dark-2: #556070;
+
+  /* 中性层 */
+  --el-bg-color: #ffffff;
+  --el-bg-color-page: #f4f6f8;
+  --el-bg-color-overlay: #ffffff;
+  --el-text-color-primary: #15191f;
+  --el-text-color-regular: #556070;
+  --el-text-color-secondary: #6f7a89;
+  --el-text-color-placeholder: #7d8796;
+  --el-text-color-disabled: #b8bfc9;
+  --el-border-color: #e3e7ec;
+  --el-border-color-light: #e9edf2;
+  --el-border-color-lighter: #eef1f5;
+  --el-border-color-extra-light: #f3f5f8;
+  --el-border-color-hover: #7d8796;
+  --el-fill-color: #f1f3f6;
+  --el-fill-color-light: #f1f3f6;
+  --el-fill-color-lighter: #f6f8fa;
+  --el-fill-color-extra-light: #fafbfc;
+  --el-fill-color-blank: #ffffff;
+  --el-disabled-bg-color: #f1f3f6;
+  --el-disabled-text-color: #b8bfc9;
+  --el-disabled-border-color: #e3e7ec;
+
+  /* 圆角、字号、投影 */
   --el-border-radius-base: 6px;
   --el-border-radius-small: 4px;
-  --el-bg-color: #ffffff;
-  --el-bg-color-page: #f8fafb;
-  --el-text-color-primary: #111827;
-  --el-text-color-regular: #4b5563;
-  --el-text-color-secondary: #6b7280;
-  --el-text-color-placeholder: #9ca3af;
-  --el-border-color: #e5e7eb;
-  --el-border-color-light: #f3f4f6;
-  --el-fill-color-light: #f3f4f6;
-  --el-box-shadow-light: 0 1px 3px rgba(0,0,0,0.06);
+  --el-border-radius-round: 20px;
+  --el-font-family: var(--font-sans);
+  --el-font-size-base: 14px;
+  --el-box-shadow: 0 6px 20px rgba(21, 25, 31, 0.10);
+  --el-box-shadow-light: 0 2px 8px rgba(21, 25, 31, 0.06);
+  --el-box-shadow-lighter: 0 1px 4px rgba(21, 25, 31, 0.05);
+
+  /* 表格（对齐 V3 .tbl：表头白底小号字、悬停 surface-2） */
+  --el-table-header-bg-color: #ffffff;
+  --el-table-header-text-color: #556070;
+  --el-table-border-color: #e3e7ec;
+  --el-table-row-hover-bg-color: #f1f3f6;
+}
+
+/* 聚焦环按 V3：accent 边框 + 柔和光环 */
+.el-input__wrapper.is-focus,
+.el-textarea__inner:focus {
+  box-shadow: 0 0 0 3px var(--color-accent-ring) !important;
 }

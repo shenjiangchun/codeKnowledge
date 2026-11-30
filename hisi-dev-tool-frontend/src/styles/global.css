@@ -1,29 +1,77 @@
-/* 全局样式 — Clean Light Design System */
+/* 全局样式 — V3 Design System
+ * 令牌单一来源：原型/_源码V3/src/tokens.js（38 令牌），按现有 --color-* 命名族落位。 */
 * { margin: 0; padding: 0; box-sizing: border-box; }
 
 :root {
-  --color-accent: #2563eb;
-  --color-accent-hover: #1d4ed8;
-  --color-accent-light: #eff6ff;
-  --color-bg: #f8fafb;
-  --color-surface: #ffffff;
-  --color-hover: #f3f4f6;
-  --color-text-primary: #111827;
-  --color-text-secondary: #4b5563;
-  --color-text-muted: #6b7280;
-  --color-border: #e5e7eb;
-  --radius-sm: 6px;
-  --radius-md: 8px;
+  /* ── 中性层（占 70–90% 像素） ── */
+  --color-bg: #f4f6f8;            /* 内容区底色 */
+  --color-rail: #fafbfc;          /* 导航栏底色 */
+  --color-surface: #ffffff;       /* 卡片与顶栏 */
+  --color-surface-2: #f1f3f6;     /* 表头、悬停、次级填充 */
+  --color-surface-3: #e4e8ee;     /* 进度槽、分隔块 */
+  --color-hover: #f1f3f6;         /* 兼容旧名，= surface-2 */
+  --color-text-primary: #15191f;  /* 正文与标题（墨色） */
+  --color-text-secondary: #556070;/* 次级文字 */
+  --color-text-muted: #556070;    /* 兼容旧名 */
+  --color-icon: #6f7a89;          /* 承载信息的图标 */
+  --color-ink: #2b3340;           /* 进度条、计数的深色填充 */
+  --color-border: #e3e7ec;        /* 装饰性分隔线 */
+  --color-border-strong: #7d8796; /* 控件边框 */
+
+  /* ── 强调色（每屏至多 2 处可见使用） ── */
+  --color-accent: #2563eb;        /* 主按钮、当前阶段（沿用产品蓝） */
+  --color-accent-hover: #1d4ed8;  /* 强调色的文字用深档 */
+  --color-accent-light: #eaf1fe;  /* 选中导航的底色 */
+  --color-accent-ring: rgba(37, 99, 235, 0.28); /* 输入聚焦环 */
+
+  /* ── 语义色（文字在对应浅底上 ≥ 4.5:1） ── */
+  --color-success: #137333;
+  --color-success-soft: #e8f5ec;
+  --color-warn: #9a5407;
+  --color-warn-soft: #fdf1df;
+  --color-danger: #b42318;
+  --color-danger-soft: #fdecea;
+
+  /* ── 字体：只用设备已有字体；等宽用于代码位置与证据 ── */
+  --font-sans: "Segoe UI Variable Text", "Segoe UI", "PingFang SC", "HarmonyOS Sans SC",
+    "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans CJK SC", "Source Han Sans SC", sans-serif;
+  --font-display: "Segoe UI Variable Display", "Segoe UI", "PingFang SC", "HarmonyOS Sans SC",
+    "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+  --font-mono: "Cascadia Code", "Cascadia Mono", "JetBrains Mono", "SFMono-Regular",
+    Consolas, "Liberation Mono", Menlo, monospace;
+
+  /* ── 字号：1.2 倍率，共 6 档 ── */
+  --fs-12: 12px;   /* 说明、标签 */
+  --fs-14: 14px;   /* 正文、表格 */
+  --fs-17: 17px;   /* 卡片组标题 */
+  --fs-20: 20px;   /* 页面标题 */
+  --fs-24: 24px;   /* 关键数字 */
+  --fs-29: 29px;   /* 工作台首屏主数字 */
+
+  /* ── 尺寸与动效 ── */
+  --radius-sm: 6px;  /* 控件 */
+  --radius-md: 8px;  /* 卡片 */
+  --rail-w: 236px;   /* 导航栏宽 */
+  --rail-w-c: 60px;  /* 导航栏收起宽 */
+  --topbar-h: 52px;  /* 顶栏高 */
+  --content-max: 1320px; /* 内容最大宽 */
+  --dur: 140ms;      /* 控件过渡 */
+  --shadow-drawer: 0 12px 40px rgba(21, 25, 31, 0.18); /* 抽屉与浮层投影 */
 }
 
 html, body, #app {
   width: 100%; height: 100%;
-  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans SC', 'Helvetica Neue', Arial, sans-serif;
+  font-family: var(--font-sans);
+  font-size: var(--fs-14);
   -webkit-font-smoothing: antialiased;
   color: var(--color-text-primary);
+  background: var(--color-bg);
 }
+
+/* 页面内容骨架：1320px 居中（图谱等整宽页由路由 meta.fullBleed 逃生） */
+.page-in { max-width: var(--content-max); margin: 0 auto; }
 
 ::-webkit-scrollbar { width: 6px; height: 6px; }
 ::-webkit-scrollbar-track { background: transparent; }
-::-webkit-scrollbar-thumb { background: #d1d5db; border-radius: 3px; }
-::-webkit-scrollbar-thumb:hover { background: var(--color-text-muted); }
+::-webkit-scrollbar-thumb { background: var(--color-surface-3); border-radius: 3px; }
+::-webkit-scrollbar-thumb:hover { background: var(--color-border-strong); }
