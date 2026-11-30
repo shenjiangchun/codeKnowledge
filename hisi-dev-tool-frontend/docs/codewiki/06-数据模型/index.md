@@ -25,7 +25,7 @@
 | 技术债待办 | 日志或架构分析产出的待处理项 | `WorkbenchItem` | [工作台](../03-模块说明/工作台.md) |
 | 修复运行 | 针对待办发起的自动修复 | `WorkbenchFixRun`、`FixRunDetail` | 工作台 |
 | 对话会话 | 网页对话或 RAM 对话的会话 | `Session`、`Message`、`SessionSummary`、`ChatEvent` | Claude 会话、RAM 对话 |
-| 工作空间会话 | 终端会话 | `ClaudeWorkspaceSession` | [Claude终端与会话](../03-模块说明/Claude终端与会话.md) |
+| 对话会话 | 内置 Agent 会话 | `Session`（`types/session.ts`） | [内置 Agent 会话](../03-模块说明/内置Agent会话.md) |
 | 技能 | 可安装的技能 | `SkillDefinition`、`KgSkill` | [技能与KG套件](../03-模块说明/技能与KG套件.md) |
 | 提示词模板 / 术语 | 配置数据 | `PromptTemplate`、`GlossaryTerm` | [提示词与术语](../03-模块说明/提示词与术语.md) |
 
@@ -62,7 +62,7 @@
 | `apm.ts` | 288 | APM 全部类型 + 4 个工具函数 | 在用 |
 | `log.ts` | 206 | 日志查询、报告、追问相关类型 | 在用 |
 | `session.ts` | 99 | `Session`、`Message`、`PromptTemplate`、`SceneType`、`SCENE_NAMES`、`StreamCallbacks` | 在用 |
-| `terminal.ts` | 75 | `TerminalClientMessage`、`TerminalServerMessage`、`ClaudeWorkspaceSession` | 在用 |
+| `session.ts`（类型） | 99 | `UniversalChatRequest`、`StreamCallbacks`、会话列表/详情/更新请求 | 在用 |
 | `merge-analysis.ts` | 69 | `FileDiff`、`DiffResult`、`ImpactResult`、`TestScopeResult` | 在用 |
 | `skill.ts` | 120 | `SkillCategory`、`SkillCategoryInfo`、`SkillDefinition`、`ProjectSkillStatus` | 在用 |
 | `remote-project.ts` | 75 | `RemoteProject`、`KgSchedule` 及请求类型 | 在用 |
@@ -219,7 +219,7 @@ export interface PromptTemplate { templateKey: string; name: string; content: st
 
 `SessionStatus`：`active` / `archived`。
 
-### 3.8 终端（`types/terminal.ts`）
+### 3.8 终端（已随 Claude 终端移除）
 
 ```typescript
 export interface TerminalClientMessage {
@@ -230,11 +230,6 @@ export interface TerminalClientMessage {
 export interface TerminalServerMessage {
   type: 'output' | 'session_info' | 'error' | 'ready' | 'claude_ready' | 'pong'
   data?: string; claudeSessionId?: string
-}
-export interface ClaudeWorkspaceSession {
-  id: string; claudeSessionId: string; title: string; scene: string
-  status: 'active' | 'archived'; createdAt: Date; updatedAt: Date
-  workingDirectory?: string; initialPrompt?: string
 }
 export type TerminalConnectionStatus = 'disconnected' | 'connecting' | 'connected' | 'error'
 ```
@@ -279,7 +274,7 @@ export type TerminalConnectionStatus = 'disconnected' | 'connecting' | 'connecte
 | `api/projectGroup.ts` / `projectNameGroup.ts` | `ProjectGroup`（`appId`、`appName`、`projectPaths`）、`ProjectNameGroup`（`groupName`、`groupPattern`、`projectNames`） |
 | `api/git.ts` | `GitStatus`、`GitCommit`、`CommitDiff`、`UpdateAllResponse` |
 | `api/logAnalysis.ts` | `AppLogConfig`：`appId`、`projectPath`、`dslQuery`、`pullIntervalMinutes`、`enabled`、`lastPullAt?` |
-| `api/terminal.ts` | `TerminalCallbacks`、`TerminalConnection` |
+| （`api/terminal.ts`） | 已随 Claude 终端移除 |
 
 ---
 
@@ -370,7 +365,7 @@ export type TerminalConnectionStatus = 'disconnected' | 'connecting' | 'connecte
 
 | 字段 | 类型 | 初始值 |
 |------|------|--------|
-| `sessions` | `ClaudeWorkspaceSession[]` | `[]` |
+
 | `currentSessionId` | `string \| null` | `null` |
 | `loading` | `boolean` | `false` |
 | `currentSession` | 计算属性 | — |

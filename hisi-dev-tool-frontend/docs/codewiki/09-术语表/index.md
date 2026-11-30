@@ -41,7 +41,7 @@
 | **健康分** | Health score | 架构诊断给出的 0–100 分与 A–D 等级 | `DiagnosisReport` |
 | **快照** | Snapshot | 某次诊断报告的持久化版本，可回看 | `SnapshotItem` |
 | **伪终端** | PTY | 后端为每个终端会话维持的伪终端进程，浏览器里的终端通过它运行 Claude CLI | `createTerminalConnection` |
-| **工作空间会话** | Workspace session | 终端页里的一次会话，记录工作目录与 Claude 会话码 | `ClaudeWorkspaceSession` |
+| **工作空间会话** | Workspace session | （已随 Claude 终端移除） | — |
 | **技术债待办** | Workbench item | 由日志分析或架构分析产出、等待处理的条目 | `WorkbenchItem` |
 | **技术债清零** | Clear | 待办被修复并验证通过后的状态 | `ItemStatus` 的 `DONE` |
 | **修复运行** | Fix run | 针对一条待办发起的自动修复流程 | `WorkbenchFixRun` |
@@ -175,7 +175,7 @@ flowchart TD
 
 | 术语 A | 术语 B | 区别 |
 |--------|--------|------|
-| 工作空间会话 `ClaudeWorkspaceSession` | 对话会话 `Session` | 前者属于终端页，存放在 `/workspace-sessions`；后者属于网页对话，存放在 `/sessions`。两者没有代码上的关联 |
+| （工作空间会话 `ClaudeWorkspaceSession`） | 对话会话 `Session` | 前者已随 Claude 终端移除；现只有 `/sessions` 的对话会话（`types/session.ts`） |
 | `claudeSessionId` | `claudeSessionCode` | 前者是工作空间会话绑定的终端会话编号；后者是对话会话保存的恢复凭据 |
 | RAM 会话 `sessionId` | 修复会话 `id` | 异常修复页用修复会话的 `id` 调修复接口，用它的 `chatSessionId` 连对话通道 |
 | RAM 需求分析 | RAM 对话 | 前者走固定的节点流程，后者是自由对话；二者共用 `/ram` 前缀但接口不同 |

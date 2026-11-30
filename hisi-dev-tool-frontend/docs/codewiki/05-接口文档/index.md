@@ -382,7 +382,7 @@ span 与进程日志在运行期经 WebSocket 获得，所以对应的 REST 查�
 | GET | `/git/commit-diff` | `gitApi.getCommitDiff` | `q path, commitId` | 无调用 |
 | POST | `/git/update-all` | `gitApi.updateAll` | `b {projectDir}` | |
 
-### 2.14 会话与对话（`session.ts`、`claude.ts`、`workspaceSession.ts`）
+### 2.14 会话与对话（`session.ts`、`agentChat.ts`）
 
 | 方法 | 路径 | 前端函数 | 参数 | 状态 |
 |------|------|---------|------|------|
@@ -470,7 +470,7 @@ span 与进程日志在运行期经 WebSocket 获得，所以对应的 REST 查�
 | `GET /api/ram/sessions/{sessionId}/stream?afterSeq=` | RAM 需求分析事件 | `useRamSession` | 在用 |
 | `GET /api/merge-analysis/sessions/{sessionId}/stream?afterSeq=` | 合入分析事件 | `useMergeAnalysisSession` | 在用 |
 | `GET /api/v2/workflow/sessions/{sessionId}/stream?afterSeq=&token=` | 通用工作流事件 | `useWorkflow`、`useFixRunStream` | 在用 |
-| `GET /api/claude/stream?errorMessage=&errorType=&…` | 日志流式分析 | `claudeApi.streamAnalyze` | 无调用 |
+| `GET /api/claude/stream?errorMessage=&errorType=&…`（已移除） | 日志流式分析 | `claudeApi.streamAnalyze` | 无调用 |
 
 **消息格式**：每条消息是一个 `MessageEvent`，`data` 为 JSON 字符串 `{ seq, type, payload }`。三个在用的流都只用 `onmessage`，不监听具名事件。`seq` 可能是数字也可能是字符串。
 
@@ -509,7 +509,7 @@ span 与进程日志在运行期经 WebSocket 获得，所以对应的 REST 查�
 
 | 路径 | 用途 | 使用方 | 状态 |
 |------|------|--------|------|
-| `/ws/terminal` | PTY 终端 | `createTerminalConnection` | 在用 |
+| `/ws/terminal`（已移除） | PTY 终端 | `createTerminalConnection` | 已移除 |
 | `/ws/apm` | APM span 与进程日志 | `useApmWebSocket` | 在用 |
 | `/ws/ram-chat?sessionId=` | RAM 对话事件 | `useRamChatWebSocket` | 在用 |
 | `/ws/log-analysis?reportId=` | 日志分析节点进度 | `useLogAnalysisWebSocket` | 在用 |
@@ -570,7 +570,7 @@ stateDiagram-v2
 | 关注点 | 现状 |
 |--------|------|
 | 认证 | JWT 放 `Authorization: Bearer`；工作流 SSE 用查询参数；WebSocket 不带令牌 |
-| 绕过 axios 的调用 | `exportReport` 自行拼 `Authorization`；`claude.ts` 的两个 `fetch` 与一个 `EventSource` 不带令牌 |
+| 绕过 axios 的调用 | `exportReport` 自行拼 `Authorization`；`agentChat.ts` 的 `fetch` 流式调用不带 `Authorization` 头 |
 | 限流 | 前端没有限流逻辑，只识别 429 的文案 |
 | CORS | 前端不配置；开发环境同源（经 Vite 代理），不涉及跨域 |
 

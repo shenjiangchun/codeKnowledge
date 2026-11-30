@@ -111,7 +111,7 @@ flowchart TD
 | `knowledgeGraph.ts` | 875 | 对象 `knowledgeGraphApi` + 类型 | `/knowledge-graph`、`/v2/knowledge-graph` | 知识图谱页、项目管理页、`apmStore` |
 | `vectorSearch.ts` | 109 | 对象 `vectorSearchApi` | `/vector-search` | 语义搜索面板 |
 | `vectorGeneration.ts` | 101 | 具名函数 + 对象 `vectorGenerationApi` | `/vector-generation` | 知识图谱页、项目管理页 |
-| `binding.ts` | 44 | 对象 `bindingApi` | `/knowledge-graph/binding` | 绑定管理弹窗 |
+| `knowledgeGraph.ts`（新增函数） | — | `relinkFrontendBackend`、`getFrontendBackendEdges`、`getFrontendBackendStats` | `/knowledge-graph/frontend-backend/*` | 「重算前后端关联」按钮与跨层边查看 |
 | `frontendBackend.ts` | 53 | 对象 `frontendBackendApi` | `/v2/knowledge-graph` | `FrontendBackendTab`（见 3.3） |
 | `callChain.ts` | 83 | 对象 `callChainApi` | `/callchain` | 见 3.3 |
 | `project.ts` | 33 | 对象 `projectApi` | `/projects` | 项目管理、RAM、合入分析、技能市场 |
@@ -121,9 +121,9 @@ flowchart TD
 | `kg-schedule.ts` | 18 | 具名函数 | `/kg-schedules` | 项目管理页 |
 | `git.ts` | 91 | 对象 `gitApi` | `/git` | 项目管理页、终端侧栏、`GitOperations` |
 | `session.ts` | 60 | 对象 `sessionApi` | `/sessions` | `session` Store |
-| `claude.ts` | 278 | 对象 `claudeApi` | `/claude`、`/chat` | `session` Store、Claude 会话页、APM 诊断对话、方法引用图 |
+| `agentChat.ts` | 131 | 对象 `agentChatApi`（统一聊天 + 流式回调 + 场景→Agent 类型映射） | `/chat/{agentType}`、`/sessions` | 内置 Agent 会话页、APM 诊断对话、方法引用图 |
 | `workspaceSession.ts` | 65 | 对象 `workspaceSessionApi` | `/workspace-sessions` | `workspace` Store |
-| `terminal.ts` | 144 | 函数 `createTerminalConnection` | WebSocket `/ws/terminal` | Claude 终端页 |
+| `session.ts` | 60 | 对象 `sessionApi`（list/get/update/delete/archive/export/clearMessages） | `/sessions` | 内置 Agent 会话页 |
 | `prompt.ts` | 39 | 对象 `promptApi` | `/prompts` | `prompt` Store |
 | `glossary.ts` | 22 | 对象 `glossaryApi` | `/glossary` | 术语管理页、知识图谱页、项目管理页 |
 | `skillMarket.ts` | 87 | 对象 `skillMarketApi` | `/skill-market` | `skill` Store |
@@ -242,7 +242,7 @@ HTTP 状态码默认文案（`getHttpErrorMessage`）：400 请求参数错误�
 |------|------|
 | 已知问题 | 导出形式、文件命名风格不统一 |
 | 已知问题 | `hisi-token` 键名在多处重复 |
-| 已知问题 | `claude.ts` 中两个 `fetch` 调用没有附带令牌，是否需要鉴权未在代码中确认 |
+| 已知问题 | 流式请求的令牌传递见 `agentChat.ts`（`EventSource` 不能带自定义头时的约定同 `workflow.ts`） |
 | 已知问题 | 设置页的 4 个接口散落在视图里，没有对应的 `api/` 模块 |
 | 扩展点 | 新增业务域：在 `src/api/` 下建模块，从 `@/utils/request` 导入 `request`，类型就近定义并导出 |
 

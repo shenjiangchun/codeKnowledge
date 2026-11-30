@@ -25,7 +25,7 @@
 
 | 范围 | 说明 |
 |------|------|
-| **做** | 项目管理、知识图谱浏览与生成、架构诊断、APM 调试、RAM 需求分析与对话、合入分析、日志分析、异常修复、工作台、Claude 终端与对话、技能与提示词配置、用户与系统管理 |
+| **做** | 项目管理、知识图谱浏览与生成、架构诊断、APM 调试、RAM 需求分析与对话、合入分析、日志分析、异常修复、工作台、内置 Agent 会话、技能与提示词配置、用户与系统管理 |
 | **不做** | 代码解析、图谱存储、智能体执行——这些都在后端；前端只负责发起、展示与人工确认 |
 | **不做** | 代码编辑器、Git 客户端（只有围绕项目的少量 Git 查询与拉取操作） |
 | **未在代码中确认** | 后续规划。前端代码里没有路线图信息，本手册不作推测 |
@@ -155,8 +155,8 @@ hisi-dev-tool-frontend/
 | `call-chain/` | 无（旧路由重定向） | [知识图谱](../03-模块说明/知识图谱.md) |
 | `log-analysis/` | `/log-analysis*` | [日志分析](../03-模块说明/日志分析.md) |
 | `merge-analysis/` | `/merge-analysis*` | [合入分析](../03-模块说明/合入分析.md) |
-| `claude-terminal/` | `/claude-terminal` | [Claude终端与会话](../03-模块说明/Claude终端与会话.md) |
-| `claude-session/` | `/claude-session` | [Claude终端与会话](../03-模块说明/Claude终端与会话.md) |
+| `ram/RamChatView.vue` | `/ram/chat` | [内置 Agent 会话](../03-模块说明/内置Agent会话.md) |
+| `claude-session/` | `/claude-session` | [内置 Agent 会话](../03-模块说明/内置Agent会话.md) |
 | `project/` | `/project` | [项目管理](../03-模块说明/项目管理.md) |
 | `skill-market/` | `/skill-market` | [技能与KG套件](../03-模块说明/技能与KG套件.md) |
 | `kg-skills-kit/` | `/kg-skills-kit` | [技能与KG套件](../03-模块说明/技能与KG套件.md) |

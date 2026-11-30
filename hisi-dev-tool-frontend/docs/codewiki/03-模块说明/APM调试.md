@@ -264,7 +264,7 @@ sequenceDiagram
 | 方向 | 依赖 | 说明 |
 |------|------|------|
 | 上游 | `api/apmDebug.ts`、`api/testCase.ts`、`api/knowledgeGraph.ts` | 见第 3 节 |
-| 上游 | `api/claude.ts` | `AiDiagnosisChat` 调 `universalChat`，场景 `APM_DIAGNOSIS` 对应 `POST /api/chat/apm-diagnose` |
+| 上游 | `api/agentChat.ts` | `AiDiagnosisChat` 调 `universalChat`，场景 `APM_DIAGNOSIS` 对应 `POST /api/chat/apm-diagnose` |
 | 上游 | `types/apm.ts` | 除类型外还含 `parseEntryKey`、`parseEntryInfo`、`extractProjectLabel`、`buildTraceTree` 四个工具函数 |
 | 上游 | `utils/markdown.ts` | AI 诊断对话的 Markdown 渲染 |
 | 下游 | 路由、侧边栏"APM 调试" | `menuKey: 'apm-debug'` |

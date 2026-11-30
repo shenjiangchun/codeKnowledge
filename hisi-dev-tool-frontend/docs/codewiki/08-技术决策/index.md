@@ -185,7 +185,7 @@ flowchart LR
 ### 依据
 
 - `api/workflow.ts` 的注释："EventSource 无法携带 Authorization 头，token 经查询参数传给后端"。
-- `api/claude.ts` 的 `universalChat` 用 `fetch` 发 POST 再读流。
+- `api/agentChat.ts` 的 `universalChat` 用 `fetch` 发 POST 再读流。
 - 各 WebSocket Composable。
 
 ### 影响

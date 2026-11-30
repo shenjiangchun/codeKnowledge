@@ -149,7 +149,7 @@ flowchart TD
 #### 服务层
 
 - **职责**：与后端通信。
-- **核心组成**：`utils/request.ts`（axios 实例 + 拦截器）；34 个 API 模块；`api/terminal.ts` 的 WebSocket 连接工厂。
+- **核心组成**：`utils/request.ts`（axios 实例 + 拦截器）；34 个 API 模块；WebSocket 连接工厂在 `composables/useApmWebSocket.ts`（APM 实时）与 `components/log-analysis/FollowupPanel.vue`（日志跟进）。
 - **设计约束**：`baseURL` 固定 `/api`，拦截器负责令牌注入、响应解包与错误提示。
 
 #### 基础设施
@@ -178,7 +178,7 @@ flowchart LR
         KG["知识图谱"]
         LOG["日志分析"]
         MERGE["合入分析"]
-        TERM["Claude终端与会话"]
+        TERM["内置 Agent 会话"]
         PROJ["项目管理"]
         SKILL["技能与KG套件"]
         PROMPT["提示词与术语"]
@@ -353,7 +353,7 @@ flowchart LR
 | 约束类型 | 约束 | 影响 | 应对 |
 |---------|------|------|------|
 | 技术约束 | 路由用 history 模式 | 部署时服务器要把未知路径回退到入口页 | 见 [07-部署运维](../07-部署运维/index.md) |
-| 技术约束 | `EventSource` 不能带请求头、只能发 GET | 工作流流的令牌走查询参数；需要 POST 的流改用 `fetch` | `api/workflow.ts`、`api/claude.ts` |
+| 技术约束 | `EventSource` 不能带请求头、只能发 GET | 工作流流的令牌走查询参数；需要 POST 的流改用 `fetch` | `api/workflow.ts`、`api/agentChat.ts` |
 | 技术约束 | 后端把 `Long` 序列化成字符串 | 事件序号可能是字符串也可能是数字 | 各处解析时做双向兼容 |
 | 技术约束 | Spring 的数组参数格式 | 数组要序列化成 `k=a&k=b` | axios 的 `paramsSerializer` |
 | 组织约束 | 单后端、单前端团队规模 | 没有微前端、没有多环境配置层 | — |
