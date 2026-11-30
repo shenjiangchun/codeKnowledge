@@ -109,6 +109,16 @@ flowchart LR
 
 ---
 
+## 8b. ADR-008：Git 凭据与仓库路径的单一事实源
+
+- **状态**：已采纳
+- **背景**：远端项目拉取存在路径解析割裂（拉取按 yml `app.project_dir` 动态推导而非 DB `full_path`）、凭据兜底 placeholder（未登记仓库静默 401）、Windows 反斜杠与 DB 正斜杠不匹配三类叠加缺陷，异步任务失败只打日志不落库，形成僵尸任务。
+- **决策**：仓库路径以 `remote_project.full_path` 为唯一事实源（空才兜底推导）；凭据只从 `remote_project` 表读取，找不到直接抛异常提示补录，禁止全局占位账号兜底；路径匹配统一 `PathUtils.normalize`；拉取失败写 `clone_error`（保持 CLONED 可重试），成功刷新 `last_sync_at`。
+- **影响**：存量无凭据仓库必须主动补录，不会自动使用共享账号——权限收紧为有意代价。
+- **详情**：[git-credential-single-source.md](./git-credential-single-source.md)
+
+---
+
 ## 9. 决策原则
 
 | 原则 | 说明 |

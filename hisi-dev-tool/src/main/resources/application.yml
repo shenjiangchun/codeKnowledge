@@ -127,7 +127,10 @@ hisi:
 
 #应用配置
 app:
-  project_dir: C:\Users\47583\projects\hisi-dev-tool
+  # 远端项目克隆/拉取的真实根目录（加引号防 YAML 转义；其它机器可用环境变量 APP_PROJECT_DIR 覆盖）
+  project_dir: ${APP_PROJECT_DIR:'D:\codeknowledge'}
+  # 全局 CodeHub 账号仅剩日志拉取等旧链路使用；Git 凭据单一事实源在 remote_project 表，
+  # 未登记凭据的仓库拉取会直接报错提示补录（见 GitController#getCredentialsProvider）。
   codeHubUser: ${CODEHUB_USERNAME:placeholder}
   codeHubPassword: ${CODEHUB_PASSWORD:placeholder}
 
