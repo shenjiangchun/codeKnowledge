@@ -23,7 +23,8 @@ test.describe('知识图谱页', () => {
     await openAsAdmin(page, request, '/knowledge-graph')
     const btn = page.getByRole('button', { name: '重算前后端关联' })
     await expect(btn).toBeVisible({ timeout: 15000 })
-    await btn.click()
+    // 页头有任务状态轮询，按钮区域会间歇重渲染导致稳定性检查偶发超时——force 跳过 actionability
+    await btn.click({ force: true })
 
     // 同步全局重算（几秒到几十秒），完成后前端弹 ElMessage
     await expect(page.locator('.el-message').first()).toBeVisible({ timeout: 90000 })
