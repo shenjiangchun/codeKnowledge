@@ -142,6 +142,23 @@ public class VectorGenerationController {
         }
     }
 
+    /**
+     * 全量重新生成（先清除该项目所有描述和向量，再重新生成）
+     * POST /api/vector-generation/regenerate?projectPath=xxx
+     * 前端「项目管理 → 描述&向量 → 全量」仍在调用：4bc7915 的「0 调用死端点」审计漏判，勿再删。
+     */
+    @PostMapping("/regenerate")
+    public ResponseEntity<ApiResponse<String>> regenerateAll(
+            @RequestParam String projectPath) {
+        projectPath = normalizePath(projectPath);
+        try {
+            vectorGenerationService.regenerateAll(projectPath);
+            return ResponseEntity.ok(ApiResponse.success("全量重新生成任务已启动"));
+        } catch (Exception e) {
+            return ResponseEntity.ok(ApiResponse.error(500, "全量重新生成失败: " + e.getMessage()));
+        }
+    }
+
     private String normalizePath(String path) {
         return com.huawei.hisi.utils.PathUtils.normalize(path);
     }
