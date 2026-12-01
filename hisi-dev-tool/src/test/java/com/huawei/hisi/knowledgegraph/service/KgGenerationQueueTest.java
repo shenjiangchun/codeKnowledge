@@ -16,6 +16,8 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.mockito.ArgumentMatchers.any;
@@ -24,6 +26,7 @@ import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.after;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -90,6 +93,44 @@ class KgGenerationQueueTest {
 
         // 消费线程仍被创建（destroy 可正常 interrupt 即证明存活）
         queue.destroy();
+    }
+
+    /**
+     * 取消排队：只对还在队列里的任务生效——消费者被一个长任务占住时,第二个入队的处于 PENDING,
+     * cancelQueued 把它移出队列并标 FAILED;不在队列的路径返回 false(控制器转 409)。
+     */
+    @Test
+    void cancelQueuedRemovesPendingItemAndFailsTask(@TempDir Path tempDir) throws Exception {
+        // enqueue 会校验目录存在,夹具要真实建出来
+        String blocker = KnowledgeGraphCommonUtils.normalizePath(java.nio.file.Files.createDirectories(tempDir.resolve("blocker")).toString());
+        String victim = KnowledgeGraphCommonUtils.normalizePath(java.nio.file.Files.createDirectories(tempDir.resolve("victim")).toString());
+
+        // 消费者卡在 blocker 上,victim 入队后只能等待
+        CountDownLatch release = new CountDownLatch(1);
+        when(taskRepository.insert(any(GenerationTask.class))).thenAnswer(inv -> {
+            GenerationTask t = inv.getArgument(0);
+            return GenerationTask.builder().id("blocker".equals(t.getProjectPath()) ? 1L : 2L)
+                    .taskType("KG").projectPath(t.getProjectPath()).status("PENDING").build();
+        });
+        when(taskRepository.findLatestByProjectPathAndType(anyString(), eq("KG"))).thenReturn(Optional.empty());
+        when(knowledgeGraphBuilder.buildKnowledgeGraph(eq(blocker), any(), anyBoolean(), any()))
+                .thenAnswer(inv -> { release.await(10, TimeUnit.SECONDS); return Map.of("methodNodeCount", 1); });
+        when(taskRepository.findLatestByProjectPathAndType(blocker, "VECTOR")).thenReturn(Optional.empty());
+
+        queue.init();
+        queue.enqueue(blocker, null, false, false, BuildMode.REUSE);
+        queue.enqueue(victim, null, false, false, BuildMode.REUSE);
+
+        // 等消费者真正开始处理 blocker(最多 5s)
+        verify(knowledgeGraphBuilder, org.mockito.Mockito.timeout(5000).times(1))
+                .buildKnowledgeGraph(eq(blocker), any(), anyBoolean(), any());
+
+        assertThat(queue.cancelQueued(victim)).isTrue();
+        verify(taskRepository).updateFailed(eq(2L), contains("取消"));
+        // 再取消一次:已不在队列
+        assertThat(queue.cancelQueued(victim)).isFalse();
+
+        release.countDown();
     }
 
     /**

@@ -185,6 +185,21 @@ public class KnowledgeGraphController {
     }
 
     /**
+     * 取消排队中的知识图谱生成任务。
+     * POST /api/knowledge-graph/tasks/cancel?projectPath=xxx
+     * 只能取消还在队列里等待的（PENDING）；正在构建的那个不动——中途杀构建/向量进程会留下半截图谱，
+     * 需要单独设计，不在本端点范围。取消后任务标 FAILED，可重新触发。
+     */
+    @PostMapping("/tasks/cancel")
+    public ResponseEntity<?> cancelQueuedTask(@RequestParam String projectPath) {
+        boolean cancelled = kgGenerationQueue.cancelQueued(projectPath);
+        if (!cancelled) {
+            return ResponseEntity.ok(ApiResponse.error(409, "该任务不在排队中（可能正在构建或已结束），无法取消"));
+        }
+        return ResponseEntity.ok(ApiResponse.success("已取消排队"));
+    }
+
+    /**
      * 批量启动知识图谱生成任务（排队执行）
      * POST /api/knowledge-graph/tasks/generate-batch
      * 多个项目依次入队，完整完成一个（图谱+描述+向量）后再做下一个。

@@ -513,6 +513,27 @@ public class KgGenerationQueue {
         return false;
     }
 
+    /**
+     * 取消还在队列里等待的任务：从队列移除并把 generation_task 标 FAILED（可重新触发）。
+     * 正在构建中的不取消（见控制器说明）。返回是否真的取消了。
+     */
+    public boolean cancelQueued(String rawProjectPath) {
+        String projectPath = KnowledgeGraphCommonUtils.normalizePath(rawProjectPath);
+        QueueItem found = null;
+        for (QueueItem item : queue) {
+            if (item.projectPath().equals(projectPath)) {
+                found = item;
+                break;
+            }
+        }
+        if (found == null || !queue.remove(found)) {
+            return false;
+        }
+        taskRepository.updateFailed(found.taskId(), "用户取消排队");
+        log.info("[KG Queue] Cancelled queued task: projectPath={}, taskId={}", projectPath, found.taskId());
+        return true;
+    }
+
     private void validateProjectPath(String projectPath) {
         File dir = new File(projectPath);
         if (!dir.exists() || !dir.isDirectory()) {

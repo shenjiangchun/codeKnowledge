@@ -424,6 +424,11 @@ export const knowledgeGraphApi = {
   },
 
   /** 批量入队：多项目排队生成，完整完成一个再做下一个 */
+  /** 取消还在排队中(PENDING)的建图任务;正在构建中的不可取消(后端返回 409) */
+  cancelQueuedTask(projectPath: string) {
+    return request.post('/knowledge-graph/tasks/cancel', null, { params: { projectPath } })
+  },
+
   startGenerateTaskBatch(projectPaths: string[], excludePaths?: string[], generateVector = true, generateArchitecture = true, buildMode = 'reuse') {
     return request.post<KnowledgeGraphTask[]>('/knowledge-graph/tasks/generate-batch', {
       projectPaths,

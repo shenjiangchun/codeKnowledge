@@ -236,6 +236,14 @@
                       <el-icon><Refresh /></el-icon>
                       图谱刷新
                     </el-button>
+                    <el-button
+                      v-if="knowledgeGraphTaskStatusMap[normalizePath(row.path)]?.status === 'PENDING'"
+                      type="danger"
+                      link
+                      @click="handleCancelQueuedKg(row)"
+                    >
+                      取消排队
+                    </el-button>
                   </template>
                 </el-table-column>
               </el-table>
@@ -1789,6 +1797,18 @@ const loadCommitsForRemote = async (localPath: string) => {
     ElMessage.error('加载提交列表失败')
   } finally {
     commitsLoading.value = false
+  }
+}
+
+/** 取消排队中的建图任务(批量建图点错时的退出通道;构建中的不可取消,后端 409) */
+const handleCancelQueuedKg = async (row: GitRepositoryInfo) => {
+  try {
+    await knowledgeGraphApi.cancelQueuedTask(normalizePath(row.path))
+    ElMessage.success('已取消排队')
+    loadAllKnowledgeGraphStatuses()
+  } catch (e: unknown) {
+    const msg = (e as { response?: { data?: { message?: string } } })?.response?.data?.message
+    ElMessage.warning(msg || '取消失败')
   }
 }
 
