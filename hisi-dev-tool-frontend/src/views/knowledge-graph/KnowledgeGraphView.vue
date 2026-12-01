@@ -1461,12 +1461,25 @@ watch(() => appStore.selectedProjectNames, (newNames) => {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  gap: 16px;
+}
+
+/* 标题不能被右侧一排按钮挤成竖排单字 */
+.card-header > span {
+  flex: none;
+  white-space: nowrap;
+  font-family: var(--font-display);
+  font-size: var(--fs-17);
+  font-weight: 600;
 }
 
 .header-actions {
   display: flex;
   align-items: center;
-  gap: 12px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  min-width: 0;
 }
 
 .stats-overview {

@@ -2698,13 +2698,37 @@ const handleScheduleSubmit = async () => {
 
 .card-header {
   display: flex;
-  justify-content: space-between;
-  align-items: center;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+/* 标题独占一行(V3 页头规范):8 个工具栏按钮换行时不再和标题争同一行 */
+.card-header > span {
+  flex: none;
+  white-space: nowrap;
+  font-family: var(--font-display);
+  font-size: var(--fs-20);
+  font-weight: 600;
+  line-height: 1.3;
 }
 
 .header-buttons {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
+  min-width: 0;
+}
+
+/* 工具栏统一为次级描边按钮:8 个彩色实心按钮(info/warning/success/primary)抢视线,
+   页面真正的主动作是表格里的「选择 / 生成图谱」 */
+.header-buttons .el-button:not(.is-plain) {
+  --el-button-bg-color: var(--color-surface);
+  --el-button-text-color: var(--color-text-primary);
+  --el-button-border-color: var(--color-border-strong);
+  --el-button-hover-bg-color: var(--color-surface-2);
+  --el-button-hover-text-color: var(--color-text-primary);
+  --el-button-hover-border-color: var(--color-border-strong);
 }
 
 .group-header {
