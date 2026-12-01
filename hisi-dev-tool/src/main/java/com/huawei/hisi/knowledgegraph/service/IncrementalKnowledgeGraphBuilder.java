@@ -79,10 +79,14 @@ public class IncrementalKnowledgeGraphBuilder {
             int rebuiltEdges,
             int rebuiltEntryPoints,
             int vectorsGenerated,
-            boolean success
+            boolean success,
+            /** 增量重建的方法 nodeId 列表（INCREMENTAL 聚合用）。 */
+            List<String> rebuiltNodeIds,
+            /** 本次变更的文件路径列表（INCREMENTAL 聚合用）。 */
+            List<String> changedFilePaths
     ) {
         public static RefreshResult noop() {
-            return new RefreshResult(null, null, null, 0, 0, 0, 0, 0, 0, true);
+            return new RefreshResult(null, null, null, 0, 0, 0, 0, 0, 0, true, List.of(), List.of());
         }
     }
 
@@ -201,10 +205,10 @@ public class IncrementalKnowledgeGraphBuilder {
             throw e;
         } catch (IOException e) {
             log.error("[IncRefresh] Git diff failed: {}", e.getMessage(), e);
-            return new RefreshResult(normalizedPath, null, null, 0, 0, 0, 0, 0, 0, false);
+            return new RefreshResult(normalizedPath, null, null, 0, 0, 0, 0, 0, 0, false, List.of(), List.of());
         } catch (Exception e) {
             log.error("[IncRefresh] Refresh failed: {}", e.getMessage(), e);
-            return new RefreshResult(normalizedPath, null, null, 0, 0, 0, 0, 0, 0, false);
+            return new RefreshResult(normalizedPath, null, null, 0, 0, 0, 0, 0, 0, false, List.of(), List.of());
         }
     }
 
@@ -599,14 +603,8 @@ public class IncrementalKnowledgeGraphBuilder {
             kgb.vectorGenerationService.startVectorGeneration(projectPath);
         }
 
-        // 聚合管道：增量模式，局部重算（社区全量重跑）
-        try {
-            kgb.aggregationPipeline.run(projectPath, "INCREMENTAL",
-                allRebuiltNodes.stream().map(MethodNode::getNodeId).collect(Collectors.toSet()),
-                javaFiles);
-        } catch (Exception e) {
-            log.warn("[Aggregation] Java 增量聚合异常: {}", e.getMessage());
-        }
+        // 聚合管道已移出增量构建器：由 KgGenerationQueue 在 waitForVectorCompletion 之后
+        // 用本方法返回的 rebuiltNodeIds/changedFilePaths 统一执行（类描述要用方法描述,顺序不能反）
 
         // F5. Save generation log
         kgb.saveGenerationLog(projectPath,
@@ -621,7 +619,9 @@ public class IncrementalKnowledgeGraphBuilder {
 
         return new RefreshResult(projectPath, null, currentCommit, totalChangedFiles,
                 deletedNodes, totalRebuilt, filteredRelations.size(),
-                allEntryPoints.size(), 0, true);
+                allEntryPoints.size(), 0, true,
+                allRebuiltNodes.stream().map(MethodNode::getNodeId).collect(Collectors.toList()),
+                javaFiles);
     }
 
     // ==================== Python Incremental Refresh ====================
@@ -805,13 +805,7 @@ public class IncrementalKnowledgeGraphBuilder {
             kgb.vectorGenerationService.startVectorGeneration(projectPath);
         }
 
-        try {
-            kgb.aggregationPipeline.run(projectPath, "INCREMENTAL",
-                rebuiltNodes.stream().map(MethodNode::getNodeId).collect(Collectors.toSet()),
-                pythonFiles);
-        } catch (Exception e) {
-            log.warn("[Aggregation] Python 增量聚合异常: {}", e.getMessage());
-        }
+        // 聚合管道已移出增量构建器：由 KgGenerationQueue 在 waitForVectorCompletion 之后统一执行
 
         // Save generation log
         kgb.saveGenerationLog(projectPath,
@@ -830,7 +824,9 @@ public class IncrementalKnowledgeGraphBuilder {
 
         return new RefreshResult(projectPath, null, currentCommit, pythonFiles.size(),
                 deletedNodes, rebuiltNodes.size(), filteredRelations.size(),
-                allEntryPoints.size(), 0, true);
+                allEntryPoints.size(), 0, true,
+                rebuiltNodes.stream().map(MethodNode::getNodeId).collect(Collectors.toList()),
+                pythonFiles);
     }
 
     // ==================== Helpers ====================

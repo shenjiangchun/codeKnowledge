@@ -318,12 +318,16 @@ public class KgGenerationQueue {
         // 记录构建前的最新 VECTOR 任务 id：waitForVectorCompletion 只认 id 更大的新任务，
         // 避免把上一轮的陈旧 COMPLETED 任务误当成本次结果（新任务在 @Async 线程插入，可能延迟）
         long maxVectorTaskIdBefore = 0L;
+        IncrementalKnowledgeGraphBuilder.RefreshResult refreshResult = null;
 
         if (item.incremental()) {
-            // 增量刷新
-            IncrementalKnowledgeGraphBuilder.RefreshResult result =
-                    incrementalBuilder.incrementalRefresh(item.projectPath());
-            if (result.success()) {
+            // 增量刷新（内部会异步触发向量生成；聚合移到 waitForVectorCompletion 之后统一执行）
+            maxVectorTaskIdBefore = taskRepository
+                    .findLatestByProjectPathAndType(item.projectPath(), VECTOR_TASK_TYPE)
+                    .map(GenerationTask::getId)
+                    .orElse(0L);
+            refreshResult = incrementalBuilder.incrementalRefresh(item.projectPath());
+            if (refreshResult.success()) {
                 taskRepository.updateCompleted(item.taskId(), 0, 0, 0, 0);
             } else {
                 taskRepository.updateFailed(item.taskId(), "Incremental refresh returned failure");
@@ -361,19 +365,40 @@ public class KgGenerationQueue {
             log.warn("[KG Queue] 前后端跨层重连异常（不阻断，0 点任务会补）: {}", e.getMessage());
         }
 
-        // 等待向量生成完成（仅当需要生成向量时才等待，否则直接跳过，避免白等 ~29s）
-        if (item.generateVector()) {
+        // 等待向量生成完成（仅当需要生成向量时才等待，否则直接跳过，避免白等 ~29s）。
+        // 增量刷新无变更（noop）时不触发向量任务，等待只会空耗 30s 的出现探测，一并跳过
+        boolean incrementalHasChanges = item.incremental()
+                && (refreshResult != null && !refreshResult.rebuiltNodeIds().isEmpty());
+        if (item.generateVector() && (!item.incremental() || incrementalHasChanges)) {
             waitForVectorCompletion(item.projectPath(), maxVectorTaskIdBefore);
         }
-        // 架构现状聚合：在向量生成（方法描述）完成之后串行执行，保证类描述能用方法描述聚合
-        if (!item.incremental() && item.generateArchitecture()) {
-            log.info("[KG Queue] 向量生成完成，开始架构现状聚合: projectPath={}", item.projectPath());
-            try {
-                aggregationPipeline.run(item.projectPath(), "FULL", null, null);
-                log.info("[KG Queue] 架构现状聚合完成: projectPath={}", item.projectPath());
-            } catch (Exception e) {
-                log.warn("[KG Queue] 架构现状聚合异常（不阻断）: projectPath={}, error={}",
-                    item.projectPath(), e.getMessage());
+        // 架构现状聚合：在向量生成（方法描述）完成之后串行执行，保证类描述能用方法描述聚合。
+        // 增量构建走 INCREMENTAL（rebuiltNodeIds/changedFiles 由增量构建器返回），全量走 FULL
+        if (item.generateArchitecture()) {
+            if (item.incremental()) {
+                if (!incrementalHasChanges) {
+                    log.info("[KG Queue] 增量无变更，跳过架构现状增量聚合: projectPath={}", item.projectPath());
+                } else {
+                    log.info("[KG Queue] 向量生成完成，开始架构现状增量聚合: projectPath={}", item.projectPath());
+                    try {
+                        aggregationPipeline.run(item.projectPath(), "INCREMENTAL",
+                                new java.util.HashSet<>(refreshResult.rebuiltNodeIds()),
+                                refreshResult.changedFilePaths());
+                        log.info("[KG Queue] 架构现状增量聚合完成: projectPath={}", item.projectPath());
+                    } catch (Exception e) {
+                        log.warn("[KG Queue] 架构现状增量聚合异常（不阻断）: projectPath={}, error={}",
+                            item.projectPath(), e.getMessage());
+                    }
+                }
+            } else {
+                log.info("[KG Queue] 向量生成完成，开始架构现状聚合: projectPath={}", item.projectPath());
+                try {
+                    aggregationPipeline.run(item.projectPath(), "FULL", null, null);
+                    log.info("[KG Queue] 架构现状聚合完成: projectPath={}", item.projectPath());
+                } catch (Exception e) {
+                    log.warn("[KG Queue] 架构现状聚合异常（不阻断）: projectPath={}, error={}",
+                        item.projectPath(), e.getMessage());
+                }
             }
         }
 
