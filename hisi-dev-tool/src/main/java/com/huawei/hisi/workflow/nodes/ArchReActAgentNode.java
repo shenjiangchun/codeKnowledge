@@ -271,9 +271,57 @@ public class ArchReActAgentNode {
     }
 
     protected String userPrompt(Map<?, ?> evidencePack, List<Map<String, Object>> history) {
+        return userPrompt(evidencePack, history, null);
+    }
+
+    /**
+     * 构建给 pi 的输入：不再把全量证据包（chapters 全量报告、逐类 ego-net 邻域图）整包塞进上下文，
+     * 而是给一份「索引清单」——健康分/等级/KPI + 逐条问题(ref/严重度/来源/标题/定位线索) + 环上类清单，
+     * 细节由 agent 按需用只读工具拉取（dashboard/dsm/class_ego_net/method_by_class/…），
+     * 完整证据包落盘到 {@code fullEvidenceFile}（必要时用 read 工具分段查看），上下文超限从源头消除。
+     */
+    protected String userPrompt(Map<?, ?> evidencePack, List<Map<String, Object>> history, String fullEvidenceFile) {
+        Map<String, Object> manifest = new LinkedHashMap<>();
+        manifest.put("projectPaths", evidencePack.get("projectPaths"));
+        manifest.put("language", evidencePack.get("language"));
+        manifest.put("healthScore", evidencePack.get("healthScore"));
+        manifest.put("grade", evidencePack.get("grade"));
+        manifest.put("kpi", evidencePack.get("kpi"));
+        manifest.put("degraded", evidencePack.get("degraded"));
+
+        // 问题索引：每条一行量级（ref/severity/source/标题 + 定位线索），不携带 chapters 全量
+        List<Map<String, Object>> issueIndex = new java.util.ArrayList<>();
+        Object issuesObj = evidencePack.get("issues");
+        if (issuesObj instanceof List<?> list) {
+            int i = 0;
+            for (Object item : list) {
+                if (!(item instanceof Map<?, ?> m)) {
+                    continue;
+                }
+                Map<String, Object> idx = new LinkedHashMap<>();
+                idx.put("ref", "E" + (i++));
+                idx.put("severity", m.get("severity"));
+                idx.put("source", m.get("source"));
+                idx.put("title", m.get("message"));
+                for (String k : List.of("className", "methodName", "classMethod", "filePath",
+                        "startLine", "entryKey", "packageName", "moduleName")) {
+                    if (m.get(k) != null) {
+                        idx.put(k, m.get(k));
+                    }
+                }
+                issueIndex.add(idx);
+            }
+        }
+        manifest.put("issueIndex", issueIndex);
+        // 环上类清单：ego-net 邻域不在输入里，agent 需要时用 class_ego_net 工具按包名现查
+        manifest.put("cycleClasses", evidencePack.get("egoNetPackages"));
+
         Map<String, Object> ctx = new LinkedHashMap<>();
-        ctx.put("evidencePack", evidencePack);
-        ctx.put("history", history);
+        ctx.put("evidenceManifest", manifest);
+        if (fullEvidenceFile != null) {
+            ctx.put("fullEvidenceFile", fullEvidenceFile);
+        }
+        ctx.put("history", history == null ? List.of() : history);
         try {
             return objectMapper.writeValueAsString(ctx);
         } catch (Exception e) {

@@ -11,6 +11,7 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -85,6 +86,38 @@ class PiReActAgentNodeTest {
 
         org.assertj.core.api.Assertions.assertThatThrownBy(() -> node.execute(input, mock(NodeEventSink.class)))
                 .isInstanceOf(com.huawei.hisi.agentflow.AgentFlowCancelledException.class);
+    }
+
+    @Test
+    @DisplayName("输入是索引清单而非全量证据包：chapters/egoNets 不进上下文,问题带 ref 索引")
+    void promptCarriesManifestInsteadOfFullEvidence() {
+        when(session.run(any(), anyString(), any(), anyString(), anyString(), any(), any(), isNull()))
+                .thenReturn(ReActSession.Result.of("{\"final_answer\":{}}",
+                        Map.of("thought", "x", "final_answer", Map.of(
+                                "issues", List.of(),
+                                "report", Map.of("executive_summary", "ok", "views", Map.of(), "roadmap", Map.of()))),
+                        null));
+
+        Map<String, Object> evidencePack = new LinkedHashMap<>();
+        evidencePack.put("projectPaths", List.of("."));
+        evidencePack.put("healthScore", 87);
+        evidencePack.put("grade", "B");
+        evidencePack.put("chapters", Map.of("module", "很长的模块章节"));
+        evidencePack.put("issues", List.of(
+                Map.of("source", "rule", "sourceLevel", "module", "severity", "HIGH",
+                        "message", "循环依赖", "className", "com.demo.A"),
+                Map.of("source", "ai", "sourceLevel", "package", "severity", "MEDIUM", "message", "分层违规")));
+        evidencePack.put("egoNets", Map.of("com.demo", "很大的邻域图"));
+        evidencePack.put("egoNetPackages", List.of("com.demo.A"));
+
+        ArgumentCaptor<String> userPrompt = ArgumentCaptor.forClass(String.class);
+        node.execute(Map.of("evidencePack", evidencePack), mock(NodeEventSink.class));
+        verify(session).run(any(), anyString(), any(), anyString(), userPrompt.capture(), any(), any(), isNull());
+
+        String prompt = userPrompt.getValue();
+        assertThat(prompt).contains("evidenceManifest").contains("issueIndex").contains("\"ref\":\"E0\"").contains("\"ref\":\"E1\"");
+        assertThat(prompt).doesNotContain("很长的模块章节").doesNotContain("很大的邻域图");
+        assertThat(prompt).contains("fullEvidenceFile");
     }
 
     @Test
