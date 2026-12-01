@@ -112,7 +112,7 @@ const routes: RouteRecordRaw[] = [
     path: '/ram',
     name: 'RamSessions',
     component: () => import('@/views/ram/SessionListPage.vue'),
-    meta: { title: '需求分析大师' }
+    meta: { title: '需求分析' }
   },
   {
     path: '/ram/status',

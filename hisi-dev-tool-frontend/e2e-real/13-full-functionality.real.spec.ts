@@ -108,8 +108,9 @@ test('全量功能接口扫掠（无算力消耗）', async ({ request }) => {
 test('浏览器侧可见性：工作台徽章、Agent 会话页、无 Claude 终端', async ({ page, request }) => {
   await openAsAdmin(page, request, '/workbench')
   await expect(page.locator('.wb-title'), '工作台页可打开').toHaveText('工作台')
-  await expect(page.locator('.wb-actions .el-button', { hasText: '待确认' }), '待确认徽章存在').toBeVisible()
-  await expect(page.locator('.wb-actions .el-button', { hasText: '运行中' }), '运行中徽章存在').toBeVisible()
+  // 待确认/运行中徽章在全局顶栏(V3 起所有页面可用,工作台页头的重复入口已移除)
+  await expect(page.locator('.app-header button', { hasText: '待确认' }), '待确认徽章存在').toBeVisible()
+  await expect(page.locator('.app-header button', { hasText: '运行中' }), '运行中徽章存在').toBeVisible()
 
   // 侧边栏：内置 Agent 会话在，Claude 终端没了
   await expect(page.locator('.el-menu, .sidebar, aside').filter({ hasText: 'Agent 会话' }).first(), '侧边栏有「Agent 会话」').toBeVisible()

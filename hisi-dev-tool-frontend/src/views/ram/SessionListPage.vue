@@ -90,7 +90,7 @@ function truncate(s: string | null, max = 80): string {
     <el-card>
       <template #header>
         <div class="card-header">
-          <span>需求分析大师 · 历史会话</span>
+          <span>历史会话</span>
         </div>
       </template>
 

@@ -94,7 +94,19 @@ const groups = computed(() => {
 })
 
 function isActive(item: MenuItem): boolean {
-  return route.path.startsWith(item.index) || route.path === item.index
+  // /ram 家族有 5 个页面分属 3 个导航项(/ram/chat=Agent 会话、/ram/status*=项目现状、其余=需求分析),
+  // 单纯 startsWith('/ram') 会让它们同时高亮;更具体的路径优先匹配,再退回前缀匹配
+  const p = route.path
+  if (item.index === '/ram') {
+    return p === '/ram' || p.startsWith('/ram/new') || p.startsWith('/ram/draft') || p.startsWith('/ram/graph') || p.startsWith('/ram/phase2')
+  }
+  if (item.index === '/ram/status') {
+    return p.startsWith('/ram/status')
+  }
+  if (item.index === '/ram/chat') {
+    return p.startsWith('/ram/chat')
+  }
+  return p.startsWith(item.index) || p === item.index
 }
 </script>
 

@@ -146,9 +146,12 @@ watch(currentTemplate, (template) => {
   }
 })
 
-// 初始化
-onMounted(() => {
-  promptStore.loadTemplates()
+// 初始化：加载后默认选中第一个模板——否则进页面右侧是空白,用户得先点一下才看到内容
+onMounted(async () => {
+  await promptStore.loadTemplates()
+  if (!selectedKey.value && promptStore.templates.length > 0) {
+    selectedKey.value = promptStore.templates[0].templateKey
+  }
 })
 </script>
 

@@ -38,7 +38,9 @@ public class CorsConfig implements WebMvcConfigurer {
                         // 进程内 MCP 端点：只供本机 pi 进程调用（回环限制见 McpLoopbackFilter）
                         "/mcp",
                         // pi 模型出口代理：只供本机 pi 进程调用（回环 + 代理令牌校验见 LlmProxyController）
-                        "/api/llm-proxy/**");
+                        "/api/llm-proxy/**",
+                        // OTLP trace 上报：被测目标进程是另一个 JVM，带不了用户 JWT；回环限制见 OtlpLoopbackFilter
+                        "/v1/traces");
     }
 
     @Bean

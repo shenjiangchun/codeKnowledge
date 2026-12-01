@@ -72,12 +72,15 @@ public class JdbcAgentSessionRepository implements AgentSessionRepository {
             FROM agent_session WHERE user_id != ? ORDER BY updated_at DESC LIMIT ?
             """;
 
+    // 列表要排除 ARCHIVED：删除会话(RamChatController DELETE)只是把状态改成 ARCHIVED,
+    // 不过滤的话用户删掉的会话还留在列表里,删除功能等于无效
     private static final String LIST_RECENT_BY_SESSION_TYPE_SQL = """
             SELECT id, user_id, plan_id, status, current_node, step_count,
                    last_checkpoint_event_id, cache_key, uuid, intent, project_paths, rerun_from_node,
                    source_branch, target_branch, session_type,
                    version, created_at, updated_at
-            FROM agent_session WHERE session_type = ? ORDER BY updated_at DESC LIMIT ?
+            FROM agent_session WHERE session_type = ? AND status <> 'ARCHIVED'
+            ORDER BY updated_at DESC LIMIT ?
             """;
 
     private static final String LIST_RECENT_BY_SESSION_TYPE_EXCLUDING_USER_SQL = """
@@ -85,7 +88,8 @@ public class JdbcAgentSessionRepository implements AgentSessionRepository {
                    last_checkpoint_event_id, cache_key, uuid, intent, project_paths, rerun_from_node,
                    source_branch, target_branch, session_type,
                    version, created_at, updated_at
-            FROM agent_session WHERE session_type = ? AND user_id != ? ORDER BY updated_at DESC LIMIT ?
+            FROM agent_session WHERE session_type = ? AND user_id != ? AND status <> 'ARCHIVED'
+            ORDER BY updated_at DESC LIMIT ?
             """;
 
     private final JdbcTemplate jdbc;

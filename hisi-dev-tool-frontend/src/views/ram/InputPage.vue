@@ -261,7 +261,7 @@ async function onSubmit(): Promise<void> {
     <el-card>
       <template #header>
         <div class="card-header">
-          <span>需求分析大师</span>
+          <span>需求分析</span>
           <span class="hint">
             选择目标项目、贴入需求原文，启动多 Agent 协同分析
           </span>

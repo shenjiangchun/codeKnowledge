@@ -38,11 +38,15 @@ export const agentChatApi = {
       // Map scene → agentType path
       const agentType = mapSceneToAgentType(data.scene)
       const url = `/api/chat/${agentType}`
+      // 走原生 fetch 而不是 axios 实例(要读流),鉴权头得自己带:此前漏带,/api/chat/** 不在
+      // AdminOnlyInterceptor 排除名单里,所有非 GET 都被拦成 401(APM 诊断对话/调用链 AI 分析一直不可用)
+      const token = localStorage.getItem('hisi-token')
 
       fetch(url, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
         },
         body: JSON.stringify({
           message: data.prompt,

@@ -508,7 +508,7 @@ onBeforeUnmount(() => {
     <header class="topbar">
       <div class="topbar-title">
         <span class="dot" />
-        <span class="title-text">需求分析大师</span>
+        <span class="title-text">需求分析</span>
         <el-tag size="small" effect="plain" class="sid-tag">#{{ sid.slice(0, 8) }}</el-tag>
       </div>
       <span class="status-pill" :class="'status-' + statusMeta.type" data-test="ram-session-status">

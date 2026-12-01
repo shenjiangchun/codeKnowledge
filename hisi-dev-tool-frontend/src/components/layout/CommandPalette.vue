@@ -32,6 +32,11 @@ const routeEntries = computed<PaletteEntry[]>(() => {
   for (const r of router.getRoutes()) {
     const title = r.meta?.title as string | undefined
     if (!title || seen.has(title)) continue
+    // 带路径参数的详情页(报告详情/RAM 草稿/Phase2/影响图谱…)需要具体 id 才能打开,
+    // 从面板直接跳会落到字面 :id 路由上报 404——这些只从各自的列表页进入,不进导航面板
+    if (r.path.includes(':')) continue
+    // Diff 预览 / 影响分析结果 同理:依赖上一步写入的状态,没有独立入口
+    if (r.path === '/merge-analysis/diff' || r.path === '/merge-analysis/result') continue
     seen.add(title)
     out.push({ title, hint: r.path, to: r.path })
   }
