@@ -17,6 +17,7 @@ import org.springframework.web.client.RestTemplate;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * 统一自然语言生成服务
@@ -35,6 +36,9 @@ public class UnifiedTextService {
     private final ProxyConfig proxyConfig;
     private final ObjectMapper objectMapper = new ObjectMapper();
     private final com.huawei.hisi.llmgateway.LlmGateway gateway;
+
+    /** 批量描述 JSON 解析失败累计（进程内埋点，随告警日志输出，观察模型格式能力的漂移）。 */
+    private static final AtomicLong JSON_PARSE_FAILS = new AtomicLong();
 
     public UnifiedTextService(TextModelConfig config, ProxyConfig proxyConfig,
                               com.huawei.hisi.llmgateway.LlmGateway gateway) {
@@ -602,6 +606,12 @@ public class UnifiedTextService {
     private static final int OUTPUT_TOKENS_PER_DESC = 30;
 
     /**
+     * 单批方法数硬上限：单批过大时模型输出更容易漂移/截断，重试代价按批放大。
+     * 超限按 500 一批递归拆分，单批失败影响面收敛到 500。
+     */
+    private static final int MAX_METHODS_PER_BATCH = 500;
+
+    /**
      * 批量生成方法描述。
      *
      * @param methods 方法信息列表（className, methodName, signature, comment, methodBody）
@@ -619,6 +629,17 @@ public class UnifiedTextService {
                     methods.get(0).get("methodName"),
                     methods.get(0).get("signature"),
                     methods.get(0).get("methodBody")));
+        }
+
+        // 单批硬上限：按 500 一批递归拆分，单批失败影响面收敛
+        if (count > MAX_METHODS_PER_BATCH) {
+            log.info("[BATCH-LLM] 方法数 {} 超过单批上限 {}, 拆分重试", count, MAX_METHODS_PER_BATCH);
+            List<String> results = new ArrayList<>(count);
+            for (int i = 0; i < count; i += MAX_METHODS_PER_BATCH) {
+                results.addAll(generateDescriptionsBatch(
+                        methods.subList(i, Math.min(count, i + MAX_METHODS_PER_BATCH)), glossary));
+            }
+            return results;
         }
 
         // token 预检 → 按输出 token 估算（每方法 ~30 输出 tokens）
@@ -650,12 +671,15 @@ public class UnifiedTextService {
         if (!"prompt-only".equals(strategy)) {
             try {
                 String response = generateBatchText(prompt, true);
-                List<String> results = extractDescriptions(response, count);
+                // 先做容错清洗再解析：模型夹带解释/markdown 时仍尽量救回 JSON，而不是直接放弃 jsonMode
+                List<String> results = extractDescriptions(cleanJsonResponse(response), count);
                 if (results != null) {
                     logPerf(count, batchStart, "batch(json)");
                     return results;
                 }
-                log.warn("[BATCH-LLM] json_mode 解析失败, resp前500字={}", truncate(response, 500));
+                JSON_PARSE_FAILS.incrementAndGet();
+                log.warn("[BATCH-LLM] json_mode 解析失败(jsonParseFailCount={}), resp前500字={}",
+                        JSON_PARSE_FAILS.get(), truncate(response, 500));
             } catch (Exception e) {
                 log.warn("[BATCH-LLM] json_mode 调用失败: {}", e.getMessage());
             }
@@ -664,13 +688,15 @@ public class UnifiedTextService {
         // 尝试②: prompt-only 模式（不设 response_format，纯 prompt 工程）
         try {
             String response = generateBatchText(prompt, false);
-            // prompt-only 可能输出 markdown fence → 兼容裸数组 和 {"descriptions": [...]}
-            List<String> results = extractDescriptions(stripMarkdownFence(response), count);
+            // prompt-only 可能输出 markdown fence / 夹带解释 → 同样走容错清洗（兼容裸数组 和 {"descriptions": [...]}）
+            List<String> results = extractDescriptions(cleanJsonResponse(response), count);
             if (results != null) {
                 logPerf(count, batchStart, "batch(prompt-only)");
                 return results;
             }
-            log.warn("[BATCH-LLM] prompt-only 解析失败, resp前500字={}", truncate(response, 500));
+            JSON_PARSE_FAILS.incrementAndGet();
+            log.warn("[BATCH-LLM] prompt-only 解析失败(jsonParseFailCount={}), resp前500字={}",
+                    JSON_PARSE_FAILS.get(), truncate(response, 500));
         } catch (Exception e) {
             log.warn("[BATCH-LLM] prompt-only 调用失败: {}", e.getMessage());
         }
@@ -728,7 +754,7 @@ public class UnifiedTextService {
                 HttpEntity<String> entity = new HttpEntity<>(
                         objectMapper.writeValueAsString(requestBody), headers);
 
-                log.info("[BATCH-LLM] 批量调用: count={}, attempt={}/{}, jsonMode={}",
+                log.info("[BATCH-LLM] 批量调用: promptLen={}, attempt={}/{}, jsonMode={}",
                         prompt.length(), attempt + 1, maxRetries + 1, useJsonMode);
 
                 RestTemplate rt = proxyConfig.getCurrentRestTemplate();
@@ -835,11 +861,13 @@ public class UnifiedTextService {
         }
 
         sb.append("\n## 输出格式（严格遵守，违反将导致解析失败）\n");
+        sb.append("你的回答只允许包含一个 JSON 对象，除此之外不得有任何内容。\n");
+        sb.append("回答的第一个字符必须是 {，最后一个字符必须是 }。\n");
         sb.append("返回一个 JSON 对象：{\"descriptions\": [\"描述0\", \"描述1\", ...]}\n");
         sb.append("\"descriptions\" 数组长度必须 = ").append(methods.size()).append("。\n");
         sb.append("数组的第 i 个元素必须是编号 [i] 的方法的描述。\n");
         sb.append("禁止跳位、错位、多输出或少输出。\n");
-        sb.append("禁止输出 JSON 以外的任何内容（禁止 markdown fence、禁止解释文字）。\n\n");
+        sb.append("禁止输出 JSON 以外的任何内容：禁止 markdown 代码块（```）、禁止任何解释/说明文字、禁止重复问题、禁止添加字段。\n\n");
         sb.append("示例（count=").append(Math.min(methods.size(), 3)).append("）：\n");
         sb.append("{\"descriptions\": [\"描述0\", \"描述1\", \"描述2\"]}");
 
@@ -849,8 +877,9 @@ public class UnifiedTextService {
     /**
      * 从 LLM 响应中提取描述列表。
      * 优先从 {"descriptions": [...]} 中提取，兼容旧格式的裸 JSON 数组。
+     * package-private 供单测直调。
      */
-    private static List<String> extractDescriptions(String response, int expectedCount) {
+    static List<String> extractDescriptions(String response, int expectedCount) {
         try {
             JsonNode root = new ObjectMapper().readTree(response);
             if (root.has("descriptions") && root.get("descriptions").isArray()) {
@@ -888,6 +917,44 @@ public class UnifiedTextService {
             }
         }
         return response;
+    }
+
+    /**
+     * 容错清洗：模型夹带解释文字 / markdown fence / 前后缀杂讯时，尽量救回 JSON 主体。
+     * 依次尝试：去 fence → 截取第一个 { 到最后一个 }（对象）→ 截取第一个 [ 到最后一个 ]（数组）→ 原样。
+     * 仍解析不出就返回清洗后的文本，由 extractDescriptions 判定失败并降级。
+     */
+    static String cleanJsonResponse(String response) {
+        if (response == null || response.isBlank()) {
+            return "";
+        }
+        String cleaned = stripMarkdownFence(response);
+        // 去掉 fence 后如果还残留代码块标记（模型输出多个 fence 或行内 ```json）
+        cleaned = cleaned.replaceAll("```json\\s*", "").replaceAll("```\\s*", "");
+        String trimmed = cleaned.trim();
+        if (trimmed.isEmpty()) {
+            return "";
+        }
+        // 已能直接解析就不动（保持原样返回，交给 extractDescriptions 判断）
+        // 对象形态：截取第一个 { 到最后一个 }
+        int objStart = trimmed.indexOf('{');
+        int objEnd = trimmed.lastIndexOf('}');
+        if (objStart >= 0 && objEnd > objStart) {
+            String candidate = trimmed.substring(objStart, objEnd + 1);
+            if (!candidate.equals(trimmed)) {
+                return candidate;
+            }
+        }
+        // 数组形态：截取第一个 [ 到最后一个 ]
+        int arrStart = trimmed.indexOf('[');
+        int arrEnd = trimmed.lastIndexOf(']');
+        if (arrStart >= 0 && arrEnd > arrStart) {
+            String candidate = trimmed.substring(arrStart, arrEnd + 1);
+            if (!candidate.equals(trimmed)) {
+                return candidate;
+            }
+        }
+        return cleaned;
     }
 
     /** 记录批量 vs 单条的耗时对比 */
