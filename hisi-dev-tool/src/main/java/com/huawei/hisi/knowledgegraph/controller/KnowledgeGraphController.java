@@ -1096,12 +1096,11 @@ public class KnowledgeGraphController {
      * 根据入口类型查询所有调用链
      * 使用 Neo4j 入口点查询 + 图遍历
      */
-    @GetMapping("/call-chain/by-type")
     public ApiResponse<List<Map<String, Object>>> getCallChainsByType(
-            @RequestParam String entryType,
-            @RequestParam(required = false) String projectPath,
-            @RequestParam(required = false) List<String> projectPaths,
-            @RequestParam(defaultValue = "true") boolean crossService) {
+            String entryType,
+            String projectPath,
+            List<String> projectPaths,
+            boolean crossService) {
 
         List<String> paths = ProjectPathResolver.resolve(projectPath, projectPaths);
         if (paths.isEmpty()) {
@@ -1129,13 +1128,12 @@ public class KnowledgeGraphController {
      * 反向查询：哪些入口会调用指定方法
      * 使用 Neo4j 反向图遍历
      */
-    @GetMapping("/call-chain/affecting")
     public ApiResponse<List<Map<String, Object>>> getCallChainsAffecting(
-            @RequestParam String className,
-            @RequestParam String methodName,
-            @RequestParam(required = false) String projectPath,
-            @RequestParam(required = false) List<String> projectPaths,
-            @RequestParam(defaultValue = "true") boolean crossService) {
+            String className,
+            String methodName,
+            String projectPath,
+            List<String> projectPaths,
+            boolean crossService) {
 
         List<String> paths = ProjectPathResolver.resolve(projectPath, projectPaths);
         if (paths.isEmpty()) {
@@ -1196,11 +1194,10 @@ public class KnowledgeGraphController {
     /**
      * 查询接口的所有实现类
      */
-    @GetMapping("/implementations")
     public ApiResponse<List<String>> getImplementations(
-            @RequestParam String interfaceName,
-            @RequestParam(required = false) String projectPath,
-            @RequestParam(required = false) List<String> projectPaths) {
+            String interfaceName,
+            String projectPath,
+            List<String> projectPaths) {
         List<String> paths = ProjectPathResolver.resolve(projectPath, projectPaths);
         if (paths.isEmpty()) {
             return ApiResponse.error(400, "projectPath or projectPaths required");
@@ -1219,13 +1216,12 @@ public class KnowledgeGraphController {
      * GET /api/knowledge-graph/call-chain/downstream
      * 参数: nodeId (必填), projectPath (必填), maxDepth (可选，默认10)
      */
-    @GetMapping("/call-chain/downstream")
     public ApiResponse<CallChainGraphResponse> getDownstreamCallChain(
-            @RequestParam String nodeId,
-            @RequestParam(required = false) String projectPath,
-            @RequestParam(required = false) List<String> projectPaths,
-            @RequestParam(defaultValue = "10") int maxDepth,
-            @RequestParam(defaultValue = "true") boolean crossService) {
+            String nodeId,
+            String projectPath,
+            List<String> projectPaths,
+            int maxDepth,
+            boolean crossService) {
         return methodChain(nodeId, projectPath, projectPaths, maxDepth, crossService, "DOWNSTREAM");
     }
 
@@ -1431,12 +1427,11 @@ public class KnowledgeGraphController {
      * GET /api/knowledge-graph/cycles/detect
      * 参数: projectPath (必填), entryKey (可选), nodeId (可选)
      */
-    @GetMapping("/cycles/detect")
     public ApiResponse<Map<String, Object>> detectCycles(
-            @RequestParam(required = false) String projectPath,
-            @RequestParam(required = false) List<String> projectPaths,
-            @RequestParam(required = false) String entryKey,
-            @RequestParam(required = false) String nodeId) {
+            String projectPath,
+            List<String> projectPaths,
+            String entryKey,
+            String nodeId) {
         List<String> paths = ProjectPathResolver.resolve(projectPath, projectPaths);
         if (paths.isEmpty()) {
             return ApiResponse.error(400, "projectPath or projectPaths required");
@@ -1953,11 +1948,10 @@ public class KnowledgeGraphController {
     /**
      * 查询类实现的所有接口
      */
-    @GetMapping("/interfaces")
     public ApiResponse<List<String>> getInterfaces(
-            @RequestParam String className,
-            @RequestParam(required = false) String projectPath,
-            @RequestParam(required = false) List<String> projectPaths) {
+            String className,
+            String projectPath,
+            List<String> projectPaths) {
         List<String> paths = ProjectPathResolver.resolve(projectPath, projectPaths);
         if (paths.isEmpty()) {
             return ApiResponse.error(400, "projectPath or projectPaths required");
@@ -2099,10 +2093,9 @@ public class KnowledgeGraphController {
      * GET /api/knowledge-graph/mybatis/mappers
      * 重构版：从 Neo4j 查询
      */
-    @GetMapping("/mybatis/mappers")
     public ApiResponse<List<String>> getMyBatisMappers(
-            @RequestParam(required = false) String projectPath,
-            @RequestParam(required = false) List<String> projectPaths) {
+            String projectPath,
+            List<String> projectPaths) {
         List<String> paths = ProjectPathResolver.resolve(projectPath, projectPaths);
         if (paths.isEmpty()) {
             return ApiResponse.error(400, "projectPath or projectPaths required");
@@ -2121,12 +2114,11 @@ public class KnowledgeGraphController {
      * GET /api/knowledge-graph/mybatis/sql
      * 重构版：从 Neo4j 查询
      */
-    @GetMapping("/mybatis/sql")
     public ApiResponse<List<SqlNode>> getMyBatisSqlList(
-            @RequestParam(required = false) String projectPath,
-            @RequestParam(required = false) List<String> projectPaths,
-            @RequestParam(required = false) String mapperInterface,
-            @RequestParam(required = false) String statementType) {
+            String projectPath,
+            List<String> projectPaths,
+            String mapperInterface,
+            String statementType) {
         List<String> paths = ProjectPathResolver.resolve(projectPath, projectPaths);
         if (paths.isEmpty()) {
             return ApiResponse.error(400, "projectPath or projectPaths required");
@@ -2156,11 +2148,10 @@ public class KnowledgeGraphController {
      * GET /api/knowledge-graph/call-chain/{nodeId}/bridges
      * 查询指定方法涉及的所有桥接调用（Mapper/MQ/Feign/HTTP等）
      */
-    @GetMapping("/call-chain/{nodeId}/bridges")
     public ApiResponse<List<BridgeRelation>> getMethodBridges(
-            @PathVariable String nodeId,
-            @RequestParam(required = false) String projectPath,
-            @RequestParam(required = false) List<String> projectPaths) {
+            String nodeId,
+            String projectPath,
+            List<String> projectPaths) {
         List<String> paths = ProjectPathResolver.resolve(projectPath, projectPaths);
         String resolvedPath = paths.isEmpty() ? "" : paths.get(0);
 
@@ -2195,11 +2186,10 @@ public class KnowledgeGraphController {
      * GET /api/knowledge-graph/mapper/{mapperInterface}/sql
      * 查询指定 Mapper 接口的所有 SQL 语句
      */
-    @GetMapping("/mapper/{mapperInterface}/sql")
     public ApiResponse<List<SqlNode>> getMapperSql(
-            @PathVariable String mapperInterface,
-            @RequestParam(required = false) String projectPath,
-            @RequestParam(required = false) List<String> projectPaths) {
+            String mapperInterface,
+            String projectPath,
+            List<String> projectPaths) {
         List<String> paths = ProjectPathResolver.resolve(projectPath, projectPaths);
         if (paths.isEmpty()) {
             return ApiResponse.error(400, "projectPath or projectPaths required");
@@ -2229,12 +2219,11 @@ public class KnowledgeGraphController {
      * 从 Feign bridge 两端分别展开：上游追溯到入口点，下游追溯到叶子节点
      * 返回完整的 CallChainGraphResponse（可直接用 ChainChart 渲染）
      */
-    @GetMapping("/feign/{serviceName}/call-chain")
     public ApiResponse<CallChainGraphResponse> getFeignCallChain(
-            @PathVariable String serviceName,
-            @RequestParam(required = false) String projectPath,
-            @RequestParam(required = false) List<String> projectPaths,
-            @RequestParam(defaultValue = "10") int maxDepth) {
+            String serviceName,
+            String projectPath,
+            List<String> projectPaths,
+            int maxDepth) {
         List<String> paths = ProjectPathResolver.resolve(projectPath, projectPaths);
         if (paths.isEmpty()) {
             return ApiResponse.error(400, "projectPath or projectPaths required");
@@ -2344,12 +2333,11 @@ public class KnowledgeGraphController {
      * 从 MQ bridge 两端分别展开：上游追溯到入口点，下游追溯到叶子节点
      * 返回完整的 CallChainGraphResponse
      */
-    @GetMapping("/mq/{topic}/call-chain")
     public ApiResponse<CallChainGraphResponse> getMQCallChain(
-            @PathVariable String topic,
-            @RequestParam(required = false) String projectPath,
-            @RequestParam(required = false) List<String> projectPaths,
-            @RequestParam(defaultValue = "10") int maxDepth) {
+            String topic,
+            String projectPath,
+            List<String> projectPaths,
+            int maxDepth) {
         List<String> paths = ProjectPathResolver.resolve(projectPath, projectPaths);
         if (paths.isEmpty()) {
             return ApiResponse.error(400, "projectPath or projectPaths required");
@@ -3110,12 +3098,11 @@ public class KnowledgeGraphController {
      * 查询两个模块（包）之间的方法级依赖子图。
      * 用于架构仪表盘"分层违规"下钻：sourceModule → targetModule 的直接调用关系。
      */
-    @GetMapping("/module-dependency-graph")
     public ApiResponse<Map<String, Object>> getModuleDependencyGraph(
-            @RequestParam(required = false) String projectPath,
-            @RequestParam(required = false) List<String> projectPaths,
-            @RequestParam String sourceModule,
-            @RequestParam String targetModule) {
+            String projectPath,
+            List<String> projectPaths,
+            String sourceModule,
+            String targetModule) {
         List<String> paths = ProjectPathResolver.resolve(projectPath, projectPaths);
         if (paths.isEmpty()) return ApiResponse.error(400, "projectPath or projectPaths required");
         if (sourceModule == null || sourceModule.isBlank()
@@ -3144,12 +3131,11 @@ public class KnowledgeGraphController {
      * 查询两个领域之间的方法级依赖子图（双向）。
      * 用于架构仪表盘"循环依赖"下钻：复用三层结构 Domain-[:BELONGS_TO]->Class-[:HAS_METHOD]->Method。
      */
-    @GetMapping("/domain-dependency-graph")
     public ApiResponse<Map<String, Object>> getDomainDependencyGraph(
-            @RequestParam(required = false) String projectPath,
-            @RequestParam(required = false) List<String> projectPaths,
-            @RequestParam String sourceDomain,
-            @RequestParam String targetDomain) {
+            String projectPath,
+            List<String> projectPaths,
+            String sourceDomain,
+            String targetDomain) {
         List<String> paths = ProjectPathResolver.resolve(projectPath, projectPaths);
         if (paths.isEmpty()) return ApiResponse.error(400, "projectPath or projectPaths required");
         if (sourceDomain == null || sourceDomain.isBlank()
@@ -3227,10 +3213,10 @@ public class KnowledgeGraphController {
         return result;
     }
 
-    @GetMapping("/build-modules")
+    /** 进程内查询方法(不再是 HTTP 端点):供 MCP 工具 / 架构诊断 / 工作台直调。 */
     public ApiResponse<Map<String, Object>> getBuildModules(
-            @RequestParam(required = false) String projectPath,
-            @RequestParam(required = false) List<String> projectPaths) {
+            String projectPath,
+            List<String> projectPaths) {
         List<String> paths = ProjectPathResolver.resolve(projectPath, projectPaths);
         if (paths.isEmpty()) return ApiResponse.error(400, "projectPath or projectPaths required");
 
@@ -3260,10 +3246,10 @@ public class KnowledgeGraphController {
         return ApiResponse.success(result);
     }
 
-    @GetMapping("/build-module-cycles")
+    /** 进程内查询方法(不再是 HTTP 端点):供 MCP 工具 / 架构诊断 / 工作台直调。 */
     public ApiResponse<Map<String, Object>> getBuildModuleCycles(
-            @RequestParam(required = false) String projectPath,
-            @RequestParam(required = false) List<String> projectPaths) {
+            String projectPath,
+            List<String> projectPaths) {
         List<String> paths = ProjectPathResolver.resolve(projectPath, projectPaths);
         if (paths.isEmpty()) return ApiResponse.error(400, "projectPath or projectPaths required");
 
@@ -3289,10 +3275,10 @@ public class KnowledgeGraphController {
         return ApiResponse.success(result);
     }
 
-    @GetMapping("/build-module-layer-violations")
+    /** 进程内查询方法(不再是 HTTP 端点):供 MCP 工具 / 架构诊断 / 工作台直调。 */
     public ApiResponse<Map<String, Object>> getBuildModuleLayerViolations(
-            @RequestParam(required = false) String projectPath,
-            @RequestParam(required = false) List<String> projectPaths) {
+            String projectPath,
+            List<String> projectPaths) {
         List<String> paths = ProjectPathResolver.resolve(projectPath, projectPaths);
         if (paths.isEmpty()) return ApiResponse.error(400, "projectPath or projectPaths required");
 
@@ -3406,10 +3392,10 @@ public class KnowledgeGraphController {
         return ApiResponse.success(result);
     }
 
-    @GetMapping("/module-cycles")
+    /** 进程内查询方法(不再是 HTTP 端点):供 MCP 工具 / 架构诊断 / 工作台直调。 */
     public ApiResponse<Map<String, Object>> getModuleCycles(
-            @RequestParam(required = false) String projectPath,
-            @RequestParam(required = false) List<String> projectPaths) {
+            String projectPath,
+            List<String> projectPaths) {
         List<String> paths = ProjectPathResolver.resolve(projectPath, projectPaths);
         if (paths.isEmpty()) return ApiResponse.error(400, "projectPath or projectPaths required");
 
@@ -3481,11 +3467,11 @@ public class KnowledgeGraphController {
         return ApiResponse.success(result);
     }
 
-    @GetMapping("/class-dependencies")
+    /** 进程内查询方法(不再是 HTTP 端点):供 MCP 工具 / 架构诊断 / 工作台直调。 */
     public ApiResponse<Map<String, Object>> getClassDependencies(
-            @RequestParam(required = false) String projectPath,
-            @RequestParam(required = false) List<String> projectPaths,
-            @RequestParam(required = false) List<String> packages) {
+            String projectPath,
+            List<String> projectPaths,
+            List<String> packages) {
         List<String> paths = ProjectPathResolver.resolve(projectPath, projectPaths);
         if (paths.isEmpty()) return ApiResponse.error(400, "projectPath or projectPaths required");
 
@@ -3744,12 +3730,12 @@ public class KnowledgeGraphController {
         }
     }
 
-    @GetMapping("/hotspots")
+    /** 进程内查询方法(不再是 HTTP 端点):供 MCP 工具 / 架构诊断 / 工作台直调。 */
     public ApiResponse<Map<String, Object>> getHotspots(
-            @RequestParam(required = false) String projectPath,
-            @RequestParam(required = false) List<String> projectPaths,
-            @RequestParam(required = false) String language,
-            @RequestParam(required = false, defaultValue = "20") int limit) {
+            String projectPath,
+            List<String> projectPaths,
+            String language,
+            int limit) {
         List<String> paths = ProjectPathResolver.resolve(projectPath, projectPaths);
         if (paths.isEmpty()) return ApiResponse.error(400, "projectPath or projectPaths required");
 
@@ -3789,11 +3775,11 @@ public class KnowledgeGraphController {
         }
     }
 
-    @GetMapping("/domains")
+    /** 进程内查询方法(不再是 HTTP 端点):供 MCP 工具 / 架构诊断 / 工作台直调。 */
     public ApiResponse<Map<String, Object>> getDomains(
-            @RequestParam(required = false) String projectPath,
-            @RequestParam(required = false) List<String> projectPaths,
-            @RequestParam(required = false) String language) {
+            String projectPath,
+            List<String> projectPaths,
+            String language) {
         List<String> paths = ProjectPathResolver.resolve(projectPath, projectPaths);
         if (paths.isEmpty()) return ApiResponse.error(400, "projectPath or projectPaths required");
 
@@ -3847,11 +3833,10 @@ public class KnowledgeGraphController {
      * 领域下钻：返回某领域下的实体类节点列表（通过 Domain -[:BELONGS_TO]-> Class 遍历）。
      * DTO 保持 className/methodCount/description 结构不变。
      */
-    @GetMapping("/domains/{domainId}/classes")
     public ApiResponse<Map<String, Object>> getDomainClasses(
-            @PathVariable String domainId,
-            @RequestParam(required = false) String projectPath,
-            @RequestParam(required = false) List<String> projectPaths) {
+            String domainId,
+            String projectPath,
+            List<String> projectPaths) {
         List<String> paths = ProjectPathResolver.resolve(projectPath, projectPaths);
         if (paths.isEmpty()) return ApiResponse.error(400, "projectPath or projectPaths required");
 
@@ -4056,13 +4041,13 @@ public class KnowledgeGraphController {
         }
     }
 
-    @GetMapping("/blast-radius/{nodeId}")
+    /** 进程内查询方法(不再是 HTTP 端点):供 MCP 工具 / 架构诊断 / 工作台直调。 */
     public ApiResponse<Map<String, Object>> getBlastRadius(
-            @PathVariable String nodeId,
-            @RequestParam(defaultValue = "5") int maxDepth,
-            @RequestParam(required = false) String projectPath,
-            @RequestParam(required = false) List<String> projectPaths,
-            @RequestParam(defaultValue = "true") boolean crossService) {
+            String nodeId,
+            int maxDepth,
+            String projectPath,
+            List<String> projectPaths,
+            boolean crossService) {
         return blastRadius(nodeId, maxDepth, projectPath, projectPaths, crossService);
     }
 
