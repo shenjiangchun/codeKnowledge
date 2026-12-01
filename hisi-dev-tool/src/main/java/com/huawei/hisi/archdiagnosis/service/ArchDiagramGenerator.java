@@ -1,7 +1,8 @@
 package com.huawei.hisi.archdiagnosis.service;
 
+import com.huawei.hisi.knowledgegraph.service.KnowledgeGraphQueries;
 import com.huawei.hisi.knowledgegraph.aggregation.stage.ClassLayerRoleDetector;
-import com.huawei.hisi.knowledgegraph.controller.KnowledgeGraphController;
+import com.huawei.hisi.knowledgegraph.service.KnowledgeGraphQueries;
 import com.huawei.hisi.knowledgegraph.model.CallChainGraphResponse;
 import com.huawei.hisi.knowledgegraph.model.GraphEdge;
 import com.huawei.hisi.knowledgegraph.model.GraphNode;
@@ -26,7 +27,7 @@ import java.util.Set;
  * 每类图数据不足（字段缺失、空列表、KG 查询无结果）时跳过（不产出该图），不抛异常，
  * 保证在任意降级路径下都不会阻断下游 ReAct 节点。</p>
  *
- * <p>只读：唯一的外部依赖是 {@link KnowledgeGraphController}（关键调用链查询），
+ * <p>只读：唯一的外部依赖是 {@link KnowledgeGraphQueries}（关键调用链查询），
  * 不写库、不碰 KG 生成侧。</p>
  */
 @Slf4j
@@ -42,9 +43,9 @@ public class ArchDiagramGenerator {
     private static final int MAX_CYCLE_COUNT = 4;
     private static final int MAX_CYCLE_NODES = 5;
 
-    private final KnowledgeGraphController kg;
+    private final KnowledgeGraphQueries kg;
 
-    public ArchDiagramGenerator(KnowledgeGraphController kg) {
+    public ArchDiagramGenerator(KnowledgeGraphQueries kg) {
         this.kg = kg;
     }
 

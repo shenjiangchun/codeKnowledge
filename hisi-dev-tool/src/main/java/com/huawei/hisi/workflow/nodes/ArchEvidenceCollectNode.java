@@ -1,7 +1,8 @@
 package com.huawei.hisi.workflow.nodes;
 
+import com.huawei.hisi.knowledgegraph.service.KnowledgeGraphQueries;
 import com.huawei.hisi.archdiagnosis.service.ArchDiagnosisReportService;
-import com.huawei.hisi.knowledgegraph.controller.KnowledgeGraphController;
+import com.huawei.hisi.knowledgegraph.service.KnowledgeGraphQueries;
 import com.huawei.hisi.model.ApiResponse;
 import com.huawei.hisi.workflow.DagNode;
 import com.huawei.hisi.workflow.NodeEventSink;
@@ -26,10 +27,10 @@ import java.util.Map;
 public class ArchEvidenceCollectNode implements DagNode {
 
     private final ArchDiagnosisReportService reportService;
-    private final KnowledgeGraphController kgController;
+    private final KnowledgeGraphQueries kgController;
 
     public ArchEvidenceCollectNode(ArchDiagnosisReportService reportService,
-                                    KnowledgeGraphController kgController) {
+                                    KnowledgeGraphQueries kgController) {
         this.reportService = reportService;
         this.kgController = kgController;
     }

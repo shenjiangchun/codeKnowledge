@@ -2,7 +2,8 @@ package com.huawei.hisi.workbench.service.stage;
 
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.huawei.hisi.knowledgegraph.controller.KnowledgeGraphController;
+import com.huawei.hisi.knowledgegraph.service.KnowledgeGraphQueries;
+import com.huawei.hisi.knowledgegraph.service.KnowledgeGraphQueries;
 import com.huawei.hisi.model.ApiResponse;
 import com.huawei.hisi.ram.model.AgentEvent;
 import com.huawei.hisi.ram.model.EventType;
@@ -35,7 +36,7 @@ import java.util.regex.Pattern;
 @RequiredArgsConstructor
 public class EvidenceStage implements StageHandler {
 
-    private final KnowledgeGraphController knowledgeGraphController;
+    private final KnowledgeGraphQueries knowledgeGraphController;
     private final AgentEventRepository eventRepository;
     private final ObjectMapper objectMapper;
 

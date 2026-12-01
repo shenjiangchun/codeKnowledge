@@ -1,7 +1,8 @@
 package com.huawei.hisi.mcp;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.huawei.hisi.knowledgegraph.controller.KnowledgeGraphController;
+import com.huawei.hisi.knowledgegraph.service.KnowledgeGraphQueries;
+import com.huawei.hisi.knowledgegraph.service.KnowledgeGraphQueries;
 import com.huawei.hisi.model.ApiResponse;
 import com.huawei.hisi.neo4j.controller.SemanticSearchController;
 import com.huawei.hisi.ram.kg.KgMcpClient;
@@ -26,7 +27,7 @@ import java.util.function.Supplier;
  * <p>每个工具直接调 Node 版所请求的那个 REST 接口对应的 controller 方法，行为与现在一致：</p>
  * <ul>
  *   <li>查询类接口走的是 v2 路径，而 {@code KnowledgeGraphV2Controller} 对它们都是纯转调（projectPath 传 null），
- *       所以这里直接调 v1 的 {@link KnowledgeGraphController}；</li>
+ *       所以这里直接调 v1 的 {@link KnowledgeGraphQueries}；</li>
  *   <li>项目范围的解析与 Node 版的 injectScope 逐条一致，交给 {@link McpToolSupport}：显式传了 projectPaths 或
  *       projectPath 就按显式的来，否则继承会话范围；两者都没有时本类工具全是严格型，回 SCOPE_NOT_SET；</li>
  *   <li>后端只收得到 projectPaths——Node 版从不把 projectPath 发给接口，只用它拼出单元素列表
@@ -69,13 +70,13 @@ public class KgQueryMcpTools {
     private static final int DEFAULT_GRAPH_DEPTH = 0;
 
     private final McpToolSupport support;
-    private final KnowledgeGraphController knowledgeGraphController;
+    private final KnowledgeGraphQueries knowledgeGraphController;
     private final SemanticSearchController semanticSearchController;
     /** 跨服务依赖（CALLS_REMOTE 弱依赖边）的读取 */
     private final KgMcpClient kgClient;
 
     public KgQueryMcpTools(McpToolSupport support,
-                           KnowledgeGraphController knowledgeGraphController,
+                           KnowledgeGraphQueries knowledgeGraphController,
                            SemanticSearchController semanticSearchController,
                            KgMcpClient kgClient) {
         this.support = support;

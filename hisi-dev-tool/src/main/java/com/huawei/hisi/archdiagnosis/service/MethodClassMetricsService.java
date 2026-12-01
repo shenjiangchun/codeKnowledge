@@ -1,5 +1,6 @@
 package com.huawei.hisi.archdiagnosis.service;
 
+import com.huawei.hisi.knowledgegraph.service.KnowledgeGraphQueries;
 import com.huawei.hisi.knowledgegraph.aggregation.RiskScoreCalculator;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -140,7 +141,7 @@ public class MethodClassMetricsService {
     /**
      * 全量类调用图：类节点（含 packageName）+ 类间调用边（精确调用次数）。
      *
-     * <p>口径与 {@code KnowledgeGraphController.getDsmDrillDown} 一致（基于 Method 节点的
+     * <p>口径与 {@code KnowledgeGraphQueries.getDsmDrillDown} 一致（基于 Method 节点的
      * {@code packageName}/{@code className} 聚合 {@code CALLS}），供快照离线类级下钻还原，
      * 不落库、只读。</p>
      */

@@ -1,6 +1,7 @@
 package com.huawei.hisi.mcp;
 
-import com.huawei.hisi.knowledgegraph.controller.KnowledgeGraphController;
+import com.huawei.hisi.knowledgegraph.service.KnowledgeGraphQueries;
+import com.huawei.hisi.knowledgegraph.service.KnowledgeGraphQueries;
 import com.huawei.hisi.model.ApiResponse;
 import com.huawei.hisi.project.remote.controller.RemoteProjectController;
 import com.huawei.hisi.project.remote.controller.RemoteProjectController.ProjectResponse;
@@ -42,11 +43,11 @@ public class KgScopeMcpTools {
     private static final int MAX_STATS = 20;
 
     private final McpToolSupport support;
-    private final KnowledgeGraphController knowledgeGraphController;
+    private final KnowledgeGraphQueries knowledgeGraphController;
     private final RemoteProjectController remoteProjectController;
 
     public KgScopeMcpTools(McpToolSupport support,
-                           KnowledgeGraphController knowledgeGraphController,
+                           KnowledgeGraphQueries knowledgeGraphController,
                            RemoteProjectController remoteProjectController) {
         this.support = support;
         this.knowledgeGraphController = knowledgeGraphController;

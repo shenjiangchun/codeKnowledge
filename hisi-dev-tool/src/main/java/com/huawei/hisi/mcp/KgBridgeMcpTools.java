@@ -1,6 +1,7 @@
 package com.huawei.hisi.mcp;
 
-import com.huawei.hisi.knowledgegraph.controller.KnowledgeGraphController;
+import com.huawei.hisi.knowledgegraph.service.KnowledgeGraphQueries;
+import com.huawei.hisi.knowledgegraph.service.KnowledgeGraphQueries;
 import org.springaicommunity.mcp.annotation.McpTool;
 import org.springaicommunity.mcp.annotation.McpToolParam;
 import org.springaicommunity.mcp.context.McpSyncRequestContext;
@@ -42,9 +43,9 @@ public class KgBridgeMcpTools {
     }
 
     private final McpToolSupport support;
-    private final KnowledgeGraphController knowledgeGraph;
+    private final KnowledgeGraphQueries knowledgeGraph;
 
-    public KgBridgeMcpTools(McpToolSupport support, KnowledgeGraphController knowledgeGraph) {
+    public KgBridgeMcpTools(McpToolSupport support, KnowledgeGraphQueries knowledgeGraph) {
         this.support = support;
         this.knowledgeGraph = knowledgeGraph;
     }

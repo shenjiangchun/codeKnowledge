@@ -1,5 +1,6 @@
 package com.huawei.hisi.knowledgegraph.controller;
 
+import com.huawei.hisi.knowledgegraph.service.KnowledgeGraphQueries;
 import com.huawei.hisi.knowledgegraph.util.ProjectPathResolver;
 import com.huawei.hisi.knowledgegraph.aggregation.stage.LayeredRuleEngine;
 import com.huawei.hisi.knowledgegraph.aggregation.stage.BuildModuleGraphAssembler;
@@ -68,7 +69,7 @@ import java.util.stream.Collectors;
 @RequestMapping("/api/knowledge-graph")
 @Slf4j
 @RequiredArgsConstructor
-public class KnowledgeGraphController {
+public class KnowledgeGraphController implements KnowledgeGraphQueries {
 
     private final KnowledgeGraphBuilder knowledgeGraphBuilder;
     private final KnowledgeGraphTaskService taskService;

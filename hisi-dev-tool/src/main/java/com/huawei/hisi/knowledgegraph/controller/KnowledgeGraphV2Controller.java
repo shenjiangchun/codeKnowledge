@@ -1,5 +1,6 @@
 package com.huawei.hisi.knowledgegraph.controller;
 
+import com.huawei.hisi.knowledgegraph.service.KnowledgeGraphQueries;
 import com.huawei.hisi.knowledgegraph.model.BridgeStats;
 import com.huawei.hisi.knowledgegraph.model.CallChainGraphResponse;
 import com.huawei.hisi.knowledgegraph.model.GenerationTask;
@@ -24,7 +25,7 @@ import java.util.Map;
 @RequiredArgsConstructor
 public class KnowledgeGraphV2Controller {
 
-    private final KnowledgeGraphController v1;
+    private final KnowledgeGraphQueries v1;
     private final Neo4jEntryPointNodeRepository neo4jEntryPointNodeRepository;
     private final Neo4jApiClientNodeRepository neo4jApiClientNodeRepository;
     private final GenerationController generationController;

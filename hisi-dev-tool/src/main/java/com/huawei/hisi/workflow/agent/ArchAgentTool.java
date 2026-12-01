@@ -6,7 +6,7 @@ import java.util.function.BiFunction;
 
 /**
  * 架构分析 ReAct 智能体的一个只读工具：名字、用途描述、参数 schema 与
- * 委托到 {@link com.huawei.hisi.knowledgegraph.controller.KnowledgeGraphController}
+ * 委托到 {@link com.huawei.hisi.knowledgegraph.service.KnowledgeGraphQueries}
  * 只读端点的调用逻辑，内聚在一处。
  *
  * <p>新增工具 = {@link ArchAgentToolRegistry} 里注册一行，不写个性化分支。</p>

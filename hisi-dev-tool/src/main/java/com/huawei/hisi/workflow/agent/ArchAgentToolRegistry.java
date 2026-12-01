@@ -1,7 +1,8 @@
 package com.huawei.hisi.workflow.agent;
 
+import com.huawei.hisi.knowledgegraph.service.KnowledgeGraphQueries;
 import com.huawei.hisi.archdiagnosis.service.ArchSourceScanService;
-import com.huawei.hisi.knowledgegraph.controller.KnowledgeGraphController;
+import com.huawei.hisi.knowledgegraph.service.KnowledgeGraphQueries;
 import com.huawei.hisi.model.ApiResponse;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
@@ -12,7 +13,7 @@ import java.util.Map;
 
 /**
  * 架构分析 ReAct 智能体只读工具注册表：18 个工具各委托
- * {@link KnowledgeGraphController} 既有只读端点，不新增端点、不改生成侧。
+ * {@link KnowledgeGraphQueries} 既有只读端点，不新增端点、不改生成侧。
  *
  * <p>工具参数以 {@code args} 字典传入（LLM 从 system prompt 中的参数 schema
  * 得知键名），此处统一做类型提取与默认值处理，再由
@@ -25,7 +26,7 @@ public class ArchAgentToolRegistry {
     private final Map<String, ArchAgentTool> tools = new LinkedHashMap<>();
     private final ArchSourceScanService sourceScan;
 
-    public ArchAgentToolRegistry(KnowledgeGraphController kg, ArchSourceScanService sourceScan) {
+    public ArchAgentToolRegistry(KnowledgeGraphQueries kg, ArchSourceScanService sourceScan) {
         this.sourceScan = sourceScan;
         registerReadOnlyTools(kg);
     }
@@ -38,7 +39,7 @@ public class ArchAgentToolRegistry {
         return List.copyOf(tools.values());
     }
 
-    private void registerReadOnlyTools(KnowledgeGraphController kg) {
+    private void registerReadOnlyTools(KnowledgeGraphQueries kg) {
         tools.put("dashboard", ArchAgentTool.of(
                 "dashboard", "项目全景：健康分、模块列表、KPI、风险列表",
                 Map.of(),

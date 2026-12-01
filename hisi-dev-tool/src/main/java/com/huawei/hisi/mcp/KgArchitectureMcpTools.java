@@ -1,6 +1,7 @@
 package com.huawei.hisi.mcp;
 
-import com.huawei.hisi.knowledgegraph.controller.KnowledgeGraphController;
+import com.huawei.hisi.knowledgegraph.service.KnowledgeGraphQueries;
+import com.huawei.hisi.knowledgegraph.service.KnowledgeGraphQueries;
 import com.huawei.hisi.knowledgegraph.controller.KnowledgeGraphV2Controller;
 import com.huawei.hisi.mcp.KgBridgeMcpTools.Language;
 import org.springaicommunity.mcp.annotation.McpTool;
@@ -39,11 +40,11 @@ public class KgArchitectureMcpTools {
     private static final int DEFAULT_BLAST_RADIUS_MAX_DEPTH = 5;
 
     private final McpToolSupport support;
-    private final KnowledgeGraphController knowledgeGraph;
+    private final KnowledgeGraphQueries knowledgeGraph;
     private final KnowledgeGraphV2Controller knowledgeGraphV2;
 
     public KgArchitectureMcpTools(McpToolSupport support,
-                                  KnowledgeGraphController knowledgeGraph,
+                                  KnowledgeGraphQueries knowledgeGraph,
                                   KnowledgeGraphV2Controller knowledgeGraphV2) {
         this.support = support;
         this.knowledgeGraph = knowledgeGraph;

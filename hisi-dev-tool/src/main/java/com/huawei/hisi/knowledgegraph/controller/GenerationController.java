@@ -1,5 +1,6 @@
 package com.huawei.hisi.knowledgegraph.controller;
 
+import com.huawei.hisi.knowledgegraph.service.KnowledgeGraphQueries;
 import com.huawei.hisi.model.ApiResponse;
 import com.huawei.hisi.knowledgegraph.util.ProjectPathResolver;
 import com.huawei.hisi.neo4j.repository.Neo4jMethodNodeRepository;
@@ -26,12 +27,12 @@ public class GenerationController {
     private final AgentLlmClient llm;
     private final ObjectMapper objectMapper = new ObjectMapper();
     private final Neo4jMethodNodeRepository methodNodeRepository;
-    private final KnowledgeGraphController kgController;
+    private final KnowledgeGraphQueries kgController;
 
     public GenerationController(
             AgentLlmClient llm,
             Neo4jMethodNodeRepository methodNodeRepository,
-            KnowledgeGraphController kgController) {
+            KnowledgeGraphQueries kgController) {
         this.llm = llm;
         this.methodNodeRepository = methodNodeRepository;
         this.kgController = kgController;

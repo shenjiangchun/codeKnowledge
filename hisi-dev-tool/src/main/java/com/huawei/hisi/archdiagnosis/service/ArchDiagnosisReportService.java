@@ -1,6 +1,7 @@
 package com.huawei.hisi.archdiagnosis.service;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.huawei.hisi.knowledgegraph.service.KnowledgeGraphQueries;
 import com.huawei.hisi.archdiagnosis.ArchDiagnosisScorer;
 import com.huawei.hisi.archdiagnosis.domain.ClassRoleRecord;
 import com.huawei.hisi.archdiagnosis.domain.VerticalDomain;
@@ -10,7 +11,7 @@ import com.huawei.hisi.archdiagnosis.domain.VerticalDomainResult;
 import com.huawei.hisi.archdiagnosis.model.ArchDiagnosisSnapshot;
 import com.huawei.hisi.archdiagnosis.repository.ArchDiagnosisSnapshotRepository;
 import com.huawei.hisi.knowledgegraph.aggregation.stage.ClassLayerRoleDetector;
-import com.huawei.hisi.knowledgegraph.controller.KnowledgeGraphController;
+import com.huawei.hisi.knowledgegraph.service.KnowledgeGraphQueries;
 import com.huawei.hisi.knowledgegraph.util.ProjectPathResolver;
 import com.huawei.hisi.model.ApiResponse;
 import lombok.RequiredArgsConstructor;
@@ -39,7 +40,7 @@ import java.util.Set;
 @RequiredArgsConstructor
 public class ArchDiagnosisReportService {
 
-    private final KnowledgeGraphController v1;
+    private final KnowledgeGraphQueries v1;
     private final MethodClassMetricsService metricsService;
     private final ArchSmellDetectorService smellDetector;
     private final VerticalDomainAggregator verticalDomainAggregator;
