@@ -441,6 +441,13 @@ public class PiFlowClient {
                 return "模型最后一次回复没写完就被截断（stop=length，"
                         + (finalText.toString().isBlank() ? "没有产出正文" : "只拿到之前的正文") + "），通常是输入占满了上下文窗口";
             }
+            String reason = lastStopReason.get();
+            boolean normalEnd = reason == null || "end".equals(reason) || "stop".equals(reason) || "end_turn".equals(reason);
+            if (!normalEnd) {
+                // 其它非正常收尾（max_turns / tool_error / error 等）也要把原因带回给调用方，
+                // 否则上游只能看到一句「pi 会话未产出结果」，无法定位是循环上限还是工具故障
+                return "pi 会话以 stopReason=" + reason + " 结束，没有产出完整结论";
+            }
             return null;
         }
 
