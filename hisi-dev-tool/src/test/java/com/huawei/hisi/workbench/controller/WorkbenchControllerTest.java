@@ -89,7 +89,7 @@ class WorkbenchControllerTest {
 
     @Test
     void syncDelegatesAndReturnsStats() {
-        when(syncService.sync()).thenReturn(new DebtItemSyncService.SyncStats(3, 2, 1));
+        when(syncService.sync()).thenReturn(new DebtItemSyncService.SyncStats(3, 2, 0, 1));
 
         ApiResponse<Map<String, Object>> response = controller.sync();
 

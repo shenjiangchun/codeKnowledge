@@ -19,6 +19,8 @@ public class WorkbenchItem {
     public static final String SOURCE_LOG = "log";
     public static final String SOURCE_ARCH_RULE = "arch_rule";
     public static final String SOURCE_ARCH_AI = "arch_ai";
+    /** 企业内网平台来源（平台归属写在 source_ref_json.platformKey）。 */
+    public static final String SOURCE_INTRANET = "intranet";
 
     /** 待办状态。 */
     public static final String STATUS_NEW = "NEW";

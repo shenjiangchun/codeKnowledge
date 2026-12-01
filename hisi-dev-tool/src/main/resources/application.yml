@@ -314,6 +314,19 @@ workbench:
     # 迭代上限：回归或 E2E 失败回到开发的轮数。真机上常见第 1 轮是用例自身写错（setUp、反射找字段），
     # 第 2 轮修掉一部分，第 3 轮才全过；2 轮不够
     max-iterations: 3
+  # 企业内网平台接入（工作台第三条待办来源，抽象契约见 workbench/intranet 包）。
+  # 环境未确认：默认全关，运行态零行为变化。真实平台确认后在 platforms.<key> 下补配置并新建子类。
+  intranet:
+    enabled: false
+    platforms:
+      noop:
+        enabled: false
+        display-name: 占位平台（环境未确认）
+        # 真实平台示例（环境变量占位，不落真实值）：
+        # base-url: ${INTRANET_XXX_BASE_URL:}
+        # token: ${INTRANET_XXX_TOKEN:}
+        connect-timeout-ms: 3000
+        read-timeout-ms: 10000
 
 # 跨服务调用链：机机接口出站调用 × 提供方入口的匹配，落 CALLS_REMOTE 弱依赖边
 xservice:

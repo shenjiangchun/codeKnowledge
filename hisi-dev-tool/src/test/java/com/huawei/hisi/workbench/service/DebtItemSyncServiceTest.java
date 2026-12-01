@@ -28,6 +28,9 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+import com.huawei.hisi.workbench.intranet.IntranetPlatformRegistry;
+import com.huawei.hisi.workbench.intranet.IntranetSyncService;
+import java.util.List;
 
 class DebtItemSyncServiceTest {
 
@@ -36,7 +39,9 @@ class DebtItemSyncServiceTest {
     private DebtItemSyncService service(LogAnalysisRepository logs, AppLogConfigRepository configs,
                                         ArchDiagnosisSnapshotRepository snapshots, AgentEventRepository events,
                                         WorkbenchRepository repo) {
-        return new DebtItemSyncService(logs, configs, snapshots, events, repo, objectMapper, true);
+        // 内网源用零适配器的真实注册表：默认关闭,同步链路行为与之前完全一致
+        IntranetSyncService intranet = new IntranetSyncService(new IntranetPlatformRegistry(List.of()));
+        return new DebtItemSyncService(logs, configs, snapshots, events, repo, intranet, objectMapper, true);
     }
 
     // ──────────────────────────── 纯函数 ────────────────────────────
