@@ -3,11 +3,32 @@
     <header class="lq-pagehead">
       <div>
         <h1 class="lq-title">日志分析</h1>
-        <p class="lq-sub">日志检索、诊断报告与 AI 根因分析</p>
+        <p class="lq-sub">粘贴异常堆栈或检索日志，AI 定位根因并给出修复建议</p>
       </div>
     </header>
     <el-tabs v-model="activeTab" type="border-card">
       <el-tab-pane label="日志查询" name="query">
+        <!-- 粘贴堆栈直接分析:不依赖内网日志云,是离开 LogCloud 的用户进入诊断旅程的唯一入口 -->
+        <el-card shadow="never" class="paste-analyze-card">
+          <template #header>
+            <div class="dsl-builder-header">
+              <span>粘贴异常堆栈，直接分析根因</span>
+              <el-button type="primary" :loading="pasteAnalyzing" :disabled="!pasteStack.trim()" @click="handlePasteAnalyze">
+                <el-icon><Cpu /></el-icon>
+                开始分析
+              </el-button>
+            </div>
+          </template>
+          <el-input
+            v-model="pasteStack"
+            type="textarea"
+            :rows="6"
+            placeholder="把异常日志粘贴到这里（支持 Java 堆栈、Spring 报错、多行日志），会自动识别异常类型并用代码图谱定位根因"
+          />
+          <div v-if="parsedPreview" class="paste-preview">
+            识别到 <b>{{ parsedPreview.errorType }}</b><span v-if="parsedPreview.location"> · 位置 {{ parsedPreview.location }}</span>
+          </div>
+        </el-card>
         <el-card header="日志查询">
       <el-form :model="queryForm" label-width="100px">
         <el-row :gutter="20">
@@ -1566,6 +1587,45 @@ const shortText = (text: string | null, maxLen: number) => {
   return text.length > maxLen ? text.substring(0, maxLen) + '...' : text
 }
 
+// ── 粘贴堆栈直接分析(不依赖内网日志云) ──
+const pasteStack = ref('')
+const pasteAnalyzing = ref(false)
+const parsedPreview = computed(() => {
+  if (!pasteStack.value.trim()) return null
+  try {
+    const p = parseJavaErrorLog(pasteStack.value)
+    if (!p.parseSuccess || !p.errorType) return null
+    const first = p.stackFrames[0]
+    return { errorType: p.errorType, location: first ? `${first.className}.${first.methodName}:${first.lineNumber}` : '' }
+  } catch {
+    return null
+  }
+})
+
+const handlePasteAnalyze = async () => {
+  if (!pasteStack.value.trim()) return
+  pasteAnalyzing.value = true
+  try {
+    const parsed = parseJavaErrorLog(pasteStack.value)
+    await logAnalysisApi.analyze({
+      message: parsed.headerMessage || pasteStack.value.split('\n')[0],
+      stackTrace: pasteStack.value,
+      errorType: parsed.errorType || undefined,
+      traceId: parsed.traceId || undefined,
+    })
+    ElMessage.success('已提交分析，正在生成报告…')
+    pasteStack.value = ''
+    activeTab.value = 'reports'
+    // 列表加载后由 startProgressPolling 对 pending/processing 报告自动轮询
+    await loadReports()
+    startProgressPolling()
+  } catch (e: any) {
+    ElMessage.error(e?.response?.data?.message || e?.message || '提交分析失败')
+  } finally {
+    pasteAnalyzing.value = false
+  }
+}
+
 const handleQuery = async () => {
   loading.value = true
   try {
@@ -1655,6 +1715,12 @@ const showDetail = (row: LogEntry) => {
 </script>
 
 <style scoped>
+/* 粘贴堆栈分析卡片 */
+.paste-analyze-card { margin-bottom: 16px; }
+.paste-analyze-card :deep(.el-card__header) { padding: 10px 16px; }
+.paste-preview { margin-top: 8px; font-size: var(--fs-12); color: var(--color-text-muted); }
+.paste-preview b { color: var(--color-warn); font-family: var(--font-mono); }
+
 /* V3 页头 */
 .lq-pagehead { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 14px; }
 .lq-title { font-family: var(--font-display); font-size: var(--fs-20); font-weight: 600; line-height: 1.3; margin: 0; }
