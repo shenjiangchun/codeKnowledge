@@ -16,11 +16,6 @@ export const projectNameGroupApi = {
     return request.get('/project-name-group') as Promise<ProjectNameGroup[]>
   },
 
-  // 获取单个分组
-  getGroup(groupName: string): Promise<ProjectNameGroup> {
-    return request.get(`/project-name-group/${groupName}`) as Promise<ProjectNameGroup>
-  },
-
   // 创建或更新分组
   saveGroup(group: ProjectNameGroup): Promise<ProjectNameGroup> {
     return request.post('/project-name-group', group) as Promise<ProjectNameGroup>
