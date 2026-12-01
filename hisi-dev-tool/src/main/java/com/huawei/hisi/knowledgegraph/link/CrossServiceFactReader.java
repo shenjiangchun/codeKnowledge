@@ -38,25 +38,41 @@ public class CrossServiceFactReader {
 
     /** 提供方入口里参与匹配的那部分：HTTP（有动词和路径）、登记了契约的 RPC 入口、MQ 消费者。 */
     public List<Map<String, Object>> matchableEndpoints() {
+        return matchableEndpoints(List.of());
+    }
+
+    /**
+     * 同上，但限定提供方项目范围：{@code projectPaths} 非空时只取这些项目的入口
+     * （聚合项目范围：匹配只发生在范围内，范围外调用落 UNRESOLVED 占位边）。
+     */
+    public List<Map<String, Object>> matchableEndpoints(List<String> projectPaths) {
         String cypher = """
                 MATCH (e:EntryPoint)
-                WHERE (e.entryType = 'HTTP' AND e.path IS NOT NULL)
+                WHERE ($projectPaths = [] OR e.projectPath IN $projectPaths)
+                  AND ((e.entryType = 'HTTP' AND e.path IS NOT NULL)
                    OR (e.rpcSignature IS NOT NULL)
-                   OR (e.entryType = 'MQ_CONSUMER')
+                   OR (e.entryType = 'MQ_CONSUMER'))
                 RETURN e.projectPath AS projectPath, e.microService AS serviceName, e.entryType AS entryType,
                        e.entryId AS entryId, e.methodNodeId AS methodNodeId, e.httpMethod AS httpMethod,
                        e.path AS path, e.rpcSignature AS rpcSignature, e.rpcVersion AS rpcVersion,
                        e.rpcGroup AS rpcGroup, e.topic AS topic, e.entryKey AS entryKey,
                        e.interfaceDeclared AS interfaceDeclared
                 """;
-        return toList(neo4jClient.query(cypher).fetch().all());
+        return toList(neo4jClient.query(cypher).bind(projectPaths).to("projectPaths").fetch().all());
     }
 
     /** projectPath → 服务名（:Service 身份）。 */
     public List<Map<String, Object>> serviceNames() {
+        return serviceNames(List.of());
+    }
+
+    /** 同上，但限定项目范围。 */
+    public List<Map<String, Object>> serviceNames(List<String> projectPaths) {
         return toList(neo4jClient.query(
-                "MATCH (s:Service) WHERE s.serviceName IS NOT NULL RETURN s.projectPath AS projectPath, s.serviceName AS serviceName")
-                .fetch().all());
+                "MATCH (s:Service) WHERE s.serviceName IS NOT NULL "
+                + "AND ($projectPaths = [] OR s.projectPath IN $projectPaths) "
+                + "RETURN s.projectPath AS projectPath, s.serviceName AS serviceName")
+                .bind(projectPaths).to("projectPaths").fetch().all());
     }
 
     /** 边统计：协议 × 置信度。 */

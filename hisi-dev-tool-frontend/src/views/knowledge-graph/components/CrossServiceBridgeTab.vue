@@ -265,7 +265,8 @@ async function loadRemoteEdges(): Promise<void> {
 async function relinkNow(): Promise<void> {
   relinking.value = true
   try {
-    const r = (await knowledgeGraphApi.relinkCrossService()) as unknown as Record<string, unknown>
+    // 聚合项目范围：传在看项目,重算只发生在范围内(范围外目标落 UNRESOLVED)
+    const r = (await knowledgeGraphApi.relinkCrossService(props.projectPaths ?? [])) as unknown as Record<string, unknown>
     const byConf = (r.byConfidence ?? {}) as Record<string, number>
     ElMessage.success(
       `重算完成：匹配 ${String(r.matched ?? 0)} 条，未解析 ${String(r.unresolved ?? 0)} 条` +

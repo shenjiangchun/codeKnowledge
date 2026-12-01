@@ -26,10 +26,17 @@ public class FrontendBackendLinkController {
     private final FrontendBackendLinkScheduler scheduler;
     private final FrontendBackendFactReader factReader;
 
-    /** 全局重算（同步执行，返回匹配结果摘要）。 */
+    /**
+     * 重算（同步执行，返回匹配结果摘要）。
+     * 传 projectPaths = 聚合项目范围（前端调用方与后端入口都限定在范围内，范围外目标落 UNRESOLVED）；
+     * 不传 = 全局（旧行为，0 点 cron 同口径）。
+     */
     @PostMapping("/relink")
-    public ApiResponse<Map<String, Object>> relink() {
-        return ApiResponse.success(scheduler.relinkAll("manual"));
+    public ApiResponse<Map<String, Object>> relink(
+            @RequestParam(required = false) String projectPath,
+            @RequestParam(required = false) List<String> projectPaths) {
+        List<String> scope = ProjectPathResolver.resolve(projectPath, projectPaths);
+        return ApiResponse.success(scheduler.relinkAll("manual", scope));
     }
 
     /** 边统计：置信度分布。 */

@@ -10,10 +10,8 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -46,8 +44,8 @@ public class CrossServiceLinkScheduler {
     private boolean enabled;
 
     private final AtomicBoolean running = new AtomicBoolean(false);
-    /** 全局重算进行时错过局部重连的项目，全局跑完后补。 */
-    private final Set<String> pending = new LinkedHashSet<>();
+    /** 全局重算进行时错过局部重连的项目 → 用户聚合范围（null=无范围,旧行为）。全局跑完后补。 */
+    private final Map<String, List<String>> pending = new java.util.LinkedHashMap<>();
 
     public CrossServiceLinkScheduler(CrossServiceLinker linker, CrossServiceFactReader factReader,
                                      GenerationTaskRepository taskRepository,
@@ -74,23 +72,39 @@ public class CrossServiceLinkScheduler {
      * 两种都对不上的（比如 Feign name 与 spring.application.name 不同名）留给 0 点全局重算。
      */
     public void relinkFor(String projectPath) {
+        relinkFor(projectPath, null);
+    }
+
+    /**
+     * 某个项目建图/刷新完成后调用。
+     *
+     * <p>{@code userScope} 为空时保持旧行为：重算 [project + 指向它的调用方] 作调用方的边，提供方=全部。
+     * 非空时（聚合项目范围）：调用方 = ([project + 指向它的调用方] ∩ userScope)，提供方 = userScope，
+     * 匹配只发生在聚合项目内，范围外目标落 UNRESOLVED 占位边。</p>
+     */
+    public void relinkFor(String projectPath, List<String> userScope) {
         if (!enabled || projectPath == null || projectPath.isBlank()) return;
         // 局部重算同样是先删后写，和别的重算不能并行：占到位就跑，占不到就排队
         if (running.compareAndSet(false, true)) {
             try {
-                relinkProjects(projectPath);
+                relinkProjects(projectPath, userScope);
             } catch (Exception e) {
                 log.warn("[XService] {} 局部重连失败（不影响构建结果，0 点会补）: {}", projectPath, e.getMessage(), e);
             } finally {
                 releaseAndDrain();
             }
         } else {
-            enqueue(projectPath);
+            enqueue(projectPath, userScope);
         }
     }
 
     /** 全局重算（手动触发入口也走这里）。 */
     public Map<String, Object> relinkAll(String trigger) {
+        return relinkAll(trigger, null);
+    }
+
+    /** 全局或范围重算：{@code scope} 非空时两端都限定在聚合项目范围内。 */
+    public Map<String, Object> relinkAll(String trigger, List<String> scope) {
         if (!running.compareAndSet(false, true)) {
             return Map.of("status", "RUNNING", "message", "有一轮跨服务重算在进行，请稍后再试");
         }
@@ -100,7 +114,7 @@ public class CrossServiceLinkScheduler {
                     .taskType(TASK_TYPE).projectPath(ALL_PROJECTS).status("RUNNING").progress(0)
                     .startedAt(System.currentTimeMillis() / 1000).createdAt(System.currentTimeMillis() / 1000)
                     .build());
-            CrossServiceLinker.Result r = linker.relink(null);
+            CrossServiceLinker.Result r = linker.relink(scope, scope);
             int services = 0;
             try {
                 services = (int) serviceNodeRepository.count();
@@ -136,9 +150,9 @@ public class CrossServiceLinkScheduler {
         return running.get();
     }
 
-    private void enqueue(String projectPath) {
+    private void enqueue(String projectPath, List<String> userScope) {
         synchronized (pending) {
-            pending.add(projectPath);
+            pending.put(projectPath, userScope);
         }
         log.info("[XService] 有一轮重算在进行，{} 的局部重连排到这一轮之后", projectPath);
     }
@@ -150,22 +164,22 @@ public class CrossServiceLinkScheduler {
     private void releaseAndDrain() {
         running.set(false);
         while (true) {
-            List<String> todo;
+            Map<String, List<String>> todo;
             // 锁只在换队列时持有：补做要查库，不能让并发的 enqueue 卡在锁上
             synchronized (pending) {
                 if (pending.isEmpty()) return;
-                todo = new java.util.ArrayList<>(pending);
+                todo = new java.util.LinkedHashMap<>(pending);
                 pending.clear();
             }
-            for (String project : todo) {
+            for (Map.Entry<String, List<String>> e : todo.entrySet()) {
                 if (!running.compareAndSet(false, true)) {
-                    enqueue(project);
+                    enqueue(e.getKey(), e.getValue());
                     continue;
                 }
                 try {
-                    relinkProjects(project);
-                } catch (Exception e) {
-                    log.warn("[XService] {} 补做局部重连失败（0 点会补）: {}", project, e.getMessage(), e);
+                    relinkProjects(e.getKey(), e.getValue());
+                } catch (Exception ex) {
+                    log.warn("[XService] {} 补做局部重连失败（0 点会补）: {}", e.getKey(), ex.getMessage(), ex);
                 } finally {
                     running.set(false);
                 }
@@ -173,19 +187,26 @@ public class CrossServiceLinkScheduler {
         }
     }
 
-    /** {@code project} 自己 + 指向它的调用方，作为一组局部重算。 */
-    private void relinkProjects(String project) {
-        List<String> scope = new java.util.ArrayList<>();
-        scope.add(project);
+    /**
+     * {@code project} 自己 + 指向它的调用方，作为一组局部重算。
+     * {@code userScope} 非空时：调用方 ∩ userScope，提供方 = userScope。
+     */
+    private void relinkProjects(String project, List<String> userScope) {
+        List<String> callers = new java.util.ArrayList<>();
+        callers.add(project);
         try {
             factReader.callerProjectsTargeting(project).stream()
-                    .filter(p -> !p.equals(project) && !scope.contains(p))
-                    .forEach(scope::add);
+                    .filter(p -> !p.equals(project) && !callers.contains(p))
+                    .forEach(callers::add);
         } catch (Exception e) {
             log.warn("[XService] 查找指向 {} 的调用方失败，只重算它自己的边: {}", project, e.getMessage());
         }
-        CrossServiceLinker.Result r = linker.relink(scope);
-        log.info("[XService] 局部重连完成: callers={} matched={} unresolved={} degraded={}",
-                scope, r.matched(), r.unresolved(), r.degraded());
+        boolean scoped = userScope != null && !userScope.isEmpty();
+        if (scoped) {
+            callers.removeIf(p -> !userScope.contains(p));
+        }
+        CrossServiceLinker.Result r = linker.relink(callers, scoped ? userScope : null);
+        log.info("[XService] 局部重连完成: callers={} providers={} matched={} unresolved={} degraded={}",
+                callers, scoped ? userScope : "all", r.matched(), r.unresolved(), r.degraded());
     }
 }

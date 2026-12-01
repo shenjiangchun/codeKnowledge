@@ -597,9 +597,15 @@ export const knowledgeGraphApi = {
     )
   },
 
-  /** 手动触发一次全局重算（平时 0 点自动跑、项目建图后局部重连，不需要人工触发） */
-  relinkCrossService() {
-    return request.post<Record<string, unknown>>('/knowledge-graph/cross-service/relink', null)
+  /**
+   * 手动触发一次重算（平时 0 点自动跑、项目建图后局部重连，不需要人工触发）。
+   * 传 projectPaths = 聚合项目范围：调用方与提供方都限定在范围内，范围外目标落 UNRESOLVED；
+   * 不传 = 全局（旧行为）。
+   */
+  relinkCrossService(projectPaths?: string[]) {
+    return request.post<Record<string, unknown>>('/knowledge-graph/cross-service/relink', null, {
+      params: projectPaths && projectPaths.length > 0 ? { projectPaths } : {}
+    })
   },
 
   // ============================================================
@@ -618,9 +624,15 @@ export const knowledgeGraphApi = {
     return request.get<Array<{ confidence: string; count: number }>>('/knowledge-graph/frontend-backend/stats')
   },
 
-  /** 手动全局重算（平时 0 点自动跑、建图后局部重连） */
-  relinkFrontendBackend() {
-    return request.post<Record<string, unknown>>('/knowledge-graph/frontend-backend/relink', null)
+  /**
+   * 手动重算（平时 0 点自动跑、建图后局部重连）。
+   * 传 projectPaths = 聚合项目范围：前端调用方与后端入口都限定在范围内，范围外目标落 UNRESOLVED；
+   * 不传 = 全局（旧行为）。
+   */
+  relinkFrontendBackend(projectPaths?: string[]) {
+    return request.post<Record<string, unknown>>('/knowledge-graph/frontend-backend/relink', null, {
+      params: projectPaths && projectPaths.length > 0 ? { projectPaths } : {}
+    })
   },
 
   /** 服务拓扑：有跨服务弱依赖边时是微服务粒度，否则退回按类名聚合 */

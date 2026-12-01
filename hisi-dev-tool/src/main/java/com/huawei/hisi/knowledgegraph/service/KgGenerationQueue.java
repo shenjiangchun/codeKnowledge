@@ -75,7 +75,7 @@ public class KgGenerationQueue {
 
     record QueueItem(String projectPath, List<String> excludePaths, Long taskId,
                      boolean incremental, boolean generateVector, boolean generateArchitecture,
-                     BuildMode buildMode) {}
+                     BuildMode buildMode, List<String> linkScope) {}
 
     // ==================== 生命周期 ====================
 
@@ -144,6 +144,13 @@ public class KgGenerationQueue {
     public KnowledgeGraphTask enqueue(String rawProjectPath, List<String> excludePaths,
                                       boolean generateVector, boolean generateArchitecture,
                                       BuildMode buildMode) {
+        return enqueueInternal(rawProjectPath, excludePaths, generateVector, generateArchitecture, buildMode, false, null);
+    }
+
+    /** 同 enqueue，但携带聚合项目范围（批量建图时传入，完成钩子用它做范围内重连）。 */
+    private KnowledgeGraphTask enqueueInternal(String rawProjectPath, List<String> excludePaths,
+                                               boolean generateVector, boolean generateArchitecture,
+                                               BuildMode buildMode, boolean incremental, List<String> linkScope) {
         String projectPath = KnowledgeGraphCommonUtils.normalizePath(rawProjectPath);
 
         // 前置校验
@@ -174,7 +181,7 @@ public class KgGenerationQueue {
                 .build();
         genTask = taskRepository.insert(genTask);
 
-        queue.offer(new QueueItem(projectPath, excludePaths, genTask.getId(), false, generateVector, generateArchitecture, buildMode));
+        queue.offer(new QueueItem(projectPath, excludePaths, genTask.getId(), incremental, generateVector, generateArchitecture, buildMode, linkScope));
         log.info("[KG Queue] Enqueued: projectPath={}, taskId={}, queueSize={}",
                 projectPath, genTask.getId(), queue.size());
 
@@ -187,28 +194,7 @@ public class KgGenerationQueue {
      * @return 创建的 KG 任务（PENDING 状态）
      */
     public KnowledgeGraphTask enqueueIncremental(String rawProjectPath) {
-        String projectPath = KnowledgeGraphCommonUtils.normalizePath(rawProjectPath);
-        validateProjectPath(projectPath);
-
-        if (projectPath.equals(currentProcessing.get())) {
-            throw new IllegalStateException("该项目正在生成中: " + projectPath);
-        }
-        if (isInQueue(projectPath)) {
-            throw new IllegalStateException("该项目已在队列中等待: " + projectPath);
-        }
-
-        GenerationTask genTask = GenerationTask.builder()
-                .taskType(KG_TASK_TYPE)
-                .projectPath(projectPath)
-                .status("PENDING")
-                .build();
-        genTask = taskRepository.insert(genTask);
-
-        queue.offer(new QueueItem(projectPath, null, genTask.getId(), true, true, true, BuildMode.INCREMENTAL));
-        log.info("[KG Queue] Enqueued incremental: projectPath={}, taskId={}, queueSize={}",
-                projectPath, genTask.getId(), queue.size());
-
-        return toKnowledgeGraphTask(genTask);
+        return enqueueInternal(rawProjectPath, null, true, true, BuildMode.INCREMENTAL, true, null);
     }
 
     /**
@@ -231,16 +217,22 @@ public class KgGenerationQueue {
 
     /**
      * 批量入队，可指定是否生成语义向量、是否运行架构现状聚合。
+     * 批次的全部项目作为「聚合项目范围」（linkScope）写进每个队列项：
+     * 每个项目建图完成后，跨服务/前后端重连都只在该范围内匹配（范围外目标落 UNRESOLVED）。
      */
     public List<KnowledgeGraphTask> enqueueBatch(List<String> rawProjectPaths, List<String> excludePaths,
                                                  boolean generateVector, boolean generateArchitecture,
                                                  BuildMode buildMode) {
         List<KnowledgeGraphTask> tasks = new ArrayList<>();
         List<String> skipped = new ArrayList<>();
+        List<String> linkScope = rawProjectPaths.stream()
+                .map(KnowledgeGraphCommonUtils::normalizePath)
+                .distinct()
+                .toList();
 
         for (String rawPath : rawProjectPaths) {
             try {
-                tasks.add(enqueue(rawPath, excludePaths, generateVector, generateArchitecture, buildMode));
+                tasks.add(enqueueInternal(rawPath, excludePaths, generateVector, generateArchitecture, buildMode, false, linkScope));
             } catch (Exception e) {
                 log.warn("[KG Queue] Skip enqueue: projectPath={}, reason={}", rawPath, e.getMessage());
                 skipped.add(rawPath + ": " + e.getMessage());
@@ -356,14 +348,15 @@ public class KgGenerationQueue {
                 item.incremental() ? "Incremental" : "KG", item.projectPath(), kgTime);
 
         // 跨服务弱依赖边：这个项目的出站调用/入口变了，立刻重算它发出去的跨服务边（不等 0 点）
+        // 批量建图时带聚合项目范围：调用方与提供方都限定在批次范围内
         try {
-            crossServiceLinkScheduler.relinkFor(item.projectPath());
+            crossServiceLinkScheduler.relinkFor(item.projectPath(), item.linkScope());
         } catch (Exception e) {
             log.warn("[KG Queue] 跨服务局部重连异常（不阻断，0 点任务会补）: {}", e.getMessage());
         }
-        // 前端 → 后端跨层边：后端入口变了，全部前端的边都要重算（不等 0 点）
+        // 前端 → 后端跨层边：后端入口变了，全部前端的边都要重算（不等 0 点）；带范围时两端都限在范围内
         try {
-            frontendBackendLinkScheduler.relinkFor(item.projectPath());
+            frontendBackendLinkScheduler.relinkFor(item.projectPath(), item.linkScope());
         } catch (Exception e) {
             log.warn("[KG Queue] 前后端跨层重连异常（不阻断，0 点任务会补）: {}", e.getMessage());
         }
@@ -398,7 +391,7 @@ public class KgGenerationQueue {
                 item.projectPath(), System.currentTimeMillis() - startTime);
 
         try {
-            frontendBackendLinkScheduler.relinkFor(item.projectPath());
+            frontendBackendLinkScheduler.relinkFor(item.projectPath(), item.linkScope());
         } catch (Exception e) {
             log.warn("[KG Queue] 前端跨层重连异常（不阻断，0 点任务会补）: {}", e.getMessage());
         }

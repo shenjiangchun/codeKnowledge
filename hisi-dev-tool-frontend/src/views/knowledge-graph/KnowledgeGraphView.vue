@@ -1247,7 +1247,8 @@ const relinkingFb = ref(false)
 const relinkFrontendBackend = async () => {
   relinkingFb.value = true
   try {
-    const resp = await knowledgeGraphApi.relinkFrontendBackend()
+    // 聚合项目范围：传在看项目,重算只发生在范围内(范围外目标落 UNRESOLVED)
+    const resp = await knowledgeGraphApi.relinkFrontendBackend(projectPaths.value)
     const data = resp as unknown as Record<string, unknown>
     const byConfidence = (data.byConfidence ?? {}) as Record<string, number>
     ElMessage.success(

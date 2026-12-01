@@ -38,15 +38,24 @@ public class FrontendBackendLinker {
                          Map<String, Integer> byConfidence) {
     }
 
-    /** 全局或按前端项目范围重算。 */
+    /**
+     * 重算前端→后端跨层弱依赖边。
+     *
+     * <ul>
+     *   <li>{@code onlyFrontendProjects} 非空时只重算这些前端项目的调用（建图后的局部重算）；为空时全局。</li>
+     *   <li>{@code providerScope} 非空时后端入口只取这些项目（聚合项目范围：匹配只发生在范围内，
+     *       范围外目标落 UNRESOLVED 占位边）；为空时后端入口=全部（旧行为）。</li>
+     * </ul>
+     */
     @Transactional(transactionManager = "neo4jTransactionManager")
-    public Result relink(List<String> onlyFrontendProjects) {
+    public Result relink(List<String> onlyFrontendProjects, List<String> providerScope) {
         boolean global = onlyFrontendProjects == null || onlyFrontendProjects.isEmpty();
+        List<String> providers = providerScope == null ? List.of() : providerScope;
         List<Map<String, Object>> clients;
         List<Map<String, Object>> entries;
         try {
             clients = factReader.apiClients(global ? List.of() : onlyFrontendProjects);
-            entries = factReader.httpEntryPoints();
+            entries = factReader.httpEntryPoints(providers);
         } catch (Exception e) {
             throw new IllegalStateException("读取前后端事实失败: " + e.getMessage(), e);
         }

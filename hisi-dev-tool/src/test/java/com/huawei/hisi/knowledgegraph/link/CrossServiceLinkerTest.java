@@ -45,7 +45,7 @@ class CrossServiceLinkerTest {
         reader = mock(CrossServiceFactReader.class);
         repo = mock(Neo4jRemoteCallRepository.class);
         linker = new CrossServiceLinker(reader, repo);
-        when(reader.serviceNames()).thenReturn(List.of(
+        when(reader.serviceNames(anyList())).thenReturn(List.of(
                 row("projectPath", USER, "serviceName", "user-service"),
                 row("projectPath", ORDER, "serviceName", "order-service")));
         when(reader.remoteCallStats()).thenReturn(List.of(row("count", 3L)));
@@ -75,7 +75,7 @@ class CrossServiceLinkerTest {
                 outbound(CALLER, "HTTP", null, "getForObject", null, "user-service", "GET", "/uc/users/{}", "39")));
         existing(List.of(CALLER, CALLEE));
 
-        CrossServiceLinker.Result r = linker.relink(null);
+        CrossServiceLinker.Result r = linker.relink(null, null);
 
         assertEquals(2, r.matched());
         assertEquals(2, resolvedRows.size(), "Feign EXACT 与 HTTP INFERRED 是两条边");
@@ -95,7 +95,7 @@ class CrossServiceLinkerTest {
         outbounds(List.of(outbound(CALLER, "FEIGN", "com.demo.api.UserApi", "getUser", "java.lang.Long", "user-service", null, null, "30")));
         existing(List.of(CALLER)); // 目标方法节点不存在
 
-        CrossServiceLinker.Result r = linker.relink(List.of(ORDER));
+        CrossServiceLinker.Result r = linker.relink(List.of(ORDER), null);
 
         assertEquals(0, r.matched());
         assertEquals(1, r.unresolved());
@@ -115,7 +115,7 @@ class CrossServiceLinkerTest {
         outbounds(List.of(outbound(CALLER, "HTTP", null, "getForObject", null, "user-service", "GET", "/x/{}", "39")));
         existing(List.of()); // 调用方不存在
 
-        CrossServiceLinker.Result r = linker.relink(null);
+        CrossServiceLinker.Result r = linker.relink(null, null);
 
         assertEquals(0, r.matched());
         assertEquals(0, r.unresolved());
@@ -137,7 +137,7 @@ class CrossServiceLinkerTest {
                 outbound(CALLER, "FEIGN", "com.demo.order.feign.StockClient", "getUser", "java.lang.Long", "user-service", "GET", "/uc/users/{}", "30")));
         existing(List.of(CALLER, CALLEE));
 
-        linker.relink(null);
+        linker.relink(null, null);
 
         assertEquals(1, resolvedRows.size());
         assertEquals("EXACT", resolvedRows.get(0).get("confidence"));
@@ -151,7 +151,7 @@ class CrossServiceLinkerTest {
         existing(List.of(CALLER, CALLEE));
         shortfall = 1;
 
-        IllegalStateException e = assertThrows(IllegalStateException.class, () -> linker.relink(null));
+        IllegalStateException e = assertThrows(IllegalStateException.class, () -> linker.relink(null, null));
         assertTrue(e.getMessage().contains("resolved 0/1"), e.getMessage());
     }
 
@@ -165,17 +165,39 @@ class CrossServiceLinkerTest {
         outbounds(List.of(outbound(CALLER, "HTTP", null, "getForObject", null, "user-svc", "GET", "/users/{}", "39")));
         existing(List.of(CALLER));
 
-        CrossServiceLinker.Result r = linker.relink(null);
+        CrossServiceLinker.Result r = linker.relink(null, null);
 
         assertEquals(0, r.matched(), "接口上的映射不是端点，不得被按路径推定成目标");
         assertEquals(1, r.unresolved());
         assertTrue(resolvedRows.isEmpty());
     }
 
+    @Test
+    @DisplayName("聚合项目范围：提供方入口只读范围内项目；范围外目标落 UNRESOLVED 占位边")
+    void scopedRelink_restrictsProvidersAndFallsBackToUnresolved() {
+        // 范围 = [ORDER]（调用方自身），提供方 USER 在范围外
+        endpoints(List.of(endpoint(USER, "user-service", CALLEE, "HTTP", "GET", "/uc/users/{}", null)));
+        outbounds(List.of(outbound(CALLER, "HTTP", null, "getForObject", null, "user-service", "GET", "/uc/users/{}", "39")));
+        existing(List.of(CALLER));
+
+        // providerScope=[ORDER] 时,USER 的入口不在范围内 → 匹配 0,落占位边
+        when(reader.matchableEndpoints(List.of(ORDER))).thenReturn(List.of());
+        when(reader.serviceNames(List.of(ORDER))).thenReturn(
+                List.of(row("projectPath", ORDER, "serviceName", "order-service")));
+
+        CrossServiceLinker.Result r = linker.relink(List.of(ORDER), List.of(ORDER));
+
+        assertEquals(0, r.matched());
+        assertEquals(1, r.unresolved(), "范围外目标不匹配,落 UNRESOLVED 占位边");
+        verify(reader).matchableEndpoints(List.of(ORDER));
+        verify(reader).serviceNames(List.of(ORDER));
+        verify(repo).deleteByCallerProjects(List.of(ORDER));
+    }
+
     // ── 夹具 ──
 
     void endpoints(List<Map<String, Object>> rows) {
-        when(reader.matchableEndpoints()).thenReturn(rows);
+        when(reader.matchableEndpoints(anyList())).thenReturn(rows);
     }
 
     void outbounds(List<Map<String, Object>> rows) {

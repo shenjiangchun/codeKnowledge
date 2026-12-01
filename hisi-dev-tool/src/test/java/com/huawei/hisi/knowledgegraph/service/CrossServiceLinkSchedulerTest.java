@@ -53,7 +53,7 @@ class CrossServiceLinkSchedulerTest {
         byConfidence.put("EXACT", 3);
         byConfidence.put("INFERRED", 1);
         byConfidence.put("UNRESOLVED", 1);
-        when(linker.relink(null)).thenReturn(new CrossServiceLinker.Result(4, 1, 0, 0, 5, byConfidence));
+        when(linker.relink(null, null)).thenReturn(new CrossServiceLinker.Result(4, 1, 0, 0, 5, byConfidence));
 
         Map<String, Object> r = scheduler.relinkAll("manual");
 
@@ -74,7 +74,7 @@ class CrossServiceLinkSchedulerTest {
     void failedTaskIsMarkedFailed() {
         GenerationTask task = GenerationTask.builder().taskType(CrossServiceLinkScheduler.TASK_TYPE).status("RUNNING").build();
         when(taskRepository.insert(any(GenerationTask.class))).thenReturn(task);
-        when(linker.relink(null)).thenThrow(new IllegalStateException("读取出站调用失败: boom"));
+        when(linker.relink(null, null)).thenThrow(new IllegalStateException("读取出站调用失败: boom"));
 
         Map<String, Object> r = scheduler.relinkAll("schedule");
 

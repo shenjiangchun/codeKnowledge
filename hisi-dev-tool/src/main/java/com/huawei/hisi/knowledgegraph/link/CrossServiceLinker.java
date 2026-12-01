@@ -44,13 +44,19 @@ public class CrossServiceLinker {
     }
 
     /**
-     * 重算跨服务弱依赖边：出站调用 × 所有已建图项目的提供方入口。
-     * {@code onlyCallerProjects} 非空时只重算这些项目作为调用方的边（增量刷新后的局部重算）；
-     * 为空时全局重算。
+     * 重算跨服务弱依赖边。
+     *
+     * <ul>
+     *   <li>{@code onlyCallerProjects} 非空时只重算这些项目作为调用方的边（增量刷新后的局部重算）；
+     *       为空时全局重算（调用方=全部）。</li>
+     *   <li>{@code providerScope} 非空时提供方入口/服务身份只取这些项目（聚合项目范围：
+     *       匹配只发生在范围内，范围外目标落 UNRESOLVED 占位边）；为空时提供方=全部（旧行为）。</li>
+     * </ul>
      */
     @Transactional(transactionManager = "neo4jTransactionManager")
-    public Result relink(List<String> onlyCallerProjects) {
+    public Result relink(List<String> onlyCallerProjects, List<String> providerScope) {
         boolean global = onlyCallerProjects == null || onlyCallerProjects.isEmpty();
+        List<String> providers = providerScope == null ? List.of() : providerScope;
         List<Map<String, Object>> outbounds;
         try {
             outbounds = factReader.outboundCalls(global ? List.of() : onlyCallerProjects);
@@ -59,11 +65,11 @@ public class CrossServiceLinker {
         }
         List<Endpoint> endpoints;
         try {
-            endpoints = loadEndpoints();
+            endpoints = loadEndpoints(providers);
         } catch (Exception e) {
             throw new IllegalStateException("读取提供方入口失败: " + e.getMessage(), e);
         }
-        Map<String, String> services = loadServices();
+        Map<String, String> services = loadServices(providers);
         CrossServiceMatcher.Outcome outcome = CrossServiceMatcher.matchWithOutcome(outbounds, endpoints, services);
         List<Match> matches = outcome.matches();
         int[] hits = outcome.hitCountPerOutbound();
@@ -135,9 +141,10 @@ public class CrossServiceLinker {
         return new Result(resolvedRows.size(), unresolvedRows.size(), degraded, stale, (int) deleted, byConfidence);
     }
 
-    private List<Endpoint> loadEndpoints() {
+    /** 提供方入口：全局重算读全部；范围重算只读范围内的项目（匹配范围=聚合项目）。 */
+    private List<Endpoint> loadEndpoints(List<String> projectScope) {
         List<Endpoint> endpoints = new ArrayList<>();
-        for (Map<String, Object> row : factReader.matchableEndpoints()) {
+        for (Map<String, Object> row : factReader.matchableEndpoints(projectScope)) {
             // 映射声明在接口上的 HTTP 入口（共享 API 的写法）只是契约，接口所在的模块不提供 HTTP 服务：
             // 不当成提供方参与匹配，否则纯 API 包会被「按路径推定」误认成目标
             if (Boolean.TRUE.equals(row.get("interfaceDeclared"))) continue;
@@ -152,9 +159,9 @@ public class CrossServiceLinker {
         return endpoints;
     }
 
-    private Map<String, String> loadServices() {
+    private Map<String, String> loadServices(List<String> projectScope) {
         Map<String, String> services = new HashMap<>();
-        factReader.serviceNames().forEach(r -> services.put(str(r.get("projectPath")), str(r.get("serviceName"))));
+        factReader.serviceNames(projectScope).forEach(r -> services.put(str(r.get("projectPath")), str(r.get("serviceName"))));
         return services;
     }
 

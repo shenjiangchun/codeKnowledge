@@ -25,10 +25,17 @@ public class CrossServiceLinkController {
     private final CrossServiceLinkScheduler scheduler;
     private final com.huawei.hisi.knowledgegraph.link.CrossServiceFactReader factReader;
 
-    /** 全局重算（同步执行，返回匹配结果摘要）。 */
+    /**
+     * 重算（同步执行，返回匹配结果摘要）。
+     * 传 projectPaths = 聚合项目范围（调用方与提供方都限定在范围内，范围外目标落 UNRESOLVED）；
+     * 不传 = 全局（旧行为，0 点 cron 同口径）。
+     */
     @PostMapping("/relink")
-    public ApiResponse<Map<String, Object>> relink() {
-        return ApiResponse.success(scheduler.relinkAll("manual"));
+    public ApiResponse<Map<String, Object>> relink(
+            @RequestParam(required = false) String projectPath,
+            @RequestParam(required = false) List<String> projectPaths) {
+        List<String> scope = ProjectPathResolver.resolve(projectPath, projectPaths);
+        return ApiResponse.success(scheduler.relinkAll("manual", scope));
     }
 
     /** 按协议 × 置信度的边统计。 */
