@@ -112,12 +112,21 @@ public class ReActSession {
 
     /** 修正提示：带着具体的契约问题，在上一份输出基础上只修格式，不重查。 */
     static String repairPrompt(String previousOutput, String problem) {
+        String prev = previousOutput == null ? "" : previousOutput.trim();
+        // 上一份输出为空或被截断（stop=length）时，没有可修的基础：让模型按系统提示词直接重出完整 JSON
+        if (prev.isEmpty()) {
+            return "你上一次的回答没有产出可用的输出。\n问题：" + problem + "\n\n"
+                    + "请重新输出，要求：\n"
+                    + "1. 只输出一个 JSON 对象，字段与系统提示词里的 schema 逐项一致；\n"
+                    + "2. 不要调用任何工具，不要输出 JSON 以外的任何文字、说明或标记；\n"
+                    + "3. 基于已有的查证结论直接给出最终答案，不要重新查证。";
+        }
         return "你上一次的输出没有通过契约校验。\n问题：" + problem + "\n\n"
                 + "请在上一份输出基础上修正后重新输出，要求：\n"
                 + "1. 只输出一个 JSON 对象，字段与系统提示词里的 schema 逐项一致；\n"
                 + "2. 不要调用任何工具，不要输出 JSON 以外的任何文字、说明或标记；\n"
                 + "3. 不改变已经得出的结论，只修格式与不符的字段。\n\n"
-                + "上一份输出：\n" + previousOutput;
+                + "上一份输出：\n" + prev;
     }
 
     /** 正文里第一个能解析成 JSON 对象的片段（最外层优先）；整段都不是时返回 null。 */
