@@ -75,7 +75,9 @@ public class PiReActAgentNode extends com.huawei.hisi.workflow.nodes.ArchReActAg
         }
 
         String systemPrompt = piSystemPrompt(diagrams, projectPaths);
-        String userPrompt = userPrompt(evidencePack, List.of());
+        // 全量证据包落盘、只把索引清单送进上下文：细节由 agent 按需用工具拉取（上下文超限的根治手段）
+        String fullEvidenceFile = archiveFullEvidence(workdir, sessionId, evidencePack);
+        String userPrompt = userPrompt(evidencePack, List.of(), fullEvidenceFile);
         sink.emit("pi 会话启动：按只读清单查证中…");
 
         AgentRegistry.ReactAgent agent = AgentRegistry.agent(AGENT_KEY).orElseThrow();
@@ -129,6 +131,21 @@ public class PiReActAgentNode extends com.huawei.hisi.workflow.nodes.ArchReActAg
         return value instanceof Number n ? n.longValue() : 0L;
     }
 
+    /** 全量证据包落盘（项目目录 .hisi-devtool/arch-evidence/），返回绝对路径供 read 工具回看。 */
+    private String archiveFullEvidence(Path workdir, String sessionId, Map<?, ?> evidencePack) {
+        try {
+            Path dir = workdir.resolve(".hisi-devtool").resolve("arch-evidence");
+            Files.createDirectories(dir);
+            Path file = dir.resolve(sessionId + ".json");
+            Files.writeString(file, new com.fasterxml.jackson.databind.ObjectMapper()
+                    .writerWithDefaultPrettyPrinter().writeValueAsString(evidencePack));
+            return file.toAbsolutePath().toString();
+        } catch (Exception e) {
+            log.warn("[PiReActAgentNode] 证据包落盘失败(不影响分析,清单仍可用): {}", e.getMessage());
+            return null;
+        }
+    }
+
     /** pi 模式系统提示词：查证规则与父类一致，协议改为自由工具调用 + 最终 JSON。 */
     private String piSystemPrompt(List<Map<String, Object>> diagrams, List<String> projectPaths) {
         StringBuilder sb = new StringBuilder(super.systemPrompt(diagrams));
@@ -138,8 +155,13 @@ public class PiReActAgentNode extends com.huawei.hisi.workflow.nodes.ArchReActAg
                 .append(String.join("、", projectPaths)).append("。\n")
                 .append("最后一步：只输出一个 JSON 对象，形如 {\"thought\":\"<一句话说明结论依据>\",\"final_answer\":{...}}，")
                 .append("final_answer 与上面 schema 一致；不要输出其他文字、不要加代码围栏。\n")
-                .append("查证原则：先看 evidencePack 里的证据，只对拿不准的候选问题调工具抽查，")
+                .append("查证原则：先看 evidenceManifest 里的问题索引，只对拿不准的候选问题调工具抽查，")
                 .append("不要逐条调用；工具返回 scannedFileCount=0 时不得判 false_positive。\n")
+                .append("evidenceManifest 只是索引清单：healthScore/grade/kpi + issueIndex(每条 ref/severity/source/标题/定位线索) + cycleClasses。\n")
+                .append("清单里没有的细节一律用只读工具现查：环/邻域用 class_ego_net(按包名)、模块健康用 dashboard/dsm/package_cycles、")
+                .append("方法级用 method_by_class/method_detail/upstream/root_entries、实现类外泄用 implementations/injection_scan、源码核对用 grep_source。\n")
+                .append("fullEvidenceFile 是完整证据包的 JSON 文件路径：只有索引给不出判定依据时才用 read 工具分段查看它，")
+                .append("不要一次性读整个文件。\n")
                 .append("输入经过上下文预算：过长的列表带 _truncated 标记（说明还有多少条没展示），")
                 .append("_contextNotice 给出完整原文的保存路径；被截掉的部分不要当作不存在，必要时用 read 工具分段查看。\n")
                 .append("evidence_appendix 是字符串字段（把证据附录写成一段文字），不要给成对象或数组。");
