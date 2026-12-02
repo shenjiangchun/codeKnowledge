@@ -4,25 +4,33 @@ import com.huawei.hisi.mergeanalysis.model.DiffResult;
 import lombok.extern.slf4j.Slf4j;
 import org.eclipse.jgit.api.Git;
 import org.eclipse.jgit.api.ListBranchCommand;
+import org.eclipse.jgit.api.Status;
 import org.eclipse.jgit.diff.DiffEntry;
 import org.eclipse.jgit.diff.DiffFormatter;
 import org.eclipse.jgit.lib.ObjectId;
+import org.eclipse.jgit.lib.ObjectReader;
 import org.eclipse.jgit.lib.Ref;
 import org.eclipse.jgit.lib.Repository;
 import org.eclipse.jgit.revwalk.RevCommit;
 import org.eclipse.jgit.revwalk.RevTree;
 import org.eclipse.jgit.revwalk.RevWalk;
+import org.eclipse.jgit.storage.file.FileRepositoryBuilder;
+import org.eclipse.jgit.treewalk.CanonicalTreeParser;
+import org.eclipse.jgit.treewalk.FileTreeIterator;
 import org.springframework.stereotype.Service;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.stream.Stream;
 
 @Service
 @Slf4j
@@ -136,6 +144,191 @@ public class DiffExtractService {
                     sourceBranch, targetBranch, projectPath, e.getMessage());
             throw new RuntimeException("Failed to extract diff: " + e.getMessage(), e);
         }
+    }
+
+    /**
+     * 工作区差异：{@code targetBranch} 的树 → 当前工作区（含未跟踪的新文件）。
+     *
+     * <p>修复流的 E2E 阶段用：pi 的改动在 worktree 里还没提交（提交由 Ship 阶段做），
+     * 两个 ref 一样，普通的分支 diff（{@link #extractDiff}）算出来是空的。
+     * 已跟踪文件的改动走 JGit 工作区迭代器；未跟踪的新文件单独按「整文件新增」计入，
+     * 文件清单以 git status 为准，两种来源按路径去重。
+     */
+    public DiffResult extractWorktreeDiff(String projectPath, String targetBranch) {
+        log.info("[DiffExtract] extractWorktreeDiff: projectPath={}, targetBranch={}", projectPath, targetBranch);
+
+        OpenedRepo opened;
+        try {
+            opened = openWorktreeRepository(new File(projectPath));
+        } catch (IOException e) {
+            log.error("Failed to open repository {}: {}", projectPath, e.getMessage());
+            throw new RuntimeException("Failed to open repository: " + e.getMessage(), e);
+        }
+        try (Repository repository = opened.repository()) {
+
+            ObjectId targetId = resolveRef(repository, targetBranch);
+            RevTree targetTree;
+            try (RevWalk revWalk = new RevWalk(repository)) {
+                targetTree = revWalk.parseCommit(targetId).getTree();
+            }
+
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            List<DiffResult.FileDiff> fileDiffs = new ArrayList<>();
+            int totalAdditions = 0;
+            int totalDeletions = 0;
+
+            // 已跟踪文件的改动：目标树 → 工作区（新增的未跟踪文件不在这里，下一步单独计入）
+            try (DiffFormatter formatter = new DiffFormatter(out);
+                 ObjectReader reader = repository.newObjectReader()) {
+                formatter.setRepository(repository);
+                formatter.setDetectRenames(true);
+
+                CanonicalTreeParser oldTree = new CanonicalTreeParser();
+                oldTree.reset(reader, targetTree);
+                List<DiffEntry> entries = formatter.scan(oldTree, new FileTreeIterator(repository));
+                for (DiffEntry entry : entries) {
+                    String filePath = entry.getChangeType() == DiffEntry.ChangeType.DELETE
+                            ? entry.getOldPath()
+                            : entry.getNewPath();
+                    if (skipPath(filePath)) {
+                        continue;
+                    }
+                    out.reset();
+                    formatter.format(entry);
+                    String patch = out.toString(StandardCharsets.UTF_8);
+                    int[] counts = countDiffLines(patch);
+                    fileDiffs.add(DiffResult.FileDiff.builder()
+                            .filePath(filePath)
+                            .changeType(entry.getChangeType().name())
+                            .additions(counts[0])
+                            .deletions(counts[1])
+                            .patch(patch)
+                            .build());
+                    totalAdditions += counts[0];
+                    totalDeletions += counts[1];
+                }
+            }
+
+            // 未跟踪的新文件：整个文件按新增计入（含未跟踪目录里的文件）
+            Set<String> untracked = new LinkedHashSet<>();
+            Status status = new Git(repository).status().call();
+            untracked.addAll(status.getUntracked());
+            for (String folder : status.getUntrackedFolders()) {
+                Path dir = Path.of(projectPath, folder);
+                try (Stream<Path> walk = Files.walk(dir)) {
+                    walk.filter(Files::isRegularFile).forEach(file -> {
+                        String rel = dir.relativize(file).toString().replace('\\', '/');
+                        untracked.add(folder.endsWith("/") ? folder + rel : folder + "/" + rel);
+                    });
+                } catch (IOException e) {
+                    log.warn("[DiffExtract] 未跟踪目录 {} 遍历失败: {}", folder, e.getMessage());
+                }
+            }
+            Set<String> seen = fileDiffs.stream()
+                    .map(DiffResult.FileDiff::getFilePath)
+                    .collect(java.util.stream.Collectors.toSet());
+            for (String path : untracked) {
+                if (seen.contains(path) || skipPath(path)) {
+                    continue;
+                }
+                String text;
+                try {
+                    text = Files.readString(Path.of(projectPath, path));
+                } catch (IOException e) {
+                    log.warn("[DiffExtract] 未跟踪文件 {} 读取失败: {}", path, e.getMessage());
+                    continue;
+                }
+                int additions = (int) text.lines().count();
+                StringBuilder patch = new StringBuilder();
+                patch.append("diff --git a/").append(path).append(" b/").append(path).append('\n');
+                patch.append("new file mode 100644\n--- /dev/null\n+++ b/").append(path).append('\n');
+                for (String line : text.split("\\R", -1)) {
+                    patch.append('+').append(line).append('\n');
+                }
+                fileDiffs.add(DiffResult.FileDiff.builder()
+                        .filePath(path)
+                        .changeType("ADD")
+                        .additions(additions)
+                        .deletions(0)
+                        .patch(patch.toString())
+                        .build());
+                totalAdditions += additions;
+            }
+
+            String branch = worktreeBranch(opened.gitDir());
+            return DiffResult.builder()
+                    .sourceBranch(branch == null ? "worktree" : branch)
+                    .targetBranch(targetBranch)
+                    .totalFiles(fileDiffs.size())
+                    .totalAdditions(totalAdditions)
+                    .totalDeletions(totalDeletions)
+                    .files(fileDiffs)
+                    .build();
+
+        } catch (Exception e) {
+            log.error("Failed to extract worktree diff against {} in {}: {}",
+                    targetBranch, projectPath, e.getMessage());
+            throw new RuntimeException("Failed to extract worktree diff: " + e.getMessage(), e);
+        }
+    }
+
+    /** 构建产物与 VCS 目录不算变更（与 DevelopStage.changesIn 的口径一致）。 */
+    private static boolean skipPath(String path) {
+        return path.startsWith("target/") || path.startsWith(".git/");
+    }
+
+    /**
+     * 打开仓库（支持 linked worktree）。JGit 4.5 不认 gitfile / commondir，
+     * 这里手动解析：{@code .git} 文件指向 主仓库 .git/worktrees/&lt;name&gt;，该目录里的 {@code commondir}
+     * 再指向主仓库 .git（refs / objects 都在主仓库）。以「主仓库 gitDir + 显式 workTree」构造，
+     * 工作区迭代与状态都落在 worktree 上，refs 解析落在主仓库上——正是 linked worktree 的语义。
+     */
+    private record OpenedRepo(Repository repository, File gitDir) {}
+
+    private static OpenedRepo openWorktreeRepository(File worktreeDir) throws IOException {
+        FileRepositoryBuilder builder = new FileRepositoryBuilder();
+        File dotGit = new File(worktreeDir, ".git");
+        if (!dotGit.isFile()) {
+            // 普通仓库：.git 是目录，原样打开
+            return new OpenedRepo(builder.setGitDir(dotGit).setWorkTree(worktreeDir).build(), dotGit);
+        }
+        String pointer = Files.readString(dotGit.toPath()).trim();
+        String prefix = "gitdir:";
+        if (!pointer.startsWith(prefix)) {
+            throw new IOException("无法解析 gitfile: " + dotGit);
+        }
+        File gitDir = new File(pointer.substring(prefix.length()).trim());
+        File commonDirFile = new File(gitDir, "commondir");
+        File commonDir = gitDir;
+        if (commonDirFile.isFile()) {
+            String common = Files.readString(commonDirFile.toPath()).trim();
+            commonDir = new File(common).isAbsolute() ? new File(common) : new File(gitDir, common);
+        }
+        return new OpenedRepo(builder.setGitDir(commonDir).setWorkTree(worktreeDir).build(), gitDir);
+    }
+
+    /** linked worktree 当前检出的分支：HEAD 在 worktree 的 gitdir 里（主仓库 HEAD 是它自己的分支）。 */
+    private static String worktreeBranch(File gitDir) {
+        try {
+            String head = Files.readString(new File(gitDir, "HEAD").toPath()).trim();
+            return head.startsWith("ref: refs/heads/") ? head.substring("ref: refs/heads/".length()) : head;
+        } catch (IOException e) {
+            return null;
+        }
+    }
+
+    /** patch 文本里的新增 / 删除行数。 */
+    private static int[] countDiffLines(String patch) {
+        int additions = 0;
+        int deletions = 0;
+        for (String line : patch.split("\n")) {
+            if (line.startsWith("+") && !line.startsWith("+++")) {
+                additions++;
+            } else if (line.startsWith("-") && !line.startsWith("---")) {
+                deletions++;
+            }
+        }
+        return new int[] { additions, deletions };
     }
 
     private ObjectId resolveRef(Repository repository, String branchName) throws Exception {

@@ -109,6 +109,29 @@ const anchors = computed<any[]>(() => {
           :class="{ bad: s.includes('失败') || s.includes('没有') }">{{ s }}</li>
       </ul>
       <p v-if="output.reason" class="sp-muted">未通过：{{ output.reason }}</p>
+      <div v-if="output.mergeAnalysis" class="ma">
+        <div class="sub">合入分析测试点</div>
+        <p v-if="output.mergeAnalysis.error" class="sp-muted">未生成测试点：{{ output.mergeAnalysis.error }}</p>
+        <template v-else>
+          <p class="sp-line">
+            修复分支 <code>{{ output.mergeAnalysis.sourceBranch }}</code>
+            → 基线 <code>{{ output.mergeAnalysis.baseBranch }}</code>
+            · 变更文件 {{ output.mergeAnalysis.diffFiles }} 个
+            · 受影响入口 {{ output.mergeAnalysis.affectedEntryCount }}
+            · 测试点 {{ output.mergeAnalysis.pointCount }} 条
+            · 跳过 {{ output.mergeAnalysis.skippedCount }} · 风险 {{ output.mergeAnalysis.riskLevel }}
+          </p>
+          <ul v-if="output.mergeAnalysis.groups?.length" class="ma-groups">
+            <li v-for="g in output.mergeAnalysis.groups" :key="g.name">
+              {{ g.name }} · <b>{{ g.riskLevel }}</b> · {{ g.testCaseCount }} 条用例
+              <code v-if="g.urlPattern">{{ g.urlPattern }}</code>
+            </li>
+          </ul>
+          <ul v-if="output.mergeAnalysis.skipped?.length" class="ma-skipped">
+            <li v-for="s in output.mergeAnalysis.skipped" :key="s.name">{{ s.name }} — {{ s.reason }}</li>
+          </ul>
+        </template>
+      </div>
       <div v-if="output.apiResults?.length" class="sub">API 用例</div>
       <table v-if="output.apiResults?.length" class="tc">
         <tbody>
@@ -140,7 +163,8 @@ const anchors = computed<any[]>(() => {
 .sp-empty, .sp-muted { color: var(--el-text-color-placeholder); }
 .sp-line { margin-top: 6px; }
 code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; background: var(--el-fill-color-light); padding: 1px 5px; border-radius: 4px; word-break: break-all; }
-.anchors, .tasks, .failed-list { list-style: none; display: grid; gap: 5px; }
+.anchors, .tasks, .failed-list, .ma-groups, .ma-skipped { list-style: none; display: grid; gap: 5px; }
+.ma-skipped { color: var(--el-text-color-placeholder); }
 .options { display: grid; gap: 8px; }
 .option { display: flex; gap: 10px; padding: 8px 10px; border: 1px solid var(--el-border-color); border-radius: 6px; }
 .option-title { font-weight: 600; }

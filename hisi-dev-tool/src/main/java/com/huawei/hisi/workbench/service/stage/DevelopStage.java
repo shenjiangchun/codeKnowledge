@@ -71,6 +71,7 @@ public class DevelopStage implements StageHandler {
             }
             ctx.run().setWorktreePath(worktreePath);
             ctx.run().setBranchName(branch);
+            ctx.run().setBaseBranch(baseBranch);
             ctx.log("已创建 worktree：" + worktreePath + "（基于 " + baseBranch + "）");
         }
         Path worktree = Path.of(ctx.run().getWorktreePath());

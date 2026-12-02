@@ -88,6 +88,34 @@ class DevelopStageTest {
     }
 
     @Test
+    @DisplayName("创建 worktree 时把基线分支记进运行：E2E 阶段的合入分析用它做 diff 目标")
+    void recordsTheBaseBranchWhenCreatingTheWorktree() throws Exception {
+        WorktreeService worktreeService = mock(WorktreeService.class);
+        when(worktreeService.currentBranch("/project")).thenReturn("main");
+        when(worktreeService.createWorktree(anyString(), anyString(), anyString())).thenReturn(repo.toString());
+        when(pi.run(anyString(), anyString(), any(), isNull(), anyString(), anyString(), any(), any()))
+                .thenReturn(settled("{\"summary\":\"done\"}"));
+
+        DevelopStage fresh = new DevelopStage(worktreeService, pi) {
+            @Override
+            CommandRunner.Result compile(Path worktree, Set<Path> touched) {
+                return compileResult;
+            }
+        };
+        WorkbenchFixRun run = WorkbenchFixRun.builder().id(5L).itemKey("k1").sessionId(77L)
+                .currentStage("develop").build();
+        WorkbenchItem item = WorkbenchItem.builder().itemKey("k1").projectPath("/project").title("修复 NPE").build();
+        StageContext ctx = new StageContext(run, item, new WorkbenchEventSink(events, new ObjectMapper()),
+                new HashMap<>(withTasks()), null);
+
+        fresh.execute(ctx);
+
+        assertThat(run.getWorktreePath()).isEqualTo(repo.toString());
+        assertThat(run.getBranchName()).startsWith("fix/wb-r5-");
+        assertThat(run.getBaseBranch()).isEqualTo("main");
+    }
+
+    @Test
     @DisplayName("任务说明带全：待办、任务清单、验收标准、测试用例、编译命令、上一轮的失败详情")
     void theTaskBriefCarriesEverythingTheAgentNeeds() {
         StageContext ctx = context(Map.of(

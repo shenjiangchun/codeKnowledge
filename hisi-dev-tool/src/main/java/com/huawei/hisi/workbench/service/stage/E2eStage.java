@@ -2,6 +2,12 @@ package com.huawei.hisi.workbench.service.stage;
 
 import com.huawei.hisi.apm.model.TargetProcessInfo;
 import com.huawei.hisi.apm.service.TargetProcessManager;
+import com.huawei.hisi.mergeanalysis.model.DiffResult;
+import com.huawei.hisi.mergeanalysis.model.ImpactResult;
+import com.huawei.hisi.mergeanalysis.model.TestScopeResult;
+import com.huawei.hisi.mergeanalysis.service.DiffExtractService;
+import com.huawei.hisi.mergeanalysis.service.ImpactAnalysisService;
+import com.huawei.hisi.mergeanalysis.service.TestScopeService;
 import com.huawei.hisi.workbench.service.StageContext;
 import com.huawei.hisi.workbench.service.exec.CommandRunner;
 import com.huawei.hisi.workbench.service.exec.HttpMappingScanner;
@@ -24,8 +30,10 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Matcher;
@@ -33,10 +41,12 @@ import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
 /**
- * 阶段 7 · 全链路 E2E：构建 → 本地启动 → HTTP 健康检查 → 逐条执行 Spec 里的 api 用例 →
- * 项目带前端套件时跑它的 Playwright。任一步不过都回到开发（retry）。
+ * 阶段 7 · 全链路 E2E：构建 → 合入分析测试点（修复 diff 的影响面）→ 本地启动 → HTTP 健康检查 →
+ * 逐条执行 Spec 里的 api 用例 ∪ 合入分析测试点 → 项目带前端套件时跑它的 Playwright。任一步不过都回到开发（retry）。
  *
- * <p>用例取自 Spec 产物。Spec 里没有任何 api / e2e 用例时明确失败——只启动不验证不能算通过。
+ * <p>用例取自 Spec 产物与合入分析测试点：后者对修复分支的工作区改动跑 diff→影响面→测试范围，
+ * 受影响的本服务 HTTP 入口作为测试点（{@code workbench.fix.e2e.merge-analysis}，默认开；无图谱数据或
+ * 任何异常时回落 Spec-only）。Spec 与合入分析都没有任何 api / e2e 用例时明确失败——只启动不验证不能算通过。
  * 每条 api 用例的路径先和代码里的接口映射核对：路径写错导致的 404 不是通过。
  */
 @Slf4j
@@ -49,6 +59,10 @@ public class E2eStage implements StageHandler {
     private static final Pattern PATH_PARAM = Pattern.compile("\\{[^/}]+}");
 
     private final TargetProcessManager processManager;
+    /** 合入分析测试点的三个服务：diff（工作区口径）→ 影响面 → 测试范围 */
+    final DiffExtractService diffExtract;
+    final ImpactAnalysisService impactAnalysis;
+    final TestScopeService testScope;
     private final CommandRunner runner = new CommandRunner();
 
     /**
@@ -64,6 +78,13 @@ public class E2eStage implements StageHandler {
      */
     @Value("${workbench.fix.e2e.start-service:true}")
     boolean serviceE2e = true;
+
+    /**
+     * 是否对修复分支的改动跑合入分析、把受影响的本服务 HTTP 入口作为 E2E 测试点（与 Spec 用例并集执行）。
+     * 项目没有图谱数据时影响面为空，自然回落 Spec-only；任何异常也只回落，不拖垮运行。
+     */
+    @Value("${workbench.fix.e2e.merge-analysis:true}")
+    boolean mergeAnalysis = true;
 
     @Override
     public String key() {
@@ -84,16 +105,9 @@ public class E2eStage implements StageHandler {
             serviceE2e = false;
             ctx.log("项目没有 @SpringBootApplication 启动类，E2E 阶段只验证构建，不启动服务");
         }
-        // 关闭了服务启动时 Spec 本来就不要求 api/e2e 用例（见 SpecStage），这一阶段只验证构建
-        if (serviceE2e && apiCases.isEmpty() && e2eCases.isEmpty()) {
-            ctx.publish("e2e", Map.of("passed", false, "steps", List.of("Spec 未定义 api/e2e 用例")));
-            ctx.log("Spec 未定义 api/e2e 用例，全链路 E2E 无从执行");
-            return StageOutcome.failed("Spec 未定义 api/e2e 用例，全链路 E2E 无从执行");
-        }
 
         Map<String, Object> output = new LinkedHashMap<>();
         List<String> steps = new ArrayList<>();
-        steps.add("用例：api " + apiCases.size() + " 条，e2e " + e2eCases.size() + " 条");
 
         // 1. 构建
         CommandRunner.Result build = build(worktree, ctx);
@@ -106,6 +120,37 @@ public class E2eStage implements StageHandler {
             return StageOutcome.retry(output, "构建失败");
         }
         ctx.log("构建通过");
+
+        // 1.5 合入分析测试点：对修复分支的工作区改动跑 diff→影响面→测试范围，
+        // 受影响的本服务 HTTP 入口作为 E2E 测试点，与 Spec 用例并集执行（开关可关，任何异常只回落不拖垮运行）
+        List<Map<String, Object>> mergeCases = List.of();
+        Map<String, Object> mergeInfo = Map.of();
+        if (serviceE2e && mergeAnalysis) {
+            MergePoints merge = mergeAnalysisTestPoints(ctx, worktree);
+            mergeCases = merge.cases();
+            mergeInfo = merge.info();
+            if (!mergeInfo.isEmpty()) {
+                output.put("mergeAnalysis", mergeInfo);
+                if (mergeInfo.get("error") == null) {
+                    steps.add("合入分析测试点：" + mergeInfo.get("pointCount") + " 条（受影响入口 "
+                            + mergeInfo.get("affectedEntryCount") + "，跳过 " + mergeInfo.get("skippedCount") + "）");
+                } else {
+                    steps.add("合入分析未生成测试点，按 Spec 用例执行：" + mergeInfo.get("error"));
+                }
+            }
+        }
+        List<Map<String, Object>> apiCasesAll = unionApiCases(apiCases, mergeCases);
+        steps.add("用例：api " + apiCasesAll.size() + " 条，e2e " + e2eCases.size() + " 条");
+
+        // 双空才失败：Spec 与合入分析都没有可执行的测试点（关闭服务启动时 Spec 本来就不要求用例，见 SpecStage）
+        if (serviceE2e && apiCasesAll.isEmpty() && e2eCases.isEmpty()) {
+            output.put("steps", steps);
+            output.put("passed", false);
+            output.put("reason", "Spec 未定义 api/e2e 用例，合入分析也没有算出可执行的测试点");
+            ctx.publish("e2e", output);
+            ctx.log("Spec 未定义 api/e2e 用例且合入分析没有可执行测试点，全链路 E2E 无从执行");
+            return StageOutcome.failed("Spec 未定义 api/e2e 用例且合入分析没有可执行测试点，全链路 E2E 无从执行");
+        }
 
         if (!serviceE2e) {
             // 不启动服务做接口验证（配置关闭，或项目没有 @SpringBootApplication 启动类）：这一阶段只验证构建与前端 E2E，
@@ -156,7 +201,7 @@ public class E2eStage implements StageHandler {
             steps.add("健康检查：" + health);
             ctx.log(steps.get(steps.size() - 1));
 
-            List<Map<String, Object>> apiResults = runApiCases(apiCases, port, worktree, ctx);
+            List<Map<String, Object>> apiResults = runApiCases(apiCasesAll, port, worktree, ctx);
             long apiPassed = apiResults.stream().filter(r -> Boolean.TRUE.equals(r.get("passed"))).count();
             boolean apiOk = apiPassed == apiResults.size();
             steps.add("API 用例：" + apiResults.size() + " 条，通过 " + apiPassed);
@@ -206,6 +251,136 @@ public class E2eStage implements StageHandler {
         ctx.publish("e2e", output);
         ctx.log("E2E 未通过：" + reason);
         return StageOutcome.retry(output, reason);
+    }
+
+    // ──────────────────────────── 合入分析测试点 ────────────────────────────
+
+    record MergePoints(List<Map<String, Object>> cases, Map<String, Object> info) {}
+
+    /**
+     * 对修复分支的工作区改动跑合入分析（diff → 影响面 → 测试范围），产出可执行的 api 测试点。
+     * 基线分支没记录（旧运行 / 重启恢复）、或任何一步失败：返回空，绝不拖垮运行。
+     */
+    MergePoints mergeAnalysisTestPoints(StageContext ctx, Path worktree) {
+        String baseBranch = ctx.run().getBaseBranch();
+        if (baseBranch == null || baseBranch.isBlank()) {
+            ctx.log("运行没有记录基线分支（旧运行或重启恢复），合入分析跳过，按 Spec 用例执行");
+            return new MergePoints(List.of(), Map.of());
+        }
+        try {
+            DiffResult diff = diffExtract.extractWorktreeDiff(worktree.toString(), baseBranch);
+            ImpactResult impact = impactAnalysis.analyze(ctx.item().getProjectPath(), diff);
+            TestScopeResult scope = testScope.generateTestScope(impact, diff, ctx::log);
+            return toMergePoints(diff, impact, scope, baseBranch);
+        } catch (Exception e) {
+            log.warn("[WorkbenchFix] runId={} 合入分析失败，按 Spec 用例执行: {}", ctx.run().getId(), e.getMessage());
+            ctx.log("合入分析未能生成测试点，按 Spec 用例执行：" + e.getMessage());
+            return new MergePoints(List.of(), Map.of("error", e.getMessage()));
+        }
+    }
+
+    /**
+     * 测试点以影响面的入口事实为准（不依赖模型回写的 urlPattern）：本服务 HTTP 入口按「动词 + 路径」去重
+     * 成一条 api 用例；跨服务与非 HTTP（MQ/Feign）入口只记录不执行——被测的只有本服务。
+     */
+    static MergePoints toMergePoints(DiffResult diff, ImpactResult impact, TestScopeResult scope,
+                                     String baseBranch) {
+        List<Map<String, Object>> cases = new ArrayList<>();
+        List<Map<String, Object>> skipped = new ArrayList<>();
+        Set<String> seen = new LinkedHashSet<>();
+        List<ImpactResult.AffectedEntryPoint> entries = impact.getAffectedEntryPoints() == null
+                ? List.of() : impact.getAffectedEntryPoints();
+        int affected = 0;
+        for (ImpactResult.AffectedEntryPoint ep : entries) {
+            if (ep.getNodeId() == null) {
+                continue;
+            }
+            affected++;
+            String label = simpleName(ep.getClassName()) + "." + nz(ep.getMethodName(), "?");
+            boolean http = "HTTP".equalsIgnoreCase(ep.getEntryType()) || "FASTAPI_ROUTE".equalsIgnoreCase(ep.getEntryType());
+            if (!http) {
+                skipped.add(Map.of("name", label, "reason", "非 HTTP 入口（" + nz(ep.getEntryType(), "?") + "），不在 E2E 阶段执行"));
+                continue;
+            }
+            if (Boolean.TRUE.equals(ep.getCrossService())) {
+                skipped.add(Map.of("name", label, "reason", "跨服务入口，被测服务不覆盖"));
+                continue;
+            }
+            String path = ep.getUrlPattern();
+            if (path == null || path.isBlank()) {
+                skipped.add(Map.of("name", label, "reason", "入口没有 URL 模式"));
+                continue;
+            }
+            String method = ep.getHttpMethod() == null || ep.getHttpMethod().isBlank()
+                    ? "GET" : ep.getHttpMethod().toUpperCase(java.util.Locale.ROOT);
+            String key = method + " " + path;
+            if (!seen.add(key)) {
+                continue;
+            }
+            Map<String, Object> testCase = new LinkedHashMap<>();
+            testCase.put("name", "合入分析 · " + label);
+            testCase.put("target", method + " " + path);
+            // 冒烟口径：2xx 或 4xx 都算通过（4xx 证明路由与处理器工作正常，5xx 才是缺陷）
+            testCase.put("verify", "2xx/4xx");
+            cases.add(testCase);
+        }
+        List<Map<String, Object>> groups = new ArrayList<>();
+        if (scope.getGroups() != null) {
+            for (TestScopeResult.TestCaseGroup group : scope.getGroups()) {
+                groups.add(Map.of(
+                        "name", nz(group.getEntryPointName(), "?"),
+                        "riskLevel", nz(group.getRiskLevel(), "MEDIUM"),
+                        "urlPattern", nz(group.getUrlPattern(), ""),
+                        "testCaseCount", group.getTestCases() == null ? 0 : group.getTestCases().size()));
+            }
+        }
+        Map<String, Object> info = new LinkedHashMap<>();
+        info.put("baseBranch", baseBranch);
+        info.put("sourceBranch", nz(diff.getSourceBranch(), "?"));
+        info.put("diffFiles", diff.getTotalFiles());
+        info.put("affectedEntryCount", affected);
+        info.put("pointCount", cases.size());
+        info.put("skippedCount", skipped.size());
+        info.put("riskLevel", nz(impact.getRiskLevel(), "-"));
+        info.put("skipped", skipped);
+        info.put("groups", groups);
+        return new MergePoints(cases, info);
+    }
+
+    /** Spec 用例 ∪ 合入分析测试点：同「动词 + 路径」的 Spec 用例优先（它带了模型定的通过标准）。 */
+    static List<Map<String, Object>> unionApiCases(List<Map<String, Object>> apiCases,
+                                                   List<Map<String, Object>> mergeCases) {
+        if (mergeCases.isEmpty()) {
+            return apiCases;
+        }
+        Set<String> specKeys = new LinkedHashSet<>();
+        for (Map<String, Object> testCase : apiCases) {
+            String[] request = SpecStage.parseRequest(String.valueOf(testCase.getOrDefault("target", "")));
+            if (request != null) {
+                specKeys.add(request[0] + " " + request[1]);
+            }
+        }
+        List<Map<String, Object>> out = new ArrayList<>(apiCases);
+        for (Map<String, Object> mergeCase : mergeCases) {
+            String[] request = SpecStage.parseRequest(String.valueOf(mergeCase.getOrDefault("target", "")));
+            if (request != null && specKeys.contains(request[0] + " " + request[1])) {
+                continue;
+            }
+            out.add(mergeCase);
+        }
+        return out;
+    }
+
+    private static String simpleName(String className) {
+        if (className == null) {
+            return "?";
+        }
+        int dot = className.lastIndexOf('.');
+        return dot >= 0 ? className.substring(dot + 1) : className;
+    }
+
+    private static String nz(String value, String fallback) {
+        return value == null || value.isBlank() ? fallback : value;
     }
 
     // ──────────────────────────── 各步实现 ────────────────────────────
@@ -415,6 +590,8 @@ public class E2eStage implements StageHandler {
         resolve.add("-q");
         resolve.add("dependency:build-classpath");
         resolve.add("-Dmdep.outputFile=" + cpFile.toAbsolutePath());
+        // 只取编译+运行依赖：测试依赖（junit/mockito 等）不该上服务 classpath（2.8 插件默认会把 test scope 带进来）
+        resolve.add("-Dmdep.includeScope=compile");
         CommandRunner.Result resolved = runner.run(module, resolve, log, 10, TimeUnit.MINUTES, null, null);
         String dependencies = readText(cpFile);
         if (dependencies == null && !resolved.ok()) {
@@ -683,7 +860,9 @@ public class E2eStage implements StageHandler {
                 continue;
             }
             Integer expected = expectedStatus(verify);
-            result.put("expected", expected == null ? "2xx" : String.valueOf(expected));
+            // 「4xx」语义：冒烟测试点（合入分析）不苛求 2xx——4xx 说明路由与处理器都工作正常（如 POST 没带 body 返回 400）
+            boolean allow4xx = verify.contains("4xx");
+            result.put("expected", expected == null ? (allow4xx ? "2xx/4xx" : "2xx") : String.valueOf(expected));
             try {
                 String requestBody = testCase.get("body") == null ? "" : String.valueOf(testCase.get("body")).trim();
                 HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create(url)).timeout(Duration.ofSeconds(20));
@@ -694,7 +873,9 @@ public class E2eStage implements StageHandler {
                         ? HttpRequest.BodyPublishers.noBody() : HttpRequest.BodyPublishers.ofString(requestBody)).build();
                 HttpResponse<String> response = client.send(httpRequest, HttpResponse.BodyHandlers.ofString());
                 int status = response.statusCode();
-                boolean passed = expected == null ? status >= 200 && status < 300 : status == expected;
+                boolean passed = expected == null
+                        ? (allow4xx ? status >= 200 && status < 500 : status >= 200 && status < 300)
+                        : status == expected;
                 result.put("status", status);
                 result.put("passed", passed);
                 String body = response.body() == null ? "" : response.body();

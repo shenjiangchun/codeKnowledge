@@ -84,6 +84,7 @@ public class WorkbenchSchemaInitializer {
                 push_requested   INTEGER DEFAULT 0,
                 worktree_path    TEXT,
                 branch_name      TEXT,
+                base_branch      TEXT,
                 commit_hash      TEXT,
                 pushed           INTEGER DEFAULT 0,
                 error_message    TEXT,
@@ -93,7 +94,23 @@ public class WorkbenchSchemaInitializer {
             """);
         jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_workbench_fix_run_item ON workbench_fix_run(item_key)");
         jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_workbench_fix_run_status ON workbench_fix_run(status)");
+        // 老库补列（合入分析接入自动修复流后新增）：列不存在才 ALTER
+        addColumnIfAbsent("workbench_fix_run", "base_branch", "TEXT");
 
         log.info("[Workbench-SQLite] Schema initialization complete - 3 tables ensured");
+    }
+
+    /** 幂等加列：列不存在才 ALTER TABLE ADD COLUMN（照 {@code SQLiteSchemaInitializer} 的写法）。 */
+    private void addColumnIfAbsent(String table, String column, String definition) {
+        try {
+            Integer count = jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM pragma_table_info(?) WHERE name = ?",
+                Integer.class, table, column);
+            if (count == null || count == 0) {
+                jdbcTemplate.execute("ALTER TABLE " + table + " ADD COLUMN " + column + " " + definition);
+            }
+        } catch (Exception e) {
+            log.warn("[Workbench-SQLite] addColumnIfAbsent failed: {}.{}", table, column);
+        }
     }
 }

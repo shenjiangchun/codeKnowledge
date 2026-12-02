@@ -44,6 +44,8 @@ public class WorkbenchFixRun {
     private boolean pushRequested;
     private String worktreePath;
     private String branchName;
+    /** 修复分支创建时的基线分支（worktree 从它分出）。E2E 阶段的合入分析用它做 diff 目标。 */
+    private String baseBranch;
     private String commitHash;
     private boolean pushed;
     private String errorMessage;

@@ -791,13 +791,15 @@ public class DirectKgClient implements KgMcpClient {
         String key = ep.getEntryKey();
         String httpMethod = ep.getHttpMethod();
         String path = ep.getPath();
-        // 旧数据的入口点没有拆开的动词/路径属性：从 entryKey 拆（"GET /x" 或 Feign 的 "svc|GET /x"）
-        if (httpMethod == null && key != null && key.contains(" ")) {
+        // 旧数据的入口点没有拆开的动词/路径属性，或 path 里的参数名被吞成空花括号（真机夹具出现过 "/users/{}"）：
+        // 从 entryKey 拆（"GET /x" 或 Feign 的 "svc|GET /x"），entryKey 是建图时保留的原始入口标识
+        if (key != null && key.contains(" ")
+                && (httpMethod == null || path == null || path.isBlank() || path.contains("{}"))) {
             String k = key.substring(key.indexOf('|') + 1);
             int space = k.indexOf(' ');
             if (space > 0) {
                 httpMethod = k.substring(0, space).trim().toUpperCase(java.util.Locale.ROOT);
-                if (path == null) path = k.substring(space + 1).trim();
+                path = k.substring(space + 1).trim();
             }
         }
         String project = ep.getProjectPath();

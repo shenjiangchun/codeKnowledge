@@ -37,6 +37,7 @@ public class WorkbenchFixRunRepository {
             .pushRequested(rs.getInt("push_requested") == 1)
             .worktreePath(rs.getString("worktree_path"))
             .branchName(rs.getString("branch_name"))
+            .baseBranch(rs.getString("base_branch"))
             .commitHash(rs.getString("commit_hash"))
             .pushed(rs.getInt("pushed") == 1)
             .errorMessage(rs.getString("error_message"))
@@ -51,8 +52,8 @@ public class WorkbenchFixRunRepository {
                 PreparedStatement ps = connection.prepareStatement("""
                     INSERT INTO workbench_fix_run (item_key, session_uuid, session_id, project_path, status,
                         current_stage, stage_index, iteration, chosen_option, push_requested,
-                        worktree_path, branch_name, commit_hash, pushed, error_message)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        worktree_path, branch_name, base_branch, commit_hash, pushed, error_message)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """, Statement.RETURN_GENERATED_KEYS);
                 ps.setString(1, run.getItemKey());
                 ps.setString(2, run.getSessionUuid());
@@ -66,9 +67,10 @@ public class WorkbenchFixRunRepository {
                 ps.setInt(10, run.isPushRequested() ? 1 : 0);
                 ps.setString(11, run.getWorktreePath());
                 ps.setString(12, run.getBranchName());
-                ps.setString(13, run.getCommitHash());
-                ps.setInt(14, run.isPushed() ? 1 : 0);
-                ps.setString(15, run.getErrorMessage());
+                ps.setString(13, run.getBaseBranch());
+                ps.setString(14, run.getCommitHash());
+                ps.setInt(15, run.isPushed() ? 1 : 0);
+                ps.setString(16, run.getErrorMessage());
                 return ps;
             }, keyHolder);
             Number key = keyHolder.getKey();
@@ -81,12 +83,13 @@ public class WorkbenchFixRunRepository {
             UPDATE workbench_fix_run SET
                 session_id = ?, project_path = ?, status = ?, current_stage = ?, stage_index = ?,
                 iteration = ?, chosen_option = ?, push_requested = ?, worktree_path = ?, branch_name = ?,
-                commit_hash = ?, pushed = ?, error_message = ?, updated_at = strftime('%s','now')
+                base_branch = ?, commit_hash = ?, pushed = ?, error_message = ?, updated_at = strftime('%s','now')
             WHERE id = ?
             """,
             run.getSessionId(), run.getProjectPath(), run.getStatus(), run.getCurrentStage(), run.getStageIndex(),
             run.getIteration(), run.getChosenOption(), run.isPushRequested() ? 1 : 0, run.getWorktreePath(),
-            run.getBranchName(), run.getCommitHash(), run.isPushed() ? 1 : 0, run.getErrorMessage(), run.getId());
+            run.getBranchName(), run.getBaseBranch(), run.getCommitHash(), run.isPushed() ? 1 : 0,
+            run.getErrorMessage(), run.getId());
         return run;
     }
 
