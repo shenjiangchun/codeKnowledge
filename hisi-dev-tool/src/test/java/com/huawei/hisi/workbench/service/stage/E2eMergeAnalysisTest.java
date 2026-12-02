@@ -7,7 +7,9 @@ import com.huawei.hisi.mergeanalysis.model.ImpactResult;
 import com.huawei.hisi.mergeanalysis.model.TestScopeResult;
 import com.huawei.hisi.mergeanalysis.service.DiffExtractService;
 import com.huawei.hisi.mergeanalysis.service.ImpactAnalysisService;
+import com.huawei.hisi.mergeanalysis.service.MergeAnalysisIndex;
 import com.huawei.hisi.mergeanalysis.service.TestScopeService;
+import com.huawei.hisi.piagent.PiFlowClient;
 import com.huawei.hisi.ram.model.EventType;
 import com.huawei.hisi.workbench.model.WorkbenchFixRun;
 import com.huawei.hisi.workbench.model.WorkbenchItem;
@@ -17,6 +19,7 @@ import com.huawei.hisi.workbench.service.WorkbenchEventSink;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -29,7 +32,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.Mockito.doThrow;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -147,7 +150,7 @@ class E2eMergeAnalysisTest {
 
         assertTrue(points.cases().isEmpty());
         assertTrue(points.info().isEmpty());
-        verifyNoInteractions(stage.diffExtract, stage.impactAnalysis, stage.testScope);
+        verifyNoInteractions(stage.diffExtract, stage.impactAnalysis, stage.testScope, stage.piClient);
     }
 
     @Test
@@ -155,13 +158,132 @@ class E2eMergeAnalysisTest {
         DiffExtractService diffExtract = mock(DiffExtractService.class);
         when(diffExtract.extractWorktreeDiff(anyString(), anyString()))
                 .thenThrow(new IllegalStateException("git 打开失败"));
-        E2eStage stage = stage(diffExtract, mock(ImpactAnalysisService.class), mock(TestScopeService.class));
+        PiFlowClient pi = mock(PiFlowClient.class);   // 未 stub → 返回 null → 兜底被取消 → spec-only
+        E2eStage stage = stage(diffExtract, mock(ImpactAnalysisService.class), mock(TestScopeService.class), pi);
 
         E2eStage.MergePoints points = stage.mergeAnalysisTestPoints(context("main"), temp);
 
         assertTrue(points.cases().isEmpty());
-        assertNotNull(points.info().get("error"));
+        Map<String, Object> info = points.info();
+        assertEquals(Boolean.TRUE, info.get("failed"));
+        assertEquals("spec-only", info.get("fallback"));
+        assertEquals("git 打开失败", info.get("rootCause"));
+        assertEquals("兜底会话被取消", info.get("fallbackError"));
         verify(stage.impactAnalysis, never()).analyze(any(), any());
+    }
+
+    @Test
+    void modelFallbackProducesTestPointsFromPiOutput() {
+        PiFlowClient pi = mock(PiFlowClient.class);
+        when(pi.run(anyString(), anyString(), any(), isNull(), anyString(), anyString(), any(), any()))
+                .thenReturn(new PiFlowClient.PiResult(
+                        "{\"points\":[{\"name\":\"OrderController.create\",\"target\":\"POST /api/orders\","
+                                + "\"verify\":\"2xx/4xx\"}],\"skippedNotes\":[]}",
+                        List.of(), PiFlowClient.PiResult.SETTLED, false, null));
+        E2eStage stage = stage(mock(DiffExtractService.class), mock(ImpactAnalysisService.class),
+                mock(TestScopeService.class), pi);
+
+        E2eStage.MergePoints points = stage.modelFallback(context("main"), temp, "main", "合入分析超时",
+                List.of("src/main/java/demo/A.java"));
+
+        assertEquals(1, points.cases().size(), "info=" + points.info());
+        assertEquals("合入分析(模型) · OrderController.create", points.cases().get(0).get("name"));
+        assertEquals("POST /api/orders", points.cases().get(0).get("target"));
+        Map<String, Object> info = points.info();
+        assertEquals("model", info.get("fallback"));
+        assertEquals(Boolean.TRUE, info.get("failed"));
+        assertEquals("合入分析超时", info.get("rootCause"));
+    }
+
+    @Test
+    void fallbackPointsWithJunkAreFilteredAndFencedJsonIsRecovered() {
+        E2eStage stage = stage(mock(DiffExtractService.class), mock(ImpactAnalysisService.class),
+                mock(TestScopeService.class), mock(PiFlowClient.class));
+
+        List<Map<String, Object>> points = stage.parseFallbackPoints(
+                "好的，下面是结果：\n```json\n{\"points\":["
+                        + "{\"name\":\"a\",\"target\":\"GET /api/a\"},"
+                        + "{\"name\":\"坏条目\",\"target\":\"不是路径\"},"
+                        + "{\"name\":\"b\",\"target\":\"/api/b\"}"
+                        + "]}\n```\n以上。");
+
+        assertEquals(2, points.size());
+        assertEquals("GET /api/a", points.get(0).get("target"));
+        assertEquals("/api/b", points.get(1).get("target"));
+        assertEquals("2xx/4xx", points.get(0).get("verify"));
+    }
+
+    @Test
+    void fallbackPromptCarriesRootCauseBaseBranchAndFiles() {
+        String prompt = E2eStage.fallbackPrompt("管道超时", "feature-b",
+                List.of("src/main/java/demo/A.java", "src/test/java/demo/ATest.java"));
+
+        assertTrue(prompt.contains("管道超时"));
+        assertTrue(prompt.contains("feature-b"));
+        assertTrue(prompt.contains("src/main/java/demo/A.java"));
+        assertTrue(prompt.contains("src/test/java/demo/ATest.java"));
+    }
+
+    @Test
+    void timeoutTriggersTheModelFallbackInsteadOfHanging() throws Exception {
+        DiffExtractService slow = mock(DiffExtractService.class);
+        when(slow.extractWorktreeDiff(anyString(), anyString())).thenAnswer(inv -> {
+            Thread.sleep(3000);
+            return diff("b", "main");
+        });
+        PiFlowClient pi = mock(PiFlowClient.class);
+        E2eStage stage = stage(slow, mock(ImpactAnalysisService.class), mock(TestScopeService.class), pi);
+        stage.maTimeoutSeconds = 1;
+
+        E2eStage.MergePoints points = stage.mergeAnalysisTestPoints(context("main"), temp);
+
+        Map<String, Object> info = points.info();
+        assertEquals(Boolean.TRUE, info.get("failed"));
+        assertTrue(String.valueOf(info.get("rootCause")).contains("超时"));
+        verify(pi).run(anyString(), anyString(), any(), isNull(), anyString(), anyString(), any(), any());
+    }
+
+    @Test
+    void archiveIsWrittenOnSuccessAndCarriesTheIndex() throws Exception {
+        DiffExtractService diffExtract = mock(DiffExtractService.class);
+        when(diffExtract.extractWorktreeDiff(anyString(), anyString())).thenReturn(diff("fix/wb-r1-x", "main"));
+        ImpactAnalysisService impact = mock(ImpactAnalysisService.class);
+        when(impact.analyze(anyString(), any())).thenReturn(ImpactResult.builder()
+                .affectedEntryPoints(List.of(entry("n1", "HTTP", "GET", "/api/orders", "com.a.OrderController", "create", false)))
+                .riskLevel("MEDIUM")
+                .build());
+        TestScopeService testScope = mock(TestScopeService.class);
+        when(testScope.generateTestScope(any(), any(), any())).thenReturn(TestScopeResult.builder().build());
+        E2eStage stage = stage(diffExtract, impact, testScope, mock(PiFlowClient.class));
+
+        E2eStage.MergePoints points = stage.mergeAnalysisTestPoints(context("main"), temp);
+
+        assertEquals(1, points.cases().size());
+        Path archive = MergeAnalysisIndex.file(temp, 5L);
+        assertTrue(Files.isRegularFile(archive), "成功也要归档索引：" + archive);
+        Map<String, Object> index = new ObjectMapper().readValue(Files.readString(archive), Map.class);
+        assertEquals("OK", index.get("status"));
+        assertEquals(1, index.get("pointCount"));
+        assertEquals(1, ((List<?>) index.get("entries")).size());
+        assertEquals("fix/wb-r1-x", index.get("sourceBranch"));
+    }
+
+    @Test
+    void archiveRecordsTheFailureRootCauseAndFallback() throws Exception {
+        DiffExtractService diffExtract = mock(DiffExtractService.class);
+        when(diffExtract.extractWorktreeDiff(anyString(), anyString()))
+                .thenThrow(new IllegalStateException("git 打开失败"));
+        E2eStage stage = stage(diffExtract, mock(ImpactAnalysisService.class), mock(TestScopeService.class),
+                mock(PiFlowClient.class));
+
+        stage.mergeAnalysisTestPoints(context("main"), temp);
+
+        Path archive = MergeAnalysisIndex.file(temp, 5L);
+        assertTrue(Files.isRegularFile(archive), "失败也要归档(含根因)：" + archive);
+        Map<String, Object> index = new ObjectMapper().readValue(Files.readString(archive), Map.class);
+        assertEquals("FAILED", index.get("status"));
+        assertEquals("git 打开失败", index.get("rootCause"));
+        assertEquals("spec-only", index.get("fallback"));
     }
 
     // ──────────────────────────── 执行流里的门禁 ────────────────────────────
@@ -240,7 +362,13 @@ class E2eMergeAnalysisTest {
 
     private static E2eStage stage(DiffExtractService diffExtract, ImpactAnalysisService impact,
                                   TestScopeService testScope) {
-        return new E2eStage(mock(TargetProcessManager.class), diffExtract, impact, testScope);
+        return stage(diffExtract, impact, testScope, mock(PiFlowClient.class));
+    }
+
+    private static E2eStage stage(DiffExtractService diffExtract, ImpactAnalysisService impact,
+                                  TestScopeService testScope, PiFlowClient piClient) {
+        return new E2eStage(mock(TargetProcessManager.class), diffExtract, impact, testScope, piClient,
+                new ObjectMapper());
     }
 
     private static Map<String, Object> specWithUnitOnly() {

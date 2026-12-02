@@ -54,6 +54,9 @@ public final class FlowToolManifest {
             "hybrid_search", "kg_list_projects", "kg_method_detail", "kg_method_by_class", "kg_callees_tree",
             "kg_root_entries", "kg_entry_points", "kg_bridges", "kg_mybatis_sql");
 
+    /** 合入分析索引工具：按需取修复 diff / 影响面 / 测试范围明细，不全量塞提示词。 */
+    static final List<String> MA_MCP = List.of("ma_diff_files", "ma_impact_entries", "ma_test_scope");
+
     /** RAM 对话助手的动作工具：以用户身份发起分析、提交澄清、确认节点（每次运行带用户令牌）。 */
     static final List<String> RAM_ACT_MCP = List.of(
             "act_start_analysis", "act_start_status", "act_resume_session",
@@ -110,7 +113,10 @@ public final class FlowToolManifest {
             case "workbench-read" -> new FlowToolManifest(flow, READ_BUILTIN, RAM_MCP, Level.READ, true, null);
             case WORKBENCH_DEV -> new FlowToolManifest(flow,
                     new ArrayList<>(java.util.stream.Stream.concat(READ_BUILTIN.stream(), WRITE_BUILTIN.stream()).toList()),
-                    RAM_MCP, Level.EXEC, true, null);
+                    join(RAM_MCP, MA_MCP), Level.EXEC, true, null);
+            // 修复流 E2E 阶段合入分析失败/超时的兜底：只读工具 + 图谱 + 合入分析索引，
+            // 模型按需取数后自己做影响分析、产出测试点（防止内联管道单点异常中断修复流）
+            case WORKBENCH_MA -> new FlowToolManifest(flow, READ_BUILTIN, join(RAM_MCP, MA_MCP), Level.READ, true, null);
             // 一次性结构化调用（方案、Spec、任务清单、假设…）：不需要任何工具，模型只负责按提示词作答。
             // 优先关思考（最快）；网关模型不接受 off 时降级 low（见 ONE_SHOT_THINKING）
             case ONE_SHOT -> new FlowToolManifest(flow, List.of(), List.of(), Level.READ, false, "off");
@@ -135,6 +141,9 @@ public final class FlowToolManifest {
 
     /** 工作台开发阶段的清单键：pi 在 worktree 内读写文件、执行命令（编码 agent）。 */
     public static final String WORKBENCH_DEV = "workbench-dev";
+
+    /** 修复流 E2E 阶段合入分析兜底的清单键：模型带只读工具自己完成影响分析。 */
+    public static final String WORKBENCH_MA = "workbench-ma";
 
     public String flow() { return flow; }
     public boolean readOnly() { return maxLevel == Level.READ; }

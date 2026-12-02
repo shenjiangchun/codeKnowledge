@@ -922,9 +922,9 @@ public class UnifiedTextService {
     /**
      * 容错清洗：模型夹带解释文字 / markdown fence / 前后缀杂讯时，尽量救回 JSON 主体。
      * 依次尝试：去 fence → 截取第一个 { 到最后一个 }（对象）→ 截取第一个 [ 到最后一个 ]（数组）→ 原样。
-     * 仍解析不出就返回清洗后的文本，由 extractDescriptions 判定失败并降级。
+     * 仍解析不出就返回清洗后的文本，由调用方判定失败并降级。
      */
-    static String cleanJsonResponse(String response) {
+    public static String cleanJsonResponse(String response) {
         if (response == null || response.isBlank()) {
             return "";
         }
@@ -935,15 +935,12 @@ public class UnifiedTextService {
         if (trimmed.isEmpty()) {
             return "";
         }
-        // 已能直接解析就不动（保持原样返回，交给 extractDescriptions 判断）
-        // 对象形态：截取第一个 { 到最后一个 }
+        // 对象形态：截取第一个 { 到最后一个 }（干净对象原样返回；含数组字段时也必须走这里，
+        // 否则落到数组分支会把「points 数组 + skippedNotes 数组」这种跨数组的子串当结果）
         int objStart = trimmed.indexOf('{');
         int objEnd = trimmed.lastIndexOf('}');
         if (objStart >= 0 && objEnd > objStart) {
-            String candidate = trimmed.substring(objStart, objEnd + 1);
-            if (!candidate.equals(trimmed)) {
-                return candidate;
-            }
+            return trimmed.substring(objStart, objEnd + 1);
         }
         // 数组形态：截取第一个 [ 到最后一个 ]
         int arrStart = trimmed.indexOf('[');

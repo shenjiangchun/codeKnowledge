@@ -111,7 +111,15 @@ const anchors = computed<any[]>(() => {
       <p v-if="output.reason" class="sp-muted">未通过：{{ output.reason }}</p>
       <div v-if="output.mergeAnalysis" class="ma">
         <div class="sub">合入分析测试点</div>
-        <p v-if="output.mergeAnalysis.error" class="sp-muted">未生成测试点：{{ output.mergeAnalysis.error }}</p>
+        <p v-if="output.mergeAnalysis.failed" class="sp-line">
+          <span class="bad">合入分析失败：{{ output.mergeAnalysis.rootCause }}</span>
+          <template v-if="output.mergeAnalysis.fallback === 'model'">
+            · 已由模型完成影响分析，产出 {{ output.mergeAnalysis.pointCount }} 条测试点
+          </template>
+          <template v-else>
+            · 模型兜底也失败（{{ output.mergeAnalysis.fallbackError }}），按 Spec 用例执行
+          </template>
+        </p>
         <template v-else>
           <p class="sp-line">
             修复分支 <code>{{ output.mergeAnalysis.sourceBranch }}</code>

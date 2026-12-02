@@ -101,6 +101,25 @@ class FlowToolManifestTest {
     // 清单里的 MCP 工具必须真实存在——由 McpToolCatalogTest 扫描进程内 @McpTool 方法与 Node 版合同逐字核对
 
     @Test
+    void workbenchMaFallbackFlowGetsReadToolsPlusKgAndMergeAnalysisIndex() {
+        FlowToolManifest manifest = FlowToolManifest.forFlow(FlowToolManifest.WORKBENCH_MA);
+
+        assertTrue(manifest.readOnly(), "合入分析兜底流是只读的");
+        assertTrue(manifest.useMcp());
+        assertTrue(manifest.tools().contains("mcp__hisi_mcp_inproc__ma_diff_files"));
+        assertTrue(manifest.tools().contains("mcp__hisi_mcp_inproc__ma_impact_entries"));
+        assertTrue(manifest.tools().contains("mcp__hisi_mcp_inproc__ma_test_scope"));
+        assertTrue(manifest.tools().contains("mcp__hisi_mcp_inproc__kg_entry_points"));
+        assertFalse(manifest.tools().contains("write"), "兜底流不该有写工具");
+    }
+
+    @Test
+    void workbenchDevFlowAlsoGetsMergeAnalysisIndexTools() {
+        assertTrue(FlowToolManifest.forFlow("workbench-dev").tools().contains("mcp__hisi_mcp_inproc__ma_diff_files"),
+                "开发 agent 也要能按需查合入分析索引");
+    }
+
+    @Test
     void versionComparisonOrdersSemanticVersions() {
         assertTrue(PiAgentInstaller.compareVersions("22.19.0", "22.19.0") == 0);
         assertTrue(PiAgentInstaller.compareVersions("24.14.0", "22.19.0") > 0);

@@ -1,5 +1,7 @@
 package com.huawei.hisi.workbench.service.stage;
 
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.huawei.hisi.apm.model.TargetProcessInfo;
 import com.huawei.hisi.apm.service.TargetProcessManager;
 import com.huawei.hisi.mergeanalysis.model.DiffResult;
@@ -7,7 +9,11 @@ import com.huawei.hisi.mergeanalysis.model.ImpactResult;
 import com.huawei.hisi.mergeanalysis.model.TestScopeResult;
 import com.huawei.hisi.mergeanalysis.service.DiffExtractService;
 import com.huawei.hisi.mergeanalysis.service.ImpactAnalysisService;
+import com.huawei.hisi.mergeanalysis.service.MergeAnalysisIndex;
 import com.huawei.hisi.mergeanalysis.service.TestScopeService;
+import com.huawei.hisi.piagent.FlowToolManifest;
+import com.huawei.hisi.piagent.PiFlowClient;
+import com.huawei.hisi.service.UnifiedTextService;
 import com.huawei.hisi.workbench.service.StageContext;
 import com.huawei.hisi.workbench.service.exec.CommandRunner;
 import com.huawei.hisi.workbench.service.exec.HttpMappingScanner;
@@ -34,7 +40,13 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -63,7 +75,17 @@ public class E2eStage implements StageHandler {
     final DiffExtractService diffExtract;
     final ImpactAnalysisService impactAnalysis;
     final TestScopeService testScope;
+    /** 合入分析失败/超时时的模型兜底：pi 带只读工具自己完成影响分析 */
+    final PiFlowClient piClient;
+    /** 合入分析索引归档用（mergeAnalysis/<runId>.json） */
+    private final ObjectMapper objectMapper;
     private final CommandRunner runner = new CommandRunner();
+    /** 内联合入分析管道跑在守护线程上：超时只放弃结果，线程不阻塞运行收尾。 */
+    private final ExecutorService maExecutor = Executors.newSingleThreadExecutor(r -> {
+        Thread thread = new Thread(r, "wb-ma-pipeline");
+        thread.setDaemon(true);
+        return thread;
+    });
 
     /**
      * 被测服务用独立的 user.home。很多应用把数据库、日志写在 ~/.xxx 下——被测的甚至可能就是本工具自己
@@ -81,10 +103,14 @@ public class E2eStage implements StageHandler {
 
     /**
      * 是否对修复分支的改动跑合入分析、把受影响的本服务 HTTP 入口作为 E2E 测试点（与 Spec 用例并集执行）。
-     * 项目没有图谱数据时影响面为空，自然回落 Spec-only；任何异常也只回落，不拖垮运行。
+     * 项目没有图谱数据时影响面为空，自然回落 Spec-only；失败/超时交模型兜底，绝不拖垮运行。
      */
     @Value("${workbench.fix.e2e.merge-analysis:true}")
     boolean mergeAnalysis = true;
+
+    /** 内联合入分析管道的超时预算（秒）：超过就按失败走模型兜底，防止测试范围批次等待把 E2E 阶段挂死。 */
+    @Value("${workbench.fix.e2e.merge-analysis.timeout-seconds:240}")
+    int maTimeoutSeconds = 240;
 
     @Override
     public String key() {
@@ -122,7 +148,8 @@ public class E2eStage implements StageHandler {
         ctx.log("构建通过");
 
         // 1.5 合入分析测试点：对修复分支的工作区改动跑 diff→影响面→测试范围，
-        // 受影响的本服务 HTTP 入口作为 E2E 测试点，与 Spec 用例并集执行（开关可关，任何异常只回落不拖垮运行）
+        // 受影响的本服务 HTTP 入口作为 E2E 测试点，与 Spec 用例并集执行（开关可关；
+        // 失败/超时交模型兜底做影响分析，任何情况都不拖垮运行）
         List<Map<String, Object>> mergeCases = List.of();
         Map<String, Object> mergeInfo = Map.of();
         if (serviceE2e && mergeAnalysis) {
@@ -131,11 +158,15 @@ public class E2eStage implements StageHandler {
             mergeInfo = merge.info();
             if (!mergeInfo.isEmpty()) {
                 output.put("mergeAnalysis", mergeInfo);
-                if (mergeInfo.get("error") == null) {
+                if (!Boolean.TRUE.equals(mergeInfo.get("failed"))) {
                     steps.add("合入分析测试点：" + mergeInfo.get("pointCount") + " 条（受影响入口 "
                             + mergeInfo.get("affectedEntryCount") + "，跳过 " + mergeInfo.get("skippedCount") + "）");
+                } else if ("model".equals(mergeInfo.get("fallback"))) {
+                    steps.add("合入分析失败：" + mergeInfo.get("rootCause") + "；已由模型完成影响分析，产出 "
+                            + mergeInfo.get("pointCount") + " 条测试点");
                 } else {
-                    steps.add("合入分析未生成测试点，按 Spec 用例执行：" + mergeInfo.get("error"));
+                    steps.add("合入分析失败：" + mergeInfo.get("rootCause") + "；模型兜底也失败（"
+                            + mergeInfo.get("fallbackError") + "），按 Spec 用例执行");
                 }
             }
         }
@@ -259,7 +290,8 @@ public class E2eStage implements StageHandler {
 
     /**
      * 对修复分支的工作区改动跑合入分析（diff → 影响面 → 测试范围），产出可执行的 api 测试点。
-     * 基线分支没记录（旧运行 / 重启恢复）、或任何一步失败：返回空，绝不拖垮运行。
+     * 基线分支没记录（旧运行 / 重启恢复）跳过；管道失败或超时交给模型兜底（{@link #modelFallback}），
+     * 绝不拖垮运行。成功与失败的结果都归档成索引文件（{@link MergeAnalysisIndex}），供 {@code ma_*} MCP 工具按需取数。
      */
     MergePoints mergeAnalysisTestPoints(StageContext ctx, Path worktree) {
         String baseBranch = ctx.run().getBaseBranch();
@@ -267,15 +299,157 @@ public class E2eStage implements StageHandler {
             ctx.log("运行没有记录基线分支（旧运行或重启恢复），合入分析跳过，按 Spec 用例执行");
             return new MergePoints(List.of(), Map.of());
         }
+        long runId = ctx.run().getId();
+        Map<String, Object> index = new LinkedHashMap<>();
+        index.put("runId", runId);
+        index.put("worktree", worktree.toString());
+        index.put("baseBranch", baseBranch);
+        index.put("generatedAt", java.time.Instant.now().toString());
         try {
+            MergePoints points = runPipeline(ctx, worktree, baseBranch);
+            index.put("status", "OK");
+            index.putAll(points.info());
+            MergeAnalysisIndex.write(worktree, runId, index, objectMapper);
+            return points;
+        } catch (Exception e) {
+            String rootCause = e.getMessage() == null || e.getMessage().isBlank()
+                    ? e.getClass().getSimpleName() : e.getMessage();
+            log.warn("[WorkbenchFix] runId={} 合入分析失败，交给模型兜底: {}", runId, rootCause);
+            index.put("status", "FAILED");
+            index.put("rootCause", rootCause);
+            List<String> changedFiles = DevelopStage.changesIn(worktree);
+            index.put("files", changedFiles.stream().map(f -> Map.of("filePath", f)).toList());
+            MergePoints fallback = modelFallback(ctx, worktree, baseBranch, rootCause, changedFiles);
+            index.put("fallback", fallback.info().get("fallback"));
+            index.put("fallbackError", fallback.info().get("fallbackError"));
+            index.put("pointCount", fallback.info().get("pointCount"));
+            MergeAnalysisIndex.write(worktree, runId, index, objectMapper);
+            return fallback;
+        }
+    }
+
+    /** 管道本体跑在守护线程上，超时预算内没出结果就按失败处理（合入分析不阻塞修复流）。 */
+    private MergePoints runPipeline(StageContext ctx, Path worktree, String baseBranch) throws Exception {
+        CompletableFuture<MergePoints> future = CompletableFuture.supplyAsync(() -> {
             DiffResult diff = diffExtract.extractWorktreeDiff(worktree.toString(), baseBranch);
             ImpactResult impact = impactAnalysis.analyze(ctx.item().getProjectPath(), diff);
             TestScopeResult scope = testScope.generateTestScope(impact, diff, ctx::log);
             return toMergePoints(diff, impact, scope, baseBranch);
+        }, maExecutor);
+        try {
+            return future.get(maTimeoutSeconds, TimeUnit.SECONDS);
+        } catch (TimeoutException e) {
+            throw new IllegalStateException("合入分析超时（超过 " + maTimeoutSeconds + " 秒）", e);
+        } catch (ExecutionException e) {
+            Throwable cause = e.getCause() != null ? e.getCause() : e;
+            if (cause instanceof RuntimeException re) {
+                throw re;
+            }
+            throw new RuntimeException(cause.getMessage(), cause);
+        }
+    }
+
+    private static final String MA_FALLBACK_SYSTEM = """
+            你是影响分析专家。修复流里的合入分析管道失败了（根因见用户消息），由你接手完成影响分析：
+            - 用工具查图谱（kg_entry_points / kg_root_entries / kg_callees_tree / kg_method_by_class / kg_affecting 等）
+              确定修复改动会影响哪些 HTTP 入口；合入分析归档（ma_diff_files / ma_impact_entries / ma_test_scope）
+              里有能用的部分就按需取用，不用全量读
+            - 每个受影响的本服务 HTTP 入口产出一条测试点；跨服务入口只写进 skippedNotes
+            - 测试点要求：name 用「类名.方法名」，target 形如 "VERB /路径模板"（路径模板用代码里的原始写法），
+              verify 一律 "2xx/4xx"
+            最后一条消息只输出一个 JSON 对象（不要代码围栏、不要其它文字）：
+            {"points": [{"name": "...", "target": "GET /xxx", "verify": "2xx/4xx"}], "skippedNotes": ["..."]}
+            """;
+
+    /** 合入分析失败后的模型兜底：pi 带只读工具自己完成影响分析；兜底也失败就回落 Spec-only。 */
+    MergePoints modelFallback(StageContext ctx, Path worktree, String baseBranch, String rootCause,
+                              List<String> changedFiles) {
+        Map<String, Object> specOnly = new LinkedHashMap<>();
+        specOnly.put("failed", true);
+        specOnly.put("rootCause", rootCause);
+        specOnly.put("fallback", "spec-only");
+        try {
+            String sessionId = "wb-ma-" + ctx.run().getId() + "-" + UUID.randomUUID().toString().substring(0, 8);
+            ctx.log("合入分析失败（" + rootCause + "），交给模型完成影响分析");
+            PiFlowClient.PiResult result = piClient.run(FlowToolManifest.WORKBENCH_MA, sessionId, worktree, null,
+                    MA_FALLBACK_SYSTEM, fallbackPrompt(rootCause, baseBranch, changedFiles), event -> { }, ctx::cancelled);
+            if (result == null || "cancelled".equals(result.stopReason()) || "aborted".equals(result.stopReason())) {
+                specOnly.put("fallbackError", "兜底会话被取消");
+                return new MergePoints(List.of(), specOnly);
+            }
+            if (result.timedOut()) {
+                specOnly.put("fallbackError", "兜底会话超时");
+                return new MergePoints(List.of(), specOnly);
+            }
+            List<Map<String, Object>> points = parseFallbackPoints(result.finalText());
+            if (points.isEmpty()) {
+                specOnly.put("fallbackError", "兜底会话没有产出可执行的测试点");
+                return new MergePoints(List.of(), specOnly);
+            }
+            Map<String, Object> info = new LinkedHashMap<>();
+            info.put("failed", true);
+            info.put("rootCause", rootCause);
+            info.put("fallback", "model");
+            info.put("pointCount", points.size());
+            info.put("affectedEntryCount", points.size());
+            info.put("skippedCount", 0);
+            info.put("entries", List.of());
+            info.put("groups", List.of());
+            ctx.log("模型兜底完成影响分析，产出 " + points.size() + " 条测试点");
+            return new MergePoints(points, info);
         } catch (Exception e) {
-            log.warn("[WorkbenchFix] runId={} 合入分析失败，按 Spec 用例执行: {}", ctx.run().getId(), e.getMessage());
-            ctx.log("合入分析未能生成测试点，按 Spec 用例执行：" + e.getMessage());
-            return new MergePoints(List.of(), Map.of("error", e.getMessage()));
+            String fallbackError = e.getMessage() == null || e.getMessage().isBlank()
+                    ? e.getClass().getSimpleName() : e.getMessage();
+            specOnly.put("fallbackError", fallbackError);
+            ctx.log("模型兜底失败，按 Spec 用例执行：" + fallbackError);
+            return new MergePoints(List.of(), specOnly);
+        }
+    }
+
+    static String fallbackPrompt(String rootCause, String baseBranch, List<String> changedFiles) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("合入分析管道失败，根因：").append(rootCause).append('\n');
+        sb.append("基线分支：").append(baseBranch).append('\n');
+        if (changedFiles.isEmpty()) {
+            sb.append("变更文件清单也没拿到（git 不可用），请从图谱与归档里自行判断影响范围。\n");
+        } else {
+            sb.append("变更文件（git status 兜底清单）：\n");
+            for (String file : changedFiles) {
+                sb.append("- ").append(file).append('\n');
+            }
+        }
+        sb.append("\n按系统提示词完成影响分析并输出测试点 JSON。");
+        return sb.toString();
+    }
+
+    /** 兜底会话输出 → 可执行的 api 测试点：容错清洗 + 落点校验，坏条目直接丢弃。 */
+    List<Map<String, Object>> parseFallbackPoints(String text) {
+        try {
+            String cleaned = UnifiedTextService.cleanJsonResponse(text);
+            Map<String, Object> parsed = objectMapper.readValue(cleaned, new TypeReference<Map<String, Object>>() { });
+            Object raw = parsed.get("points");
+            List<Map<String, Object>> out = new ArrayList<>();
+            if (raw instanceof List<?> list) {
+                for (Object item : list) {
+                    if (!(item instanceof Map<?, ?> rawPoint)) {
+                        continue;
+                    }
+                    Map<String, Object> point = (Map<String, Object>) rawPoint;
+                    String target = String.valueOf(point.getOrDefault("target", "")).trim();
+                    if (SpecStage.parseRequest(target) == null) {
+                        continue;
+                    }
+                    Map<String, Object> testCase = new LinkedHashMap<>();
+                    testCase.put("name", "合入分析(模型) · " + String.valueOf(point.getOrDefault("name", "未命名")).trim());
+                    testCase.put("target", target);
+                    testCase.put("verify", "2xx/4xx");
+                    out.add(testCase);
+                }
+            }
+            return out;
+        } catch (Exception e) {
+            log.warn("[WorkbenchFix] 兜底测试点解析失败: {}", e.getMessage());
+            return List.of();
         }
     }
 
@@ -324,14 +498,53 @@ public class E2eStage implements StageHandler {
             testCase.put("verify", "2xx/4xx");
             cases.add(testCase);
         }
+        // 索引明细（归档与 ma_* MCP 工具按需取数用）：测试组带全量用例、入口与文件清单
         List<Map<String, Object>> groups = new ArrayList<>();
         if (scope.getGroups() != null) {
             for (TestScopeResult.TestCaseGroup group : scope.getGroups()) {
-                groups.add(Map.of(
-                        "name", nz(group.getEntryPointName(), "?"),
-                        "riskLevel", nz(group.getRiskLevel(), "MEDIUM"),
-                        "urlPattern", nz(group.getUrlPattern(), ""),
-                        "testCaseCount", group.getTestCases() == null ? 0 : group.getTestCases().size()));
+                List<Map<String, Object>> testCases = new ArrayList<>();
+                if (group.getTestCases() != null) {
+                    for (TestScopeResult.TestCase testCase : group.getTestCases()) {
+                        Map<String, Object> tc = new LinkedHashMap<>();
+                        tc.put("description", testCase.getDescription());
+                        tc.put("riskLevel", testCase.getRiskLevel());
+                        tc.put("reason", testCase.getReason());
+                        testCases.add(tc);
+                    }
+                }
+                Map<String, Object> g = new LinkedHashMap<>();
+                g.put("name", nz(group.getEntryPointName(), "?"));
+                g.put("riskLevel", nz(group.getRiskLevel(), "MEDIUM"));
+                g.put("urlPattern", nz(group.getUrlPattern(), ""));
+                g.put("serviceName", nz(group.getServiceName(), ""));
+                g.put("coveredEntryIds", group.getCoveredEntryIds() == null ? List.of() : group.getCoveredEntryIds());
+                g.put("testCaseCount", testCases.size());
+                g.put("testCases", testCases);
+                groups.add(g);
+            }
+        }
+        List<Map<String, Object>> entryMaps = new ArrayList<>();
+        for (ImpactResult.AffectedEntryPoint ep : entries) {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("nodeId", ep.getNodeId());
+            m.put("entryType", ep.getEntryType());
+            m.put("httpMethod", ep.getHttpMethod());
+            m.put("urlPattern", ep.getUrlPattern());
+            m.put("className", ep.getClassName());
+            m.put("methodName", ep.getMethodName());
+            m.put("serviceName", ep.getServiceName());
+            m.put("crossService", ep.getCrossService());
+            entryMaps.add(m);
+        }
+        List<Map<String, Object>> fileMaps = new ArrayList<>();
+        if (diff.getFiles() != null) {
+            for (DiffResult.FileDiff file : diff.getFiles()) {
+                Map<String, Object> f = new LinkedHashMap<>();
+                f.put("filePath", file.getFilePath());
+                f.put("changeType", file.getChangeType());
+                f.put("additions", file.getAdditions());
+                f.put("deletions", file.getDeletions());
+                fileMaps.add(f);
             }
         }
         Map<String, Object> info = new LinkedHashMap<>();
@@ -343,6 +556,8 @@ public class E2eStage implements StageHandler {
         info.put("skippedCount", skipped.size());
         info.put("riskLevel", nz(impact.getRiskLevel(), "-"));
         info.put("skipped", skipped);
+        info.put("entries", entryMaps);
+        info.put("files", fileMaps);
         info.put("groups", groups);
         return new MergePoints(cases, info);
     }
@@ -590,8 +805,11 @@ public class E2eStage implements StageHandler {
         resolve.add("-q");
         resolve.add("dependency:build-classpath");
         resolve.add("-Dmdep.outputFile=" + cpFile.toAbsolutePath());
-        // 只取编译+运行依赖：测试依赖（junit/mockito 等）不该上服务 classpath（2.8 插件默认会把 test scope 带进来）
+        // 只取编译+运行依赖：测试依赖（junit/mockito 等）不该上服务 classpath。
+        // 插件 2.8 默认把 test scope 带进来，且只认 includeScope（不带 mdep 前缀）；
+        // 新插件认 mdep.includeScope——两个都传，兼容新旧（不认识的那个被忽略）。
         resolve.add("-Dmdep.includeScope=compile");
+        resolve.add("-DincludeScope=compile");
         CommandRunner.Result resolved = runner.run(module, resolve, log, 10, TimeUnit.MINUTES, null, null);
         String dependencies = readText(cpFile);
         if (dependencies == null && !resolved.ok()) {

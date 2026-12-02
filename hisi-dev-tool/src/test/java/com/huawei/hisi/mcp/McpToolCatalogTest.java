@@ -90,6 +90,9 @@ class McpToolCatalogTest {
         out.put("log_query", params("keyword", p(false, "string"), "logLevel", p(false, "string", "ERROR", "WARN", "INFO", "DEBUG"), "appId", p(false, "string"), "traceId", p(false, "string"), "contentContains", p(false, "string"), "dslQuery", p(false, "string"), "startTime", p(false, "string"), "endTime", p(false, "string"), "size", p(false, "number"), "errorOnly", p(false, "boolean"), "sortOrder", p(false, "string", "asc", "desc")));
         out.put("log_report", params("reportId", p(true, "number")));
         out.put("log_report_status", params("reportId", p(true, "number")));
+        out.put("ma_diff_files", params("worktree", p(true, "string"), "runId", p(true, "number")));
+        out.put("ma_impact_entries", params("worktree", p(true, "string"), "runId", p(true, "number")));
+        out.put("ma_test_scope", params("worktree", p(true, "string"), "runId", p(true, "number"), "entryId", p(false, "string")));
         return Map.copyOf(out);
     }
 

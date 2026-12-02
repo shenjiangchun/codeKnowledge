@@ -5,6 +5,7 @@ import com.huawei.hisi.apm.service.TargetProcessManager;
 import com.huawei.hisi.mergeanalysis.service.DiffExtractService;
 import com.huawei.hisi.mergeanalysis.service.ImpactAnalysisService;
 import com.huawei.hisi.mergeanalysis.service.TestScopeService;
+import com.huawei.hisi.piagent.PiFlowClient;
 import com.huawei.hisi.ram.model.EventType;
 import com.huawei.hisi.workbench.model.WorkbenchFixRun;
 import com.huawei.hisi.workbench.model.WorkbenchItem;
@@ -126,7 +127,8 @@ class StageGuardsTest {
         Map<String, Object> spec = specOf(testCase("unit", "空服务时返回 503", "com.a.UserControllerTest#a", "断言 503"));
 
         StageHandler.StageOutcome outcome = new E2eStage(mock(TargetProcessManager.class),
-                mock(DiffExtractService.class), mock(ImpactAnalysisService.class), mock(TestScopeService.class)).execute(
+                mock(DiffExtractService.class), mock(ImpactAnalysisService.class), mock(TestScopeService.class),
+                mock(PiFlowClient.class), new ObjectMapper()).execute(
                 contextWith(Map.of("spec", spec), temp.toString()));
 
         assertEquals(StageHandler.StageOutcome.FAILED, outcome.kind());
@@ -142,7 +144,8 @@ class StageGuardsTest {
         StageContext ctx = contextWith(Map.of("spec", spec), "/nowhere-no-boot-entry");
 
         StageHandler.StageOutcome outcome = new E2eStage(mock(TargetProcessManager.class),
-                mock(DiffExtractService.class), mock(ImpactAnalysisService.class), mock(TestScopeService.class)).execute(ctx);
+                mock(DiffExtractService.class), mock(ImpactAnalysisService.class), mock(TestScopeService.class),
+                mock(PiFlowClient.class), new ObjectMapper()).execute(ctx);
 
         assertFalse(outcome.kind().equals(StageHandler.StageOutcome.FAILED) && outcome.message().contains("未定义"),
                 "不应因项目没有启动类而要求 Spec 提供 api/e2e 用例，实际：" + outcome.message());
@@ -154,7 +157,8 @@ class StageGuardsTest {
         // （真机上第 12 轮回归都通过了，却在这里被判失败）
         Map<String, Object> spec = specOf(testCase("unit", "空服务时返回 503", "com.a.UserControllerTest#a", "断言 503"));
         E2eStage stage = new E2eStage(mock(TargetProcessManager.class),
-                mock(DiffExtractService.class), mock(ImpactAnalysisService.class), mock(TestScopeService.class));
+                mock(DiffExtractService.class), mock(ImpactAnalysisService.class), mock(TestScopeService.class),
+                mock(PiFlowClient.class), new ObjectMapper());
         stage.serviceE2e = false;
 
         StageHandler.StageOutcome outcome = stage.execute(contextWith(Map.of("spec", spec)));
