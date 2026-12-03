@@ -77,22 +77,39 @@ public class CrossServiceFactService {
     }
 
     /**
-     * 本项目没有的类在别的项目里的源文件：查图谱里该类 Method 节点的 filePath。
-     * 图谱是持久的，所以后端重启后只重建实现方，也还能找到共享 API 仓库里的父接口，继承的入口与契约不会丢。
+     * 本项目没有的类在别的项目里的源文件：优先查图谱里 `:Class` 节点的 filePath（纯常量类没有方法，只有 `:Class` 节点），
+     * 找不到再回退查 `:Method` 节点的 filePath（兼容未建 `:Class` 的历史图谱）。
+     * 图谱是持久的，所以后端重启后只重建实现方或消费方，也还能找到共享 API / 常量仓库里的源文件。
      */
     java.nio.file.Path locateExternalSource(String fqn) {
-        // 嵌套类在图里的 className 有「外部类.内部类」和「外部类$内部类」两种写法，都试
-        String nested = fqn.substring(0, fqn.lastIndexOf('.')) + "$" + fqn.substring(fqn.lastIndexOf('.') + 1);
+        if (fqn == null || fqn.isBlank()) return null;
+        int lastDot = fqn.lastIndexOf('.');
+        // 嵌套类在图里的 className 有「外部类.内部类」「外部类$内部类」以及外层类三种可能
+        String nested = lastDot > 0 ? fqn.substring(0, lastDot) + "$" + fqn.substring(lastDot + 1) : fqn;
+        String outer = lastDot > 0 ? fqn.substring(0, lastDot) : fqn;
         try {
             String projectPath = sessionProjectPath.get();
+            String safeProject = projectPath == null ? "" : projectPath;
             Object filePath = neo4jClient.query("""
-                            MATCH (m:Method)
-                            WHERE m.projectPath <> $project AND m.filePath IS NOT NULL
-                              AND (m.className = $fqn OR m.className = $nested)
-                            RETURN m.filePath AS filePath LIMIT 1
+                            MATCH (c:Class)
+                            WHERE c.filePath IS NOT NULL
+                              AND (c.className = $fqn OR c.className = $nested OR c.className = $outer)
+                            RETURN c.filePath AS filePath
+                            ORDER BY CASE WHEN c.projectPath <> $project THEN 0 ELSE 1 END
+                            LIMIT 1
                             """)
-                    .bind(projectPath).to("project").bind(fqn).to("fqn").bind(nested).to("nested")
+                    .bind(safeProject).to("project").bind(fqn).to("fqn").bind(nested).to("nested").bind(outer).to("outer")
                     .fetch().one().map(r -> r.get("filePath")).orElse(null);
+            if (filePath == null) {
+                filePath = neo4jClient.query("""
+                                MATCH (m:Method)
+                                WHERE m.projectPath <> $project AND m.filePath IS NOT NULL
+                                  AND (m.className = $fqn OR m.className = $nested)
+                                RETURN m.filePath AS filePath LIMIT 1
+                                """)
+                        .bind(safeProject).to("project").bind(fqn).to("fqn").bind(nested).to("nested")
+                        .fetch().one().map(r -> r.get("filePath")).orElse(null);
+            }
             return filePath == null ? null : Path.of(String.valueOf(filePath));
         } catch (Exception e) {
             log.debug("[XService] 定位 {} 的外部源文件失败: {}", fqn, e.getMessage());
@@ -182,14 +199,15 @@ public class CrossServiceFactService {
     }
 
     /**
-     * 给 HTTP / FEIGN_CLIENT 入口点补跨服务匹配要用的属性：
-     * 拆出 httpMethod 与 path（变量段归一成 {}，保留大小写）、拼上提供方的 context-path、写所属微服务名。
+     * 给全部入口点补所属微服务名（microService），并给 HTTP / FEIGN_CLIENT / MQ_CONSUMER 补跨服务匹配属性：
+     * 拆出 httpMethod 与 path（变量段归一成 {}，保留大小写）、拼上提供方的 context-path。
      * 现有的 entryKey 仍按原样保留，老查询不受影响。
      */
     public void annotateEntryPoints(List<com.huawei.hisi.neo4j.model.EntryPointNode> entryPoints, Session session) {
         String serviceName = session.manifest.getServiceName();
         String contextPath = session.manifest.getContextPath();
         for (com.huawei.hisi.neo4j.model.EntryPointNode e : entryPoints) {
+            e.setMicroService(serviceName);
             boolean http = com.huawei.hisi.neo4j.model.EntryPointNode.TYPE_HTTP.equals(e.getEntryType());
             boolean feign = com.huawei.hisi.neo4j.model.EntryPointNode.TYPE_FEIGN_CLIENT.equals(e.getEntryType());
             if (com.huawei.hisi.neo4j.model.EntryPointNode.TYPE_MQ_CONSUMER.equals(e.getEntryType())) {
@@ -197,11 +215,9 @@ public class CrossServiceFactService {
                 String key = e.getEntryKey() == null ? "" : e.getEntryKey();
                 int c = key.lastIndexOf(':');
                 e.setTopic(c >= 0 && c < key.length() - 1 ? key.substring(c + 1).trim() : null);
-                e.setMicroService(serviceName);
                 continue;
             }
             if (!http && !feign) continue;
-            e.setMicroService(serviceName);
             // entryKey 形如 "GET /users/{id}"（Feign 为 "svc|GET /users/{id}"）
             String key = e.getEntryKey() == null ? "" : e.getEntryKey();
             int bar = feign ? key.indexOf('|') : -1;

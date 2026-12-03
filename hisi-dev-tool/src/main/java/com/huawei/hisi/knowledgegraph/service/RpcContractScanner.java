@@ -129,7 +129,7 @@ public class RpcContractScanner {
             AnnotationExpr feign = annotation(clazz, "FeignClient");
             if (clazz.isInterface() && feign != null) {
                 index.interfaceProtocol.put(fqn, PROTO_FEIGN);
-                index.feignServiceName.put(fqn, resolvePlaceholders(annotationString(feign, "name", "value")));
+                index.feignServiceName.put(fqn, resolveFeignServiceName(feign));
                 index.feignDeclarations.put(fqn, clazz);
                 return;
             }
@@ -160,6 +160,14 @@ public class RpcContractScanner {
     public void collectInheritedFeignContracts(CompilationUnit cu, String projectPath, String filePath, ContractIndex index) {
         for (String feign : List.copyOf(index.feignDeclarations.keySet())) {
             ClassOrInterfaceDeclaration decl = index.feignDeclarations.get(feign);
+            // 全部文件均已登记进 GLOBAL_DECLARATIONS 后重新解析一次服务名，避免扫描顺序导致常量类晚于 Feign 接口出现
+            AnnotationExpr feignAnn = annotation(decl, "FeignClient");
+            if (feignAnn != null) {
+                String resolved = resolveFeignServiceName(feignAnn);
+                if (resolved != null && !resolved.isBlank()) {
+                    index.feignServiceName.put(feign, resolved);
+                }
+            }
             // 本接口声明的方法
             decl.getMethods().forEach(m -> index.feignMethodOwner.put(feign + "." + m.getNameAsString(), feign));
             // 父接口链上声明的方法：契约类型是父接口
@@ -320,36 +328,50 @@ public class RpcContractScanner {
     }
 
     private java.util.function.Function<String, java.nio.file.Path> externalSourceLocator;
+    /** 本轮建图里已确认外部图谱查不到的类名缓存（避免对三方 jar 里的常量类反复查 Neo4j）。 */
+    private final Set<String> externalLookupMisses = java.util.concurrent.ConcurrentHashMap.newKeySet();
     /** 占位符键 → 项目自己配置里的值（@Value("${key}") 没有默认值时对回 application.yml 等）。静态绑定：本类是单例、建图串行，静态辅助方法直接用。 */
     private static java.util.function.Function<String, String> configValueResolver;
 
     /**
-     * 注册表里也没有（典型场景：后端重启后只重建了实现方，API 项目没有跟着重建）：请定位器给出这个类在别的项目里的源文件，
-     * 现场解析后登记。定位器一般查图谱里同名类的 filePath——图谱是持久的，所以不依赖「先重建 API 项目」。
+     * 注册表里也没有（典型场景：后端重启后只重建了实现方/消费方，API 或常量仓库没有跟着重建）：请定位器给出这个类在别的项目里的源文件，
+     * 现场解析后把文件内全部类声明一起登记。定位器查图谱里同名类的 filePath——图谱是持久的，所以不依赖「先重建 API/常量项目」。
      * 读不到就返回 null，调用方按解析不出处理（不猜）。
      */
     private ClassOrInterfaceDeclaration loadExternalDeclaration(String fqn) {
-        if (externalSourceLocator == null) return null;
+        if (externalSourceLocator == null || fqn == null || fqn.isBlank()) return null;
+        if (externalLookupMisses.contains(fqn)) return null;
         java.nio.file.Path source;
         try {
             source = externalSourceLocator.apply(fqn);
         } catch (Exception e) {
             log.debug("[XService] 定位外部声明失败 {}: {}", fqn, e.getMessage());
+            externalLookupMisses.add(fqn);
             return null;
         }
-        if (source == null || !java.nio.file.Files.isRegularFile(source)) return null;
+        if (source == null || !java.nio.file.Files.isRegularFile(source)) {
+            externalLookupMisses.add(fqn);
+            return null;
+        }
         try {
             CompilationUnit cu = com.github.javaparser.StaticJavaParser.parse(source);
+            ClassOrInterfaceDeclaration matched = null;
             for (ClassOrInterfaceDeclaration c : cu.findAll(ClassOrInterfaceDeclaration.class)) {
-                if (!qualifiedName(cu, c).equals(fqn)) continue;
-                ContractIndex.GLOBAL_DECLARATIONS.put(fqn, c);
-                ContractIndex.GLOBAL_UNITS.put(fqn, cu);
+                String cFqn = qualifiedName(cu, c);
+                ContractIndex.GLOBAL_DECLARATIONS.put(cFqn, c);
+                ContractIndex.GLOBAL_UNITS.put(cFqn, cu);
+                if (cFqn.equals(fqn)) {
+                    matched = c;
+                }
+            }
+            if (matched != null) {
                 log.info("[XService] 本项目没有 {}，已从 {} 的源文件加载", fqn, source);
-                return c;
+                return matched;
             }
         } catch (Exception e) {
             log.warn("[XService] 解析外部声明失败 {} ({}): {}", fqn, source, e.getMessage());
         }
+        externalLookupMisses.add(fqn);
         return null;
     }
 
@@ -831,7 +853,10 @@ public class RpcContractScanner {
         this.methodNodeIdOf = methodNodeIdOf;
         this.boundProjectPath = projectPath;
         this.externalSourceLocator = externalSourceLocator;
+        this.externalLookupMisses.clear();
         this.configValueResolver = configValueResolver;
+        JavaConstantResolver.setExternalDeclarationLoader(
+                externalSourceLocator != null ? this::loadExternalDeclaration : null);
     }
 
     private String boundProjectPath;
@@ -986,14 +1011,31 @@ public class RpcContractScanner {
         return v.isEmpty() ? null : v;
     }
 
-    /** 解析 ${key:default}：只认带默认值的；没有默认值的占位符在本项目内解析不了，返回 null。 */
+    /** 提取 @FeignClient 的目标服务名：先按编译期常量求值，再解析 ${key} / ${key:default} 占位符。 */
+    static String resolveFeignServiceName(AnnotationExpr feign) {
+        String raw = JavaConstantResolver.resolveAnnotationString(feign, "name", "value");
+        if (raw == null) raw = annotationString(feign, "name", "value");
+        return resolvePlaceholders(raw);
+    }
+
+    /** 解析 ${key} / ${key:default}：优先查项目配置表，其次取默认值；都解不出返回 null。 */
     static String resolvePlaceholders(String raw) {
         if (raw == null) return null;
-        Matcher m = PLACEHOLDER_WITH_DEFAULT.matcher(raw);
+        Matcher m = PLACEHOLDER_FULL.matcher(raw);
         StringBuilder sb = new StringBuilder();
         int last = 0;
         while (m.find()) {
-            sb.append(raw, last, m.start()).append(m.group(1));
+            sb.append(raw, last, m.start());
+            String key = m.group(1).trim();
+            String fallback = m.group(2);
+            String configured = configValueResolver != null ? configValueResolver.apply(key) : null;
+            if (configured != null && !configured.isBlank()) {
+                sb.append(configured.trim());
+            } else if (fallback != null && !fallback.trim().isEmpty()) {
+                sb.append(fallback.trim());
+            } else {
+                return null;
+            }
             last = m.end();
         }
         sb.append(raw.substring(last));
@@ -1027,11 +1069,15 @@ public class RpcContractScanner {
         }
     }
 
-    /** 映射注解的路径值：先按编译期常量解析（UserConstants.USER_URL → "/users"），求不出按原样文本回退。 */
+    /** 映射注解的路径值：严格按指定属性名（如 "path" 或 "value","path"）走编译期常量解析与占位符解析，求不出按原样文本回退。 */
     private static String pathValue(AnnotationExpr a, String... keys) {
-        List<String> resolved = JavaConstantResolver.resolveAnnotationPaths(a);
-        if (!resolved.isEmpty()) return resolved.get(0);
-        return annotationString(a, keys);
+        List<String> resolved = JavaConstantResolver.resolveAnnotationValues(a, keys);
+        String val = !resolved.isEmpty() ? resolved.get(0) : annotationString(a, keys);
+        if (val != null && val.contains("${")) {
+            String expanded = resolvePlaceholders(val);
+            if (expanded != null) return expanded;
+        }
+        return val;
     }
 
     static String methodMappingPath(MethodDeclaration m) {

@@ -88,8 +88,9 @@ public class KnowledgeGraphV2Controller {
             @RequestParam List<String> projectPaths,
             @RequestParam(required = false) String entryType,
             @RequestParam(defaultValue = "1") int page,
-            @RequestParam(defaultValue = "20") int pageSize) {
-        return v1.getEntryPoints(null, projectPaths, entryType, page, pageSize);
+            @RequestParam(defaultValue = "20") int pageSize,
+            @RequestParam(required = false) String keyword) {
+        return v1.getEntryPoints(null, projectPaths, entryType, page, pageSize, keyword);
     }
 
     /**
@@ -201,17 +202,22 @@ public class KnowledgeGraphV2Controller {
     }
 
     /**
-     * 按 serviceName 聚合查询入口点（支持分页）
+     * 按真实微服务名聚合查询入口点（支持分页与可选类型/关键字过滤）
      */
     @GetMapping("/entry-points/grouped")
     public ApiResponse<Map<String, Object>> getEntryPointsGrouped(
             @RequestParam List<String> projectPaths,
+            @RequestParam(required = false) String entryType,
+            @RequestParam(required = false) String keyword,
             @RequestParam(defaultValue = "1") int page,
             @RequestParam(defaultValue = "10") int pageSize) {
+        String resolvedType = KnowledgeGraphController.normalizeEntryType(entryType);
+        String trimmedKeyword = keyword != null && !keyword.isBlank() ? keyword.trim() : null;
         long skip = (long) (page - 1) * pageSize;
         List<ServiceEntryGroup> groups = neo4jEntryPointNodeRepository
-                .findByProjectPathsGroupedByServiceNamePaged(projectPaths, skip, pageSize);
-        long total = neo4jEntryPointNodeRepository.countServiceNamesByProjectPaths(projectPaths);
+                .findByProjectPathsGroupedByServiceNamePaged(projectPaths, resolvedType, trimmedKeyword, skip, pageSize);
+        long total = neo4jEntryPointNodeRepository
+                .countServiceNamesByProjectPaths(projectPaths, resolvedType, trimmedKeyword);
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("items", groups);
         result.put("total", total);

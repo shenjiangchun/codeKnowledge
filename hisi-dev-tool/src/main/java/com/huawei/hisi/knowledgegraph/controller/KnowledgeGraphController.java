@@ -978,7 +978,7 @@ public class KnowledgeGraphController implements KnowledgeGraphQueries {
     }
 
     /**
-     * 查询入口点列表
+     * 查询入口点列表（支持按入口类型与关键字过滤）
      */
     @GetMapping("/entry-points")
     public ApiResponse<Map<String, Object>> getEntryPoints(
@@ -986,31 +986,23 @@ public class KnowledgeGraphController implements KnowledgeGraphQueries {
             @RequestParam(required = false) List<String> projectPaths,
             @RequestParam(required = false) String entryType,
             @RequestParam(defaultValue = "1") int page,
-            @RequestParam(defaultValue = "20") int pageSize) {
+            @RequestParam(defaultValue = "20") int pageSize,
+            @RequestParam(required = false) String keyword) {
 
         List<String> paths = ProjectPathResolver.resolve(projectPath, projectPaths);
         if (paths.isEmpty()) {
             return ApiResponse.error(400, "projectPath or projectPaths required");
         }
 
-        // Normalize entryType alias: MCP uses "CONTROLLER"/"MQ_LISTENER" but Neo4j stores "HTTP"/"MQ_CONSUMER"
-        String resolvedType = entryType;
-        if (resolvedType != null) {
-            resolvedType = switch (resolvedType.toUpperCase()) {
-                case "CONTROLLER" -> "HTTP";
-                case "MQ_LISTENER" -> "MQ_CONSUMER";
-                case "ALL" -> null;
-                default -> resolvedType;
-            };
-        }
+        // Normalize entryType alias: MCP/frontend uses "CONTROLLER"/"MQ"/"MQ_LISTENER" while Neo4j stores "HTTP"/"MQ_CONSUMER"
+        String resolvedType = normalizeEntryType(entryType);
+        String trimmedKeyword = keyword != null && !keyword.isBlank() ? keyword.trim() : null;
 
         long skip = (long) (page - 1) * pageSize;
-        var neo4jEntryPoints = resolvedType != null && !resolvedType.isEmpty()
-                ? neo4jEntryPointNodeRepository.findByProjectPathsAndEntryTypePaged(paths, resolvedType, skip, pageSize)
-                : neo4jEntryPointNodeRepository.findByProjectPathsPaged(paths, skip, pageSize);
-        long total = resolvedType != null && !resolvedType.isEmpty()
-                ? neo4jEntryPointNodeRepository.countByProjectPathsAndEntryType(paths, resolvedType)
-                : neo4jEntryPointNodeRepository.countByProjectPaths(paths);
+        var neo4jEntryPoints = neo4jEntryPointNodeRepository.findByProjectPathsFilteredPaged(
+                paths, resolvedType, trimmedKeyword, skip, pageSize);
+        long total = neo4jEntryPointNodeRepository.countByProjectPathsFiltered(
+                paths, resolvedType, trimmedKeyword);
 
         List<Map<String, Object>> items = new ArrayList<>();
         for (var ep : neo4jEntryPoints) {
@@ -1033,6 +1025,22 @@ public class KnowledgeGraphController implements KnowledgeGraphQueries {
         result.put("page", page);
         result.put("pageSize", pageSize);
         return ApiResponse.success(result);
+    }
+
+    @Override
+    public ApiResponse<Map<String, Object>> getEntryPoints(
+            String projectPath, List<String> projectPaths, String entryType, int page, int pageSize) {
+        return getEntryPoints(projectPath, projectPaths, entryType, page, pageSize, null);
+    }
+
+    public static String normalizeEntryType(String entryType) {
+        if (entryType == null || entryType.isBlank()) return null;
+        return switch (entryType.trim().toUpperCase()) {
+            case "CONTROLLER" -> "HTTP";
+            case "MQ", "MQ_LISTENER" -> "MQ_CONSUMER";
+            case "ALL" -> null;
+            default -> entryType.trim();
+        };
     }
 
     /**

@@ -2144,22 +2144,36 @@ public class KnowledgeGraphBuilder {
     }
 
     /**
-     * 从 @FeignClient 注解提取 serviceName (name/value 属性)
+     * 从 @FeignClient 注解提取 serviceName (name/value 属性)：
+     * 优先走编译期常量解析（处理 {@code @FeignClient(name = CpmConstants.CPM_SERVICE_NAME)}），
+     * 再展开 {@code ${key:default}} / 项目配置占位符，解析不出再回退原样文本。
      */
     protected String extractFeignServiceName(com.github.javaparser.ast.body.ClassOrInterfaceDeclaration clazz) {
         for (com.github.javaparser.ast.expr.AnnotationExpr annotation : clazz.getAnnotations()) {
             if (!annotation.getNameAsString().equals("FeignClient")) continue;
 
+            String resolved = JavaConstantResolver.resolveAnnotationString(annotation, "name", "value");
+            if (resolved != null && !resolved.isBlank()) {
+                String expanded = RpcContractScanner.resolvePlaceholders(resolved);
+                return (expanded != null && !expanded.isBlank()) ? expanded : resolved.trim();
+            }
+
             if (annotation instanceof com.github.javaparser.ast.expr.NormalAnnotationExpr normalAnnotation) {
                 for (var pair : normalAnnotation.getPairs()) {
                     if (pair.getNameAsString().equals("name") || pair.getNameAsString().equals("value")) {
                         String value = pair.getValue().toString().replaceAll("\"", "").trim();
-                        if (!value.isEmpty()) return value;
+                        if (!value.isEmpty()) {
+                            String expanded = RpcContractScanner.resolvePlaceholders(value);
+                            return (expanded != null && !expanded.isBlank()) ? expanded : value;
+                        }
                     }
                 }
             } else if (annotation instanceof com.github.javaparser.ast.expr.SingleMemberAnnotationExpr singleAnnotation) {
                 String value = singleAnnotation.getMemberValue().toString().replaceAll("\"", "").trim();
-                if (!value.isEmpty()) return value;
+                if (!value.isEmpty()) {
+                    String expanded = RpcContractScanner.resolvePlaceholders(value);
+                    return (expanded != null && !expanded.isBlank()) ? expanded : value;
+                }
             }
         }
         return clazz.getNameAsString(); // fallback: use class name
@@ -2172,18 +2186,25 @@ public class KnowledgeGraphBuilder {
         for (com.github.javaparser.ast.expr.AnnotationExpr annotation : clazz.getAnnotations()) {
             if (!annotation.getNameAsString().equals("FeignClient")) continue;
 
+            String resolved = JavaConstantResolver.resolveAnnotationString(annotation, "path");
+            if (resolved != null && !resolved.isBlank()) {
+                String expanded = resolved.contains("${") ? RpcContractScanner.resolvePlaceholders(resolved) : resolved;
+                return expanded != null ? expanded : resolved;
+            }
+
             if (annotation instanceof com.github.javaparser.ast.expr.NormalAnnotationExpr normalAnnotation) {
                 for (var pair : normalAnnotation.getPairs()) {
                     if (pair.getNameAsString().equals("path")) {
-                        // 常量引用（@FeignClient(path = Routes.PREFIX)）按编译期常量解析
-                        List<String> resolved = JavaConstantResolver.resolvePathValues(pair.getValue());
-                        if (!resolved.isEmpty()) return resolved.get(0);
                         String value = pair.getValue().toString().replaceAll("\"", "").trim();
                         // Handle array syntax: {"value"} → value
                         if (value.startsWith("{") && value.endsWith("}")) {
                             value = value.substring(1, value.length() - 1).trim();
                             if (value.contains(",")) value = value.split(",")[0].trim();
                             value = value.replaceAll("\"", "").trim();
+                        }
+                        if (value.contains("${")) {
+                            String expanded = RpcContractScanner.resolvePlaceholders(value);
+                            if (expanded != null) return expanded;
                         }
                         return value;
                     }
