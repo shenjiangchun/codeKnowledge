@@ -1,6 +1,11 @@
 <template>
   <div class="report-detail">
-    <el-card v-loading="loading">
+    <el-card v-if="invalidId">
+      <el-empty description="报告链接无效：报告 ID 不存在或已被删除">
+        <el-button type="primary" @click="goBack">返回日志分析</el-button>
+      </el-empty>
+    </el-card>
+    <el-card v-else v-loading="loading">
       <template #header>
         <div class="card-header">
           <span>分析报告 #{{ reportId }}</span>
@@ -173,7 +178,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, onUnmounted } from 'vue'
+import { ref, computed, onMounted, onUnmounted, onActivated, onDeactivated } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { logAnalysisApi } from '@/api/logAnalysis'
@@ -191,7 +196,11 @@ import FollowupPanel from '@/components/log-analysis/FollowupPanel.vue'
 
 const route = useRoute()
 const router = useRouter()
-const reportId = computed(() => route.params.id as string)
+// AppLayout 使用 <keep-alive :key="r.fullPath">，每个报告详情页实例对应固定 ID；
+// 挂载时固化，避免切到其他路由后全局 route.params.id 变 undefined 导致后台刷 /report/undefined/status
+const reportId = ref(String(route.params.id ?? ''))
+/** 路由 id 无效(如 /report/undefined):直接进入错误态,不做任何轮询,避免对后端刷无效请求 */
+const invalidId = computed(() => !/^\d+$/.test(reportId.value))
 const loading = ref(false)
 const reanalyzing = ref(false)
 const exporting = ref(false)
@@ -371,6 +380,7 @@ const scheduleStatusPoll = (delay: number) => {
 
 /** 轮询任务状态，分析结束后重新加载报告。 */
 const pollStatus = async () => {
+  if (invalidId.value) return
   try {
     const st = await logAnalysisApi.getStatus(reportId.value)
     if (st.status === 'completed' || st.status === 'failed' || st.status === 'error') {
@@ -439,6 +449,8 @@ const handleExportMd = async () => {
 }
 
 onMounted(async () => {
+  // 无效 id(如 /report/undefined):不加载、不轮询,页面显示错误态
+  if (invalidId.value) return
   // 报告可能仍在分析中（例如分析期间刷新了页面）：此时详情接口会返回「尚未完成」，先看任务状态
   try {
     const st = await logAnalysisApi.getStatus(reportId.value)
@@ -454,6 +466,12 @@ onMounted(async () => {
   loadFixSessions()
 })
 
+onDeactivated(stopStatusPolling)
+onActivated(() => {
+  if (!invalidId.value && analyzing.value) {
+    scheduleStatusPoll(1000)
+  }
+})
 onUnmounted(stopStatusPolling)
 </script>
 

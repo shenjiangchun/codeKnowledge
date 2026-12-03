@@ -5,14 +5,15 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
-import org.springframework.web.client.HttpClientErrorException;
 import org.springframework.web.client.ResourceAccessException;
 import org.springframework.web.client.ResponseExtractor;
+import org.springframework.web.client.RestClientResponseException;
 import org.springframework.web.client.RestTemplate;
 
 import java.io.IOException;
@@ -20,6 +21,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.InetAddress;
 import java.net.UnknownHostException;
+import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.util.Enumeration;
@@ -55,16 +57,29 @@ public class LlmProxyController {
     private final String upstreamApiKey;
     private final byte[] proxyToken;
 
+    @Autowired
     public LlmProxyController(LlmGateway gateway,
                               LlmGatewayProperties properties,
+                              @Value("${piagent.model-base-url:}") String piModelBaseUrl,
                               @Value("${anthropic.base-url:}") String anthropicBaseUrl,
                               @Value("${anthropic.api-key:}") String anthropicApiKey) {
         this.gateway = gateway;
         this.properties = properties;
         this.upstreamApiKey = anthropicApiKey == null ? "" : anthropicApiKey;
         this.restTemplate = new RestTemplate();
-        this.upstreamUrl = resolveUpstream(anthropicBaseUrl);
+        // 与 PiAgentInstaller 保持同一配置口径：优先 piagent.model-base-url，为空再回退 anthropic.base-url
+        String configuredUrl = (piModelBaseUrl != null && !piModelBaseUrl.isBlank())
+                ? piModelBaseUrl : anthropicBaseUrl;
+        this.upstreamUrl = resolveUpstream(configuredUrl);
         this.proxyToken = randomToken();
+    }
+
+    /** 供单测使用的四参构造器。 */
+    LlmProxyController(LlmGateway gateway,
+                       LlmGatewayProperties properties,
+                       String anthropicBaseUrl,
+                       String anthropicApiKey) {
+        this(gateway, properties, "", anthropicBaseUrl, anthropicApiKey);
     }
 
     /** pi 进程要用作 {@code HISI_LLM_KEY} 的代理令牌（不落盘，只经子进程环境传递）。 */
@@ -106,7 +121,7 @@ public class LlmProxyController {
                         forward(body, copyHeaders(req), resp, query);
                         return null;
                     });
-        } catch (HttpClientErrorException e) {
+        } catch (RestClientResponseException e) {
             if (e.getStatusCode().value() == 429) {
                 log.warn("[LlmProxy] 上游 429，等待冷却后重发一次");
                 try {
@@ -116,18 +131,24 @@ public class LlmProxyController {
                                 forward(body, copyHeaders(req), resp, query);
                                 return null;
                             });
-                } catch (RuntimeException retryEx) {
-                    if (retryEx instanceof HttpClientErrorException retryE
-                            && retryE.getStatusCode().value() == 429) {
+                } catch (RestClientResponseException retryE) {
+                    if (retryE.getStatusCode().value() == 429) {
                         resp.setHeader("Retry-After", "20");
                         error(resp, 429, "rate_limit_error", "上游限流");
                         return;
                     }
+                    passthroughError(resp, retryE);
+                } catch (ResourceAccessException retryEx) {
+                    error(resp, 504, "timeout_error", "上游连接超时");
+                } catch (RuntimeException retryEx) {
                     error(resp, 502, "api_error", "上游失败：" + retryEx.getMessage());
                 }
                 return;
             }
-            error(resp, 502, "api_error", "上游错误 " + e.getStatusCode().value());
+            // 非 429 的上游 HTTP 错误（如 400/1210「不支持关闭思考」、401、413、5xx）：
+            // 原样透传状态码、Content-Type 与响应体，不改写成 502 也不丢正文，
+            // 让 pi 与 PiAgentLlmClient 按上游真实错误码自愈。
+            passthroughError(resp, e);
         } catch (ResourceAccessException e) {
             error(resp, 504, "timeout_error", "上游连接超时");
         } catch (Exception e) {
@@ -214,13 +235,36 @@ public class LlmProxyController {
         return java.util.HexFormat.of().formatHex(raw).getBytes(java.nio.charset.StandardCharsets.UTF_8);
     }
 
+    /** 透传上游非 429 HTTP 错误：保留真实状态码、Content-Type 与原始字节，不篡改错误语义。 */
+    private static void passthroughError(HttpServletResponse resp, RestClientResponseException e) {
+        if (resp.isCommitted()) return;
+        byte[] raw = e.getResponseBodyAsByteArray();
+        if (raw.length == 0) {
+            error(resp, e.getStatusCode().value(), "api_error", "上游错误 " + e.getStatusCode().value());
+            return;
+        }
+        resp.setStatus(e.getStatusCode().value());
+        HttpHeaders headers = e.getResponseHeaders();
+        String ct = headers == null ? null : headers.getFirst(HttpHeaders.CONTENT_TYPE);
+        resp.setContentType((ct != null && !ct.isBlank()) ? ct : "application/json;charset=UTF-8");
+        try {
+            OutputStream out = resp.getOutputStream();
+            out.write(raw);
+            out.flush();
+        } catch (IOException ignored) {
+            // 客户端已断开
+        }
+    }
+
     private static void error(HttpServletResponse resp, int status, String type, String message) {
         if (resp.isCommitted()) return;
         resp.setStatus(status);
-        resp.setContentType("application/json");
+        resp.setCharacterEncoding(StandardCharsets.UTF_8.name());
+        resp.setContentType("application/json;charset=UTF-8");
         try {
+            String safeMsg = message == null ? "" : message.replace("\\", "\\\\").replace("\"", "'");
             resp.getWriter().write("{\"type\":\"error\",\"error\":{\"type\":\""
-                    + type + "\",\"message\":\"" + message.replace("\"", "'") + "\"}}");
+                    + type + "\",\"message\":\"" + safeMsg + "\"}}");
         } catch (IOException ignored) {
             // 客户端已断开
         }

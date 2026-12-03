@@ -736,7 +736,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, computed, watch, onMounted, onUnmounted } from 'vue'
+import { ref, reactive, computed, watch, onMounted, onUnmounted, onActivated, onDeactivated } from 'vue'
 import { useRouter } from 'vue-router'
 import { Search, Document, Warning, Cpu, Check, Delete, Plus, Download, SetUp } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
@@ -1008,6 +1008,7 @@ const startProgressPolling = () => {
 
   for (const report of toPoll) {
     const reportId = report.reportId
+    if (!reportId) continue
     if (!pollingTimers.has(reportId)) {
       // 立即获取一次状态
       pollReportStatus(reportId)
@@ -1182,7 +1183,17 @@ onMounted(() => {
   // activeTab defaults to 'query', config/reports loaded on tab switch via watch
 })
 
-// L-11: 组件卸载时清理所有定时器
+// L-11: 组件失活（keep-alive 切页）与卸载时清理所有定时器，避免后台空轮询
+onDeactivated(() => {
+  clearAllPollingTimers()
+})
+
+onActivated(() => {
+  if (activeTab.value === 'reports') {
+    startProgressPolling()
+  }
+})
+
 onUnmounted(() => {
   clearAllPollingTimers()
 })

@@ -109,6 +109,55 @@ class LlmProxyControllerTest {
 
         assertThat(resp.getStatus()).isEqualTo(429);
         assertThat(resp.getHeader("Retry-After")).isEqualTo("20");
+        assertThat(resp.getContentType()).containsIgnoringCase("UTF-8");
+        assertThat(resp.getContentAsString(java.nio.charset.StandardCharsets.UTF_8)).contains("上游限流");
         upstream.verify();
+    }
+
+    @Test
+    @DisplayName("上游 400/1210（不支持关闭思考）：原样透传 400 与原始 UTF-8 JSON，不改写 502 也不乱码")
+    void upstream400ThinkingRefusedPassedThroughVerbatim() throws Exception {
+        String upstreamBody = "{\"type\":\"error\",\"error\":{\"type\":\"1210\",\"message\":\"该模型始终思考，不支持关闭思考\"}}";
+        upstream.expect(requestTo("http://upstream.example/v1/messages?beta=true"))
+                .andRespond(withStatus(org.springframework.http.HttpStatus.BAD_REQUEST)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .body(upstreamBody.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+
+        MockHttpServletRequest req = request();
+        req.setQueryString("beta=true");
+        MockHttpServletResponse resp = new MockHttpServletResponse();
+        controller.messages(req, resp);
+
+        assertThat(resp.getStatus()).isEqualTo(400);
+        assertThat(resp.getContentAsString(java.nio.charset.StandardCharsets.UTF_8)).isEqualTo(upstreamBody);
+        upstream.verify();
+    }
+
+    @Test
+    @DisplayName("上游 500：原样透传状态码与原始错误体")
+    void upstream500PassedThroughVerbatim() throws Exception {
+        String upstreamBody = "{\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"upstream overloaded\"}}";
+        upstream.expect(requestTo("http://upstream.example/v1/messages"))
+                .andRespond(withStatus(org.springframework.http.HttpStatus.INTERNAL_SERVER_ERROR)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .body(upstreamBody.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+
+        MockHttpServletRequest req = request();
+        MockHttpServletResponse resp = new MockHttpServletResponse();
+        controller.messages(req, resp);
+
+        assertThat(resp.getStatus()).isEqualTo(500);
+        assertThat(resp.getContentAsString(java.nio.charset.StandardCharsets.UTF_8)).isEqualTo(upstreamBody);
+        upstream.verify();
+    }
+
+    @Test
+    @DisplayName("上游地址优先级：piagent.model-base-url 优先于 anthropic.base-url")
+    void piModelBaseUrlTakesPrecedenceOverAnthropicBaseUrl() {
+        LlmGatewayProperties props = new LlmGatewayProperties();
+        LlmProxyController custom = new LlmProxyController(
+                gateway, props, "http://pi-gw.internal:9999", "http://anthropic-fallback.example", "k");
+        assertThat(ReflectionTestUtils.getField(custom, "upstreamUrl"))
+                .isEqualTo("http://pi-gw.internal:9999/v1/messages");
     }
 }
