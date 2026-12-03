@@ -25,6 +25,7 @@ class JavaConstantResolverTest {
     void clearRegistry() {
         RpcContractScanner.ContractIndex.GLOBAL_DECLARATIONS.clear();
         RpcContractScanner.ContractIndex.GLOBAL_UNITS.clear();
+        JavaConstantResolver.setExternalDeclarationLoader(null);
     }
 
     private static void register(CompilationUnit cu) {
@@ -157,6 +158,146 @@ class JavaConstantResolverTest {
 
         assertEquals("/a/b", resolveField(cu, "C"));
         assertEquals(null, resolveField(cu, "X"), "循环引用要安全返回 null，不死循环");
+    }
+
+    @Test
+    @DisplayName("@FeignClient(name/value/path) 常量引用、通配导入、全限定名、继承常量与跨仓外部加载")
+    void resolvesFeignConstantsAndCrossRepoLoader() {
+        CompilationUnit baseConsts = StaticJavaParser.parse("""
+                package com.demo.cpm.constant;
+                public interface BaseCpmConstants {
+                    String BASE_PATH = "/cpm";
+                }
+                """);
+        CompilationUnit cpmConsts = StaticJavaParser.parse("""
+                package com.demo.cpm.constant;
+                public final class CpmConstants implements BaseCpmConstants {
+                    public static final String CPM_SERVICE_NAME = "cpm-service";
+                    public static final String CPM_CONTEXT_PATH = BASE_PATH + "/v1";
+                    public static final String PLACEHOLDER_SVC = "${hidop.application.name:hibi-framework}";
+                }
+                """);
+        register(baseConsts);
+
+        // 模拟 CpmConstants 在另一个仓库（不在 GLOBAL_DECLARATIONS，通过 externalDeclarationLoader 现场加载）
+        ClassOrInterfaceDeclaration externalDecl = cpmConsts.findFirst(ClassOrInterfaceDeclaration.class).orElseThrow();
+        JavaConstantResolver.setExternalDeclarationLoader(fqn ->
+                "com.demo.cpm.constant.CpmConstants".equals(fqn) ? externalDecl : null);
+
+        CompilationUnit feignCu = StaticJavaParser.parse("""
+                package com.demo.order.client;
+                import com.demo.cpm.constant.*;
+                import org.springframework.cloud.openfeign.FeignClient;
+                import org.springframework.web.bind.annotation.GetMapping;
+
+                @FeignClient(name = CpmConstants.CPM_SERVICE_NAME, path = CpmConstants.CPM_CONTEXT_PATH)
+                public interface FileClient {
+                    @GetMapping("/files/{id}")
+                    String getFile(Long id);
+                }
+
+                @FeignClient(value = "user-service", path = com.demo.cpm.constant.CpmConstants.BASE_PATH)
+                public interface ValueAndPathClient {
+                    @GetMapping("/u")
+                    String get();
+                }
+
+                @FeignClient(name = CpmConstants.PLACEHOLDER_SVC)
+                public interface PlaceholderClient {
+                    @GetMapping("/p")
+                    String ping();
+                }
+                """);
+
+        List<ClassOrInterfaceDeclaration> decls = feignCu.findAll(ClassOrInterfaceDeclaration.class);
+        AnnotationExpr fileFeign = decls.get(0).getAnnotationByName("FeignClient").orElseThrow();
+        assertEquals("cpm-service", JavaConstantResolver.resolveAnnotationString(fileFeign, "name", "value"));
+        assertEquals("/cpm/v1", JavaConstantResolver.resolveAnnotationString(fileFeign, "path"));
+
+        // value="user-service" 不得污染 path 属性的解析结果
+        AnnotationExpr vpFeign = decls.get(1).getAnnotationByName("FeignClient").orElseThrow();
+        assertEquals("user-service", JavaConstantResolver.resolveAnnotationString(vpFeign, "name", "value"));
+        assertEquals("/cpm", JavaConstantResolver.resolveAnnotationString(vpFeign, "path"));
+
+        // 常量值是占位符 ${hidop.application.name:hibi-framework} → resolveFeignServiceName 展开默认值
+        AnnotationExpr phFeign = decls.get(2).getAnnotationByName("FeignClient").orElseThrow();
+        assertEquals("hibi-framework", RpcContractScanner.resolveFeignServiceName(phFeign));
+    }
+
+    @Test
+    @DisplayName("RpcContractScanner：Feign 接口早于常量类扫描时仍能解出真实服务名与路径，跨服务匹配命中 INFERRED")
+    void feignConstantResolvesRegardlessOfScanOrderAndMatchesProvider() {
+        CompilationUnit clientCu = StaticJavaParser.parse("""
+                package com.demo.rms.client;
+                import com.demo.rms.constant.Rms2Contants;
+                import org.springframework.cloud.openfeign.FeignClient;
+                import org.springframework.web.bind.annotation.PostMapping;
+
+                @FeignClient(name = Rms2Contants.RMS2_SVC_ID, path = Rms2Contants.RMS2_PREFIX)
+                public interface RmsClient {
+                    @PostMapping("/records/query")
+                    String query();
+                }
+                """);
+        CompilationUnit callerCu = StaticJavaParser.parse("""
+                package com.demo.app;
+                import com.demo.rms.client.RmsClient;
+                public class AppService {
+                    private RmsClient rmsClient;
+                    public void run() {
+                        rmsClient.query();
+                    }
+                }
+                """);
+        CompilationUnit constCu = StaticJavaParser.parse("""
+                package com.demo.rms.constant;
+                public final class Rms2Contants {
+                    public static final String RMS2_SVC_ID = "rms2-service";
+                    public static final String RMS2_PREFIX = "/rms2";
+                }
+                """);
+
+        RpcContractScanner scanner = new RpcContractScanner();
+        scanner.bind(null, (cls, m) -> "app:" + cls + "." + m.getNameAsString(), "/app");
+        RpcContractScanner.ContractIndex index = new RpcContractScanner.ContractIndex();
+
+        // 故意先扫 clientCu，后扫 constCu（模拟增量构建/任意文件顺序）
+        scanner.collectContracts(clientCu, "/app", "RmsClient.java", index);
+        scanner.collectContracts(callerCu, "/app", "AppService.java", index);
+        scanner.collectContracts(constCu, "/app", "Rms2Contants.java", index);
+
+        // 阶段一收尾重解后，feignServiceName 必须是真实服务名而非常量名
+        scanner.collectInheritedFeignContracts(clientCu, "/app", "RmsClient.java", index);
+        assertEquals("rms2-service", index.feignServiceName.get("com.demo.rms.client.RmsClient"));
+
+        List<RpcFacts.OutboundCall> outbounds = scanner.scanOutbound(
+                callerCu, "/app", (cls, m) -> "app:" + cls + "." + m.getNameAsString(), index);
+        assertEquals(1, outbounds.size());
+        RpcFacts.OutboundCall ob = outbounds.get(0);
+        assertEquals("rms2-service", ob.getTargetServiceName());
+        assertEquals("POST", ob.getHttpMethod());
+        assertEquals("/rms2/records/query", ob.getPath());
+
+        // 送进 CrossServiceMatcher：按真实服务名 + 动词 + 路径命中 INFERRED（不再 UNRESOLVED）
+        java.util.Map<String, Object> obMap = new java.util.HashMap<>();
+        obMap.put("callerMethodNodeId", ob.getCallerMethodNodeId());
+        obMap.put("projectPath", "/app");
+        obMap.put("protocol", ob.getProtocol());
+        obMap.put("targetInterface", ob.getTargetInterface());
+        obMap.put("targetMethod", ob.getTargetMethod());
+        obMap.put("targetServiceName", ob.getTargetServiceName());
+        obMap.put("httpMethod", ob.getHttpMethod());
+        obMap.put("path", ob.getPath());
+        obMap.put("callLine", ob.getCallLine());
+
+        var provider = new com.huawei.hisi.knowledgegraph.link.CrossServiceMatcher.Endpoint(
+                "/rms2", "rms2-service", "HTTP", "/rms2:HTTP_query", "/rms2:RmsController.query.1",
+                "POST", "/rms2/records/query", "", "", "", null);
+        var outcome = com.huawei.hisi.knowledgegraph.link.CrossServiceMatcher.matchWithOutcome(
+                List.of(obMap), List.of(provider), java.util.Map.of("/rms2", "rms2-service"));
+        assertEquals(1, outcome.matches().size());
+        assertEquals(com.huawei.hisi.knowledgegraph.link.CrossServiceMatcher.INFERRED, outcome.matches().get(0).confidence());
+        assertEquals("rms2-service", outcome.matches().get(0).targetService());
     }
 
     private static String resolveField(CompilationUnit cu, String fieldName) {

@@ -331,6 +331,54 @@ public interface Neo4jEntryPointNodeRepository extends Neo4jRepository<EntryPoin
     );
 
     /**
+     * 按可选入口类型与关键字分页查询多个项目的入口点（投影，不含 embedding）
+     */
+    @Query("""
+        MATCH (entry:EntryPoint)
+        WHERE entry.projectPath IN $projectPaths
+          AND ($entryType IS NULL OR $entryType = '' OR entry.entryType = $entryType)
+          AND ($keyword IS NULL OR $keyword = ''
+               OR toLower(coalesce(entry.entryKey, '')) CONTAINS toLower($keyword)
+               OR toLower(coalesce(entry.briefDescription, '')) CONTAINS toLower($keyword)
+               OR toLower(coalesce(entry.microService, entry.serviceName, '')) CONTAINS toLower($keyword))
+        RETURN entry.entryId AS entryId, entry.entryType AS entryType, entry.entryKey AS entryKey,
+               entry.entryInfo AS entryInfo, entry.methodNodeId AS methodNodeId, entry.projectPath AS projectPath,
+               entry.briefDescription AS briefDescription, entry.detailedDescription AS detailedDescription,
+               coalesce(
+                 CASE WHEN entry.microService IS NOT NULL AND trim(entry.microService) <> '' THEN entry.microService ELSE NULL END,
+                 entry.serviceName
+               ) AS serviceName
+        ORDER BY entry.entryKey
+        SKIP $skip LIMIT $limit
+        """)
+    List<EntryPointListItem> findByProjectPathsFilteredPaged(
+        @Param("projectPaths") List<String> projectPaths,
+        @Param("entryType") String entryType,
+        @Param("keyword") String keyword,
+        @Param("skip") long skip,
+        @Param("limit") int limit
+    );
+
+    /**
+     * 按可选入口类型与关键字统计多个项目的入口点数量
+     */
+    @Query("""
+        MATCH (entry:EntryPoint)
+        WHERE entry.projectPath IN $projectPaths
+          AND ($entryType IS NULL OR $entryType = '' OR entry.entryType = $entryType)
+          AND ($keyword IS NULL OR $keyword = ''
+               OR toLower(coalesce(entry.entryKey, '')) CONTAINS toLower($keyword)
+               OR toLower(coalesce(entry.briefDescription, '')) CONTAINS toLower($keyword)
+               OR toLower(coalesce(entry.microService, entry.serviceName, '')) CONTAINS toLower($keyword))
+        RETURN count(entry)
+        """)
+    long countByProjectPathsFiltered(
+        @Param("projectPaths") List<String> projectPaths,
+        @Param("entryType") String entryType,
+        @Param("keyword") String keyword
+    );
+
+    /**
      * 获取多个项目下所有不同的入口类型
      */
     @Query("""
@@ -360,54 +408,111 @@ public interface Neo4jEntryPointNodeRepository extends Neo4jRepository<EntryPoin
     );
 
     /**
-     * 按 serviceName 聚合查询入口点
+     * 按真实微服务名聚合查询入口点：
+     * 优先使用 e.microService → :Service.serviceName → 非 FEIGN_CLIENT 的 e.serviceName（兼容 Python/前端模块）→ 项目目录名。
      */
     @Query("""
         MATCH (e:EntryPoint)
         WHERE e.projectPath IN $projectPaths
-        RETURN e.serviceName as serviceName,
-               collect({
-                   entryId: e.entryId,
-                   entryType: e.entryType,
-                   entryKey: e.entryKey,
-                   briefDescription: e.briefDescription
-               }) as entries,
-               count(e) as totalCount
+        WITH e.projectPath AS pp, collect(e) AS projectEntries
+        OPTIONAL MATCH (s:Service {projectPath: pp})
+        WITH pp, head(collect(s.serviceName)) AS svcName, projectEntries
+        UNWIND projectEntries AS e
+        WITH e,
+             coalesce(
+               CASE WHEN e.microService IS NOT NULL AND trim(e.microService) <> '' THEN e.microService ELSE NULL END,
+               CASE WHEN svcName IS NOT NULL AND trim(svcName) <> '' THEN svcName ELSE NULL END,
+               CASE WHEN e.serviceName IS NOT NULL AND trim(e.serviceName) <> '' AND e.entryType <> 'FEIGN_CLIENT' THEN e.serviceName ELSE NULL END,
+               last(split(replace(pp, '\\\\', '/'), '/'))
+             ) AS serviceName
+        WITH serviceName, e
+        ORDER BY serviceName, e.entryKey
+        WITH serviceName,
+             collect({
+                 entryId: e.entryId,
+                 entryType: e.entryType,
+                 entryKey: e.entryKey,
+                 briefDescription: e.briefDescription
+             }) AS entries,
+             count(e) AS totalCount
+        RETURN serviceName, entries, totalCount
         ORDER BY serviceName
         """)
     List<ServiceEntryGroup> findByProjectPathsGroupedByServiceName(@Param("projectPaths") List<String> projectPaths);
 
     /**
-     * 按 serviceName 分页聚合查询入口点
+     * 按真实微服务名分页聚合查询入口点（支持可选入口类型与关键字过滤）
      */
     @Query("""
         MATCH (e:EntryPoint)
         WHERE e.projectPath IN $projectPaths
-        WITH e.serviceName as serviceName, collect({
-            entryId: e.entryId,
-            entryType: e.entryType,
-            entryKey: e.entryKey,
-            briefDescription: e.briefDescription
-        }) as entries, count(e) as totalCount
+          AND ($entryType IS NULL OR $entryType = '' OR e.entryType = $entryType)
+        WITH e.projectPath AS pp, collect(e) AS projectEntries
+        OPTIONAL MATCH (s:Service {projectPath: pp})
+        WITH pp, head(collect(s.serviceName)) AS svcName, projectEntries
+        UNWIND projectEntries AS e
+        WITH e,
+             coalesce(
+               CASE WHEN e.microService IS NOT NULL AND trim(e.microService) <> '' THEN e.microService ELSE NULL END,
+               CASE WHEN svcName IS NOT NULL AND trim(svcName) <> '' THEN svcName ELSE NULL END,
+               CASE WHEN e.serviceName IS NOT NULL AND trim(e.serviceName) <> '' AND e.entryType <> 'FEIGN_CLIENT' THEN e.serviceName ELSE NULL END,
+               last(split(replace(pp, '\\\\', '/'), '/'))
+             ) AS serviceName
+        WHERE $keyword IS NULL OR $keyword = ''
+           OR toLower(serviceName) CONTAINS toLower($keyword)
+           OR toLower(coalesce(e.entryKey, '')) CONTAINS toLower($keyword)
+           OR toLower(coalesce(e.briefDescription, '')) CONTAINS toLower($keyword)
+        WITH serviceName, e
+        ORDER BY serviceName, e.entryKey
+        WITH serviceName,
+             collect({
+                 entryId: e.entryId,
+                 entryType: e.entryType,
+                 entryKey: e.entryKey,
+                 briefDescription: e.briefDescription
+             }) AS entries,
+             count(e) AS totalCount
         RETURN serviceName, entries, totalCount
         ORDER BY serviceName
         SKIP $skip LIMIT $limit
         """)
     List<ServiceEntryGroup> findByProjectPathsGroupedByServiceNamePaged(
         @Param("projectPaths") List<String> projectPaths,
+        @Param("entryType") String entryType,
+        @Param("keyword") String keyword,
         @Param("skip") long skip,
         @Param("limit") int limit
     );
 
     /**
-     * 统计多个项目下的服务分组数量
+     * 统计多个项目下的真实服务分组数量（与分组分页查询使用完全一致的归组口径）
      */
     @Query("""
         MATCH (e:EntryPoint)
         WHERE e.projectPath IN $projectPaths
-        RETURN count(DISTINCT e.serviceName)
+          AND ($entryType IS NULL OR $entryType = '' OR e.entryType = $entryType)
+        WITH e.projectPath AS pp, collect(e) AS projectEntries
+        OPTIONAL MATCH (s:Service {projectPath: pp})
+        WITH pp, head(collect(s.serviceName)) AS svcName, projectEntries
+        UNWIND projectEntries AS e
+        WITH e,
+             coalesce(
+               CASE WHEN e.microService IS NOT NULL AND trim(e.microService) <> '' THEN e.microService ELSE NULL END,
+               CASE WHEN svcName IS NOT NULL AND trim(svcName) <> '' THEN svcName ELSE NULL END,
+               CASE WHEN e.serviceName IS NOT NULL AND trim(e.serviceName) <> '' AND e.entryType <> 'FEIGN_CLIENT' THEN e.serviceName ELSE NULL END,
+               last(split(replace(pp, '\\\\', '/'), '/'))
+             ) AS serviceName
+        WHERE $keyword IS NULL OR $keyword = ''
+           OR toLower(serviceName) CONTAINS toLower($keyword)
+           OR toLower(coalesce(e.entryKey, '')) CONTAINS toLower($keyword)
+           OR toLower(coalesce(e.briefDescription, '')) CONTAINS toLower($keyword)
+        RETURN count(DISTINCT serviceName)
         """)
-    long countServiceNamesByProjectPaths(@Param("projectPaths") List<String> projectPaths);
+    long countServiceNamesByProjectPaths(
+        @Param("projectPaths") List<String> projectPaths,
+        @Param("entryType") String entryType,
+        @Param("keyword") String keyword
+    );
 
     /**
      * 批量 MERGE 保存入口点节点（幂等，遇到重复 entryId 会更新而非报错）

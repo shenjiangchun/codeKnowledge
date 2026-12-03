@@ -85,14 +85,18 @@
           <el-tag size="small">{{ entryPagination.total }}</el-tag>
         </div>
         <EntryPointList
+          class="entry-list-body"
           :entry-points="filteredEntryPoints"
           :entry-groups="entryGroups"
           :loading="loading"
+          :loading-more="loadingMore"
+          :grouped-loading-more="groupedLoadingMore"
           :pagination="entryPagination"
           :grouped-pagination="groupedPagination"
           @select="handleSelectEntry"
-          @page-change="handlePageChange"
-          @grouped-page-change="handleGroupedPageChange"
+          @load-more="handleLoadMore"
+          @load-more-groups="handleLoadMoreGroups"
+          @search="handleSearchKeyword"
         />
       </div>
 
@@ -111,7 +115,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, watch, onMounted } from 'vue'
+import { ref, computed, watch } from 'vue'
 import { Search } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 import { knowledgeGraphApi, type EntryPoint, type KnowledgeGraphStatus, type ServiceEntryGroup, type EntrySummary } from '@/api/knowledgeGraph'
@@ -124,23 +128,30 @@ const props = defineProps<{
 }>()
 
 const loading = ref(false)
+const loadingMore = ref(false)
+const groupedLoadingMore = ref(false)
 const status = ref<KnowledgeGraphStatus | null>(null)
 const entryPoints = ref<EntryPoint[]>([])
 const entryGroups = ref<ServiceEntryGroup[]>([])
 const selectedEntryType = ref<string>('')
 const selectedEntryKey = ref<string>('')
 const selectedEntry = ref<EntryPoint | null>(null)
-const entryPagination = ref({ page: 1, pageSize: 20, total: 0 })
-const groupedPagination = ref({ page: 1, pageSize: 10, total: 0 })
+const searchKeyword = ref<string>('')
+const entryPagination = ref({ page: 1, pageSize: 50, total: 0 })
+const groupedPagination = ref({ page: 1, pageSize: 20, total: 0 })
+let loadSeq = 0
 
 // 入口类型标签映射
 const entryTypeLabels: Record<string, string> = {
   HTTP: '🌐 HTTP',
   SCHEDULED: '⏰ 定时',
   MQ: '📨 MQ',
+  MQ_CONSUMER: '📨 MQ',
   EVENT: '📢 事件',
   WEBSOCKET: '🔌 WS',
   RPC: '🔗 RPC',
+  RPC_DUBBO: '🔗 Dubbo',
+  RPC_GRPC: '🔗 gRPC',
   LIFECYCLE: '🔄 生命周期',
   FEIGN_CLIENT: '🔗 Feign'
 }
@@ -149,15 +160,21 @@ const getEntryTypeLabel = (type: string) => {
   return entryTypeLabels[type] || type
 }
 
-// 当前页的入口点（服务端已分页，直接使用）
+const activeProjectPaths = computed(() =>
+  props.projectPaths && props.projectPaths.length > 0
+    ? props.projectPaths
+    : (props.projectPath ? [props.projectPath] : [])
+)
+
+// 当前已加载的入口点（服务端分页累积）
 const filteredEntryPoints = computed(() => entryPoints.value)
 
 // 加载状态
 const loadStatus = async () => {
-  if (!props.projectPath) return
+  const paths = activeProjectPaths.value
+  if (paths.length === 0) return
 
   try {
-    const paths = props.projectPaths ?? [props.projectPath]
     const result = await knowledgeGraphApi.getStatus(paths)
     status.value = result as unknown as KnowledgeGraphStatus
   } catch (error) {
@@ -165,29 +182,102 @@ const loadStatus = async () => {
   }
 }
 
-// 加载入口点（服务端分页）
+// 首次加载（或筛选/搜索变更时重置到第 1 页）
 const loadEntryPoints = async () => {
-  if (!props.projectPath) return
+  const paths = activeProjectPaths.value
+  if (paths.length === 0) return
 
+  const seq = ++loadSeq
   loading.value = true
+  loadingMore.value = false
+  groupedLoadingMore.value = false
+  entryPagination.value.page = 1
+  groupedPagination.value.page = 1
   try {
-    const paths = props.projectPaths ?? [props.projectPath]
     const entryType = selectedEntryType.value || undefined
-    const { page, pageSize } = entryPagination.value
-    const result = await knowledgeGraphApi.getEntryPoints(paths, entryType, page, pageSize) as unknown as { items: EntryPoint[], total: number }
-    entryPoints.value = result?.items ?? []
-    entryPagination.value.total = result?.total ?? 0
-    // 同时加载分组数据
-    const { page: gPage, pageSize: gSize } = groupedPagination.value
-    const groupsResult = await knowledgeGraphApi.getEntryPointsGrouped(paths, gPage, gSize) as unknown as { items: ServiceEntryGroup[], total: number }
+    const kw = searchKeyword.value.trim() || undefined
+    const [flatResult, groupsResult] = await Promise.all([
+      knowledgeGraphApi.getEntryPoints(paths, entryType, 1, entryPagination.value.pageSize, kw) as unknown as Promise<{ items: EntryPoint[], total: number }>,
+      knowledgeGraphApi.getEntryPointsGrouped(paths, 1, groupedPagination.value.pageSize, entryType, kw) as unknown as Promise<{ items: ServiceEntryGroup[], total: number }>
+    ])
+    if (seq !== loadSeq) return
+    entryPoints.value = flatResult?.items ?? []
+    entryPagination.value.total = Number(flatResult?.total ?? 0)
     entryGroups.value = groupsResult?.items ?? []
-    groupedPagination.value.total = groupsResult?.total ?? 0
+    groupedPagination.value.total = Number(groupsResult?.total ?? 0)
   } catch (error: any) {
+    if (seq !== loadSeq) return
     ElMessage.error(`加载入口点失败: ${error.message || error}`)
     entryPoints.value = []
     entryGroups.value = []
   } finally {
-    loading.value = false
+    if (seq === loadSeq) {
+      loading.value = false
+    }
+  }
+}
+
+// 平铺视图滚动到底加载下一页（追加模式）
+const handleLoadMore = async () => {
+  const paths = activeProjectPaths.value
+  if (paths.length === 0 || loading.value || loadingMore.value) return
+  if (entryPoints.value.length >= entryPagination.value.total) return
+
+  const seq = loadSeq
+  const nextPage = entryPagination.value.page + 1
+  loadingMore.value = true
+  try {
+    const entryType = selectedEntryType.value || undefined
+    const kw = searchKeyword.value.trim() || undefined
+    const result = await knowledgeGraphApi.getEntryPoints(
+      paths, entryType, nextPage, entryPagination.value.pageSize, kw
+    ) as unknown as { items: EntryPoint[], total: number }
+    if (seq !== loadSeq) return
+    const incoming = result?.items ?? []
+    const existingIds = new Set(entryPoints.value.map(ep => ep.nodeId))
+    const appended = incoming.filter(ep => !existingIds.has(ep.nodeId))
+    entryPoints.value = [...entryPoints.value, ...appended]
+    entryPagination.value.page = nextPage
+    entryPagination.value.total = Number(result?.total ?? entryPagination.value.total)
+  } catch (error: any) {
+    if (seq !== loadSeq) return
+    ElMessage.error(`加载更多入口失败: ${error.message || error}`)
+  } finally {
+    if (seq === loadSeq) {
+      loadingMore.value = false
+    }
+  }
+}
+
+// 分组视图滚动到底加载下一批服务分组（追加模式）
+const handleLoadMoreGroups = async () => {
+  const paths = activeProjectPaths.value
+  if (paths.length === 0 || loading.value || groupedLoadingMore.value) return
+  if (entryGroups.value.length >= groupedPagination.value.total) return
+
+  const seq = loadSeq
+  const nextPage = groupedPagination.value.page + 1
+  groupedLoadingMore.value = true
+  try {
+    const entryType = selectedEntryType.value || undefined
+    const kw = searchKeyword.value.trim() || undefined
+    const result = await knowledgeGraphApi.getEntryPointsGrouped(
+      paths, nextPage, groupedPagination.value.pageSize, entryType, kw
+    ) as unknown as { items: ServiceEntryGroup[], total: number }
+    if (seq !== loadSeq) return
+    const incoming = result?.items ?? []
+    const existingServices = new Set(entryGroups.value.map(g => g.serviceName))
+    const appended = incoming.filter(g => !existingServices.has(g.serviceName))
+    entryGroups.value = [...entryGroups.value, ...appended]
+    groupedPagination.value.page = nextPage
+    groupedPagination.value.total = Number(result?.total ?? groupedPagination.value.total)
+  } catch (error: any) {
+    if (seq !== loadSeq) return
+    ElMessage.error(`加载更多服务分组失败: ${error.message || error}`)
+  } finally {
+    if (seq === loadSeq) {
+      groupedLoadingMore.value = false
+    }
   }
 }
 
@@ -195,19 +285,12 @@ const loadEntryPoints = async () => {
 const handleTypeChange = () => {
   selectedEntry.value = null
   selectedEntryKey.value = ''
-  entryPagination.value.page = 1
   loadEntryPoints()
 }
 
-// 处理分页变化
-const handlePageChange = (page: number) => {
-  entryPagination.value.page = page
-  loadEntryPoints()
-}
-
-// 处理分组分页变化
-const handleGroupedPageChange = (page: number) => {
-  groupedPagination.value.page = page
+// 处理服务端关键字搜索
+const handleSearchKeyword = (kw: string) => {
+  searchKeyword.value = kw
   loadEntryPoints()
 }
 
@@ -220,8 +303,6 @@ const handleEntrySelect = (nodeId: string) => {
   const entry = entryPoints.value.find(ep => ep.nodeId === nodeId)
   if (entry) {
     selectedEntry.value = entry
-    // 同步更新类型筛选
-    selectedEntryType.value = entry.entryType
   }
 }
 
@@ -230,14 +311,12 @@ const handleSelectEntry = (entry: EntryPoint | EntrySummary) => {
   if ('nodeId' in entry) {
     selectedEntry.value = entry as EntryPoint
     selectedEntryKey.value = entry.nodeId
-    selectedEntryType.value = entry.entryType
   } else {
     // EntrySummary: 优先从 entryPoints 查找完整数据，找不到则构造
     const fullEntry = entryPoints.value.find(ep => ep.nodeId === entry.entryId)
     if (fullEntry) {
       selectedEntry.value = fullEntry
       selectedEntryKey.value = fullEntry.nodeId
-      selectedEntryType.value = fullEntry.entryType
     } else {
       // 分组视图中的入口可能不在当前平铺页中，用 EntrySummary 构造
       selectedEntry.value = {
@@ -250,26 +329,23 @@ const handleSelectEntry = (entry: EntryPoint | EntrySummary) => {
         briefDescription: entry.briefDescription,
       }
       selectedEntryKey.value = entry.entryId
-      selectedEntryType.value = entry.entryType
     }
   }
 }
 
-// 监听项目路径变化
-watch(() => props.projectPath, () => {
-  selectedEntry.value = null
-  selectedEntryKey.value = ''
-  selectedEntryType.value = ''
-  loadStatus()
-  loadEntryPoints()
-}, { immediate: true })
-
-onMounted(() => {
-  if (props.projectPath) {
+// 监听项目路径及多仓选择变化（immediate 触发首屏加载，避免与 onMounted 重复请求）
+watch(
+  () => `${props.projectPath}|${(props.projectPaths ?? []).join(',')}`,
+  () => {
+    selectedEntry.value = null
+    selectedEntryKey.value = ''
+    selectedEntryType.value = ''
+    searchKeyword.value = ''
     loadStatus()
     loadEntryPoints()
-  }
-})
+  },
+  { immediate: true }
+)
 </script>
 
 <style scoped>
@@ -305,9 +381,15 @@ onMounted(() => {
   width: 400px;
   display: flex;
   flex-direction: column;
+  min-height: 0;
   border: 1px solid var(--el-border-color-light);
   border-radius: 4px;
   overflow: hidden;
+}
+
+.entry-list-body {
+  flex: 1;
+  min-height: 0;
 }
 
 .panel-header {

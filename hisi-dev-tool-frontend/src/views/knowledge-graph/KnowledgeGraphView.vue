@@ -1533,6 +1533,10 @@ watch(() => appStore.selectedProjectNames, (newNames) => {
   overflow: auto;
 }
 
+:deep(.main-tabs > .el-tabs__content > .el-tab-pane) {
+  height: 100%;
+}
+
 .stat-value-warning {
   color: var(--color-warn) !important;
 }

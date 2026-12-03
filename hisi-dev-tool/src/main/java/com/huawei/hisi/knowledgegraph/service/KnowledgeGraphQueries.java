@@ -63,6 +63,9 @@ public interface KnowledgeGraphQueries {
     ApiResponse<Map<String, Object>> getDsmDrillDown( String projectPath, List<String> projectPaths, List<String> modules);
 
     ApiResponse<Map<String, Object>> getEntryPoints( String projectPath, List<String> projectPaths, String entryType, int page, int pageSize);
+    default ApiResponse<Map<String, Object>> getEntryPoints( String projectPath, List<String> projectPaths, String entryType, int page, int pageSize, String keyword) {
+        return getEntryPoints(projectPath, projectPaths, entryType, page, pageSize);
+    }
 
     ResponseEntity<Map<String, Object>> getGitStatus( String projectPath, List<String> projectPaths);
 

@@ -504,16 +504,16 @@ export const knowledgeGraphApi = {
     })
   },
 
-  getEntryPoints(projectPaths: string[], entryType?: string, page = 1, pageSize = 20) {
+  getEntryPoints(projectPaths: string[], entryType?: string, page = 1, pageSize = 50, keyword?: string) {
     return request.get<PageResult<EntryPoint>>('/v2/knowledge-graph/entry-points', {
-      params: { projectPaths, entryType, page, pageSize }
+      params: { projectPaths, entryType, page, pageSize, keyword: keyword || undefined }
     })
   },
 
-  /** 按 serviceName 聚合查询入口点（支持分页） */
-  getEntryPointsGrouped(projectPaths: string[], page = 1, pageSize = 10) {
+  /** 按真实微服务名聚合查询入口点（支持分页与可选类型/关键字过滤） */
+  getEntryPointsGrouped(projectPaths: string[], page = 1, pageSize = 20, entryType?: string, keyword?: string) {
     return request.get<PageResult<ServiceEntryGroup>>('/v2/knowledge-graph/entry-points/grouped', {
-      params: { projectPaths, page, pageSize }
+      params: { projectPaths, page, pageSize, entryType: entryType || undefined, keyword: keyword || undefined }
     })
   },
 
