@@ -23,7 +23,7 @@
 - [x] 1.3 **账号绑定**：`sys_user` 增 `multica_user_id`；`POST /api/team/bind`（提交 PAT → multica 核验 → 绑定 → 签发会话）。验收：绑定/换绑/解绑走通；PAT 不落库明文
 - [x] 1.4 **权限闸补全**：页面读登录可见（排除登录/健康检查）；`CorsConfig` 排除路径收闸（`/api/ram/**` 等写操作 ADMIN）；WS 接 `JwtHandshakeInterceptor`；SSE 改一次性票据。验收：MEMBER 无法写；未登录 GET 401；WS 无令牌拒连
 - [x] 1.5 **排队化**：建图/合入分析触发改单飞队列。验收：并发触发排队不崩，队列位置可见
-- [ ] 1.6 **密钥迁移**：`application-local.yml` 出 jar、值迁移环境变量；检查部署脚本不带密钥。验收：构建产物不含任何密钥文件
+- [x] 1.6 **密钥迁移**：`application-local.yml` 出 jar、值迁移环境变量；检查部署脚本不带密钥。验收：构建产物不含任何密钥文件
 
 ## Phase 2 · 路径翻译层 + MCP 双面
 

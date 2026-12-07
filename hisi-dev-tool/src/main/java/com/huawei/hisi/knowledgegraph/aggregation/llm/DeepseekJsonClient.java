@@ -19,7 +19,7 @@ import org.springframework.web.client.RestTemplate;
  * 导致 .entity() 与 .content() 均无法拿到干净 JSON。而 OpenAI 兼容链路把思考内容放在独立的
  * {@code reasoning_content} 字段，{@code content} 天然是干净答案，配合 json_object 强制即可稳定产出 JSON。
  *
- * <p>配置复用顶层 {@code anthropic.*}（application-local.yml 已指向 deepseek 网关
+ * <p>配置复用顶层 {@code anthropic.*}（本机经环境变量 {@code ANTHROPIC_URL}/{@code ANTHROPIC_MODEL} 指向 deepseek 网关
  * {@code http://1.95.145.190:8888} + {@code deepseek-v4-pro-cc}）。
  */
 @Slf4j

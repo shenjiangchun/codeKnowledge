@@ -331,6 +331,34 @@
     </dependencies>
 
     <build>
+        <!-- 本机密钥文件不进构建产物（v6.0 T1.6）：application-local.yml 被 .gitignore 排除，
+             但只要它还在 src/main/resources 下，默认资源处理就会把它打进 jar。
+             两段资源配置沿用 spring-boot-starter-parent 的默认结构（application*.yml 走 filtering），只多加排除；
+             BuildArtifactExcludesLocalConfigTest 守着这条。 -->
+        <resources>
+            <resource>
+                <directory>${basedir}/src/main/resources</directory>
+                <filtering>true</filtering>
+                <includes>
+                    <include>**/application*.yml</include>
+                    <include>**/application*.yaml</include>
+                    <include>**/application*.properties</include>
+                </includes>
+                <excludes>
+                    <exclude>**/application-local.yml</exclude>
+                    <exclude>**/application-local-*.yml</exclude>
+                </excludes>
+            </resource>
+            <resource>
+                <directory>${basedir}/src/main/resources</directory>
+                <excludes>
+                    <exclude>**/application*.yml</exclude>
+                    <exclude>**/application*.yaml</exclude>
+                    <exclude>**/application*.properties</exclude>
+                    <exclude>**/.env*</exclude>
+                </excludes>
+            </resource>
+        </resources>
         <plugins>
             <!-- ANTLR4 Maven Plugin for Python3 grammar -->
             <plugin>

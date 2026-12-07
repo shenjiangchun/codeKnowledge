@@ -127,7 +127,7 @@ public class AnthropicHttpClient {
                                          List<ToolDefinition> tools,
                                          SendOptions opts) {
         Map<String, Object> body = new LinkedHashMap<>();
-        // 一律使用 anthropic.model（application-local.yml）配置的真实模型名。
+        // 一律使用 anthropic.model（环境变量 ANTHROPIC_MODEL）配置的真实模型名。
         body.put("model", configuredModel);
         body.put("max_tokens", opts.maxTokens());
         body.put("temperature", opts.temperature());

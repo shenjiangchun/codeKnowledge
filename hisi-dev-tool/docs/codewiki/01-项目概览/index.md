@@ -201,8 +201,8 @@ hisi-dev-tool/
 ### 4.2 安装与启动
 
 ```bash
-# 1. 在 src/main/resources/ 下准备 application-local.yml（不入库）：
-#    embedding.api-key、text-model.api-key、neo4j.password、anthropic.*、jwt.secret、app.project_dir
+# 1. 在 hisi-dev-tool/ 下按 .env.local.example 准备 .env.local（不入库、不进 jar）：
+#    EMBEDDING_API_KEY、TEXT_MODEL_API_KEY、NEO4J_PASSWORD、ANTHROPIC_API_KEY / ANTHROPIC_URL / ANTHROPIC_MODEL、JWT_SECRET
 
 # 2. 启动
 mvn spring-boot:run

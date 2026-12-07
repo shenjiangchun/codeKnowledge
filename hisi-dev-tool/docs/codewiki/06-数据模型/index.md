@@ -657,7 +657,7 @@ Neo4j 侧：`knowledgegraph` 是全部业务节点的创建者；`archdiagnosis`
 
 | 数据 | 敏感级别 | 存储方式 | 说明 |
 |------|---------|---------|------|
-| 模型与向量服务密钥 | 高 | 环境变量或本机 `application-local.yml` | 不写进仓库；pi 进程经环境变量 `HISI_LLM_KEY` 获得密钥，`models.json` 里只写引用 |
+| 模型与向量服务密钥 | 高 | 环境变量（本机放工作目录的 `.env.local`，不进 jar） | 不写进仓库；pi 进程经环境变量 `HISI_LLM_KEY` 获得密钥，`models.json` 里只写引用 |
 | JWT 签名密钥 | 高 | 环境变量 `JWT_SECRET` 或本机文件 | 未配置则每次启动随机生成 |
 | 管理员初始口令 | 高 | 环境变量 `HISI_ROOT_PASSWORD` | 未配置则随机生成并打印到启动日志 |
 | Git 凭据 | 高 | `remote_project` 表 | AES-GCM 加密；未配置 `hisi.encrypt.key` 时使用源码内置默认密钥 |
