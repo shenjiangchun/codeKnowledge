@@ -10,6 +10,7 @@ import com.huawei.hisi.repository.AppLogConfigRepository;
 import com.huawei.hisi.repository.LogAnalysisRepository;
 import com.huawei.hisi.repository.LogAnalysisRepository.LogAnalysisReportEntity;
 import com.huawei.hisi.utils.PathUtils;
+import com.huawei.hisi.workbench.intranet.IntranetSyncService;
 import com.huawei.hisi.workbench.model.WorkbenchItem;
 import com.huawei.hisi.workbench.repository.WorkbenchRepository;
 import lombok.extern.slf4j.Slf4j;
@@ -48,6 +49,7 @@ public class DebtItemSyncService {
     private final ArchDiagnosisSnapshotRepository snapshotRepository;
     private final AgentEventRepository agentEventRepository;
     private final WorkbenchRepository workbenchRepository;
+    private final IntranetSyncService intranetSyncService;
     private final ObjectMapper objectMapper;
 
     private final boolean syncEnabled;
@@ -57,6 +59,7 @@ public class DebtItemSyncService {
                                ArchDiagnosisSnapshotRepository snapshotRepository,
                                AgentEventRepository agentEventRepository,
                                WorkbenchRepository workbenchRepository,
+                               IntranetSyncService intranetSyncService,
                                ObjectMapper objectMapper,
                                @Value("${workbench.sync.enabled:true}") boolean syncEnabled) {
         this.logRepository = logRepository;
@@ -64,6 +67,7 @@ public class DebtItemSyncService {
         this.snapshotRepository = snapshotRepository;
         this.agentEventRepository = agentEventRepository;
         this.workbenchRepository = workbenchRepository;
+        this.intranetSyncService = intranetSyncService;
         this.objectMapper = objectMapper;
         this.syncEnabled = syncEnabled;
     }
@@ -85,19 +89,20 @@ public class DebtItemSyncService {
         }
     }
 
-    public record SyncStats(int logItems, int archItems, int changed) {
-        static SyncStats of(int logItems, int archItems, int changed) {
-            return new SyncStats(logItems, archItems, changed);
+    public record SyncStats(int logItems, int archItems, int intranetItems, int changed) {
+        static SyncStats of(int logItems, int archItems, int intranetItems, int changed) {
+            return new SyncStats(logItems, archItems, intranetItems, changed);
         }
     }
 
-    /** 手动/定时共用：聚合日志与架构产出，返回统计。 */
+    /** 手动/定时共用：聚合日志、架构与内网平台产出，返回统计。 */
     public SyncStats sync() {
         List<WorkbenchItem> candidates = new ArrayList<>();
         candidates.addAll(syncLogReports());
         candidates.addAll(syncArchitecture());
+        candidates.addAll(intranetSyncService.syncIntranet());
         if (candidates.isEmpty()) {
-            return SyncStats.of(0, 0, 0);
+            return SyncStats.of(0, 0, 0, 0);
         }
 
         Set<String> existingKeys = new LinkedHashSet<>();
@@ -127,10 +132,11 @@ public class DebtItemSyncService {
             }
         }
         long logItems = candidates.stream().filter(i -> WorkbenchItem.SOURCE_LOG.equals(i.getSource())).count();
-        long archItems = candidates.size() - logItems;
-        log.info("[WorkbenchSync] 候选 {} 条（新增 {}），日志 {} 架构 {}",
-                candidates.size(), created, logItems, archItems);
-        return SyncStats.of((int) logItems, (int) archItems, created);
+        long intranetItems = candidates.stream().filter(i -> WorkbenchItem.SOURCE_INTRANET.equals(i.getSource())).count();
+        long archItems = candidates.size() - logItems - intranetItems;
+        log.info("[WorkbenchSync] 候选 {} 条（新增 {}），日志 {} 架构 {} 内网 {}",
+                candidates.size(), created, logItems, archItems, intranetItems);
+        return SyncStats.of((int) logItems, (int) archItems, (int) intranetItems, created);
     }
 
     // ──────────────────────────── 日志报告 ────────────────────────────
