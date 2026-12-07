@@ -270,6 +270,31 @@ public class SQLiteSchemaInitializer {
         // Seed root admin account (idempotent)
         seedRootAccount();
 
+        // v6.0 team-platform：项目注册表（稳定 projectId 与服务器本地路径解耦）
+        jdbcTemplate.execute("""
+            CREATE TABLE IF NOT EXISTS sys_project (
+                id                 TEXT PRIMARY KEY,
+                name               TEXT NOT NULL,
+                codehub_url        TEXT,
+                canonical_root     TEXT,
+                git_branch_default TEXT DEFAULT 'master',
+                created_by         TEXT,
+                created_at         INTEGER DEFAULT (strftime('%s','now')),
+                updated_at         INTEGER DEFAULT (strftime('%s','now'))
+            )
+            """);
+        jdbcTemplate.execute("""
+            CREATE TABLE IF NOT EXISTS sys_project_member (
+                id         INTEGER PRIMARY KEY AUTOINCREMENT,
+                project_id TEXT NOT NULL,
+                user_id    INTEGER NOT NULL,
+                role       TEXT NOT NULL DEFAULT 'MEMBER',
+                created_at INTEGER DEFAULT (strftime('%s','now')),
+                UNIQUE (project_id, user_id)
+            )
+            """);
+        log.info("[SQLite] Created sys_project / sys_project_member tables");
+
         // Task 75: Project grouping by appId
         jdbcTemplate.execute("""
             CREATE TABLE IF NOT EXISTS project_group (

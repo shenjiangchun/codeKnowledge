@@ -48,6 +48,12 @@ public class AdminOnlyInterceptor implements HandlerInterceptor {
             return false;
         }
 
+        // v6.0 team-platform：项目成员管理写操作（/api/team/projects/{id}/members）登录即可进入，
+        // 由 ProjectRegistryController 按 ADMIN / 该项目 LEAD 双角色裁决
+        if (uri.startsWith("/api/team/projects/") && uri.contains("/members")) {
+            return true;
+        }
+
         if (!ctx.isAdmin()) {
             writeError(response, HttpStatus.FORBIDDEN, 403, "仅管理员可执行此操作");
             return false;

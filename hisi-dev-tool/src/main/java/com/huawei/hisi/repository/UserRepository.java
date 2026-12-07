@@ -56,4 +56,10 @@ public class UserRepository {
                 Integer.class, username);
         return count != null && count > 0;
     }
+
+    public boolean existsById(Long id) {
+        Integer count = jdbc.queryForObject("SELECT COUNT(*) FROM sys_user WHERE id = ?",
+                Integer.class, id);
+        return count != null && count > 0;
+    }
 }
