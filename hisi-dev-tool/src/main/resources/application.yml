@@ -63,6 +63,48 @@ hisi:
     # 管理员 root 的初始口令（仅首次启动建库时使用）。仓库公开，口令不写在这里：
     # 用环境变量 HISI_ROOT_PASSWORD 配置；留空则随机生成一个并打印在启动日志里，首次登录后请修改。
     root-password: ${HISI_ROOT_PASSWORD:}
+  mcp:
+    # /mcp 双面（v6.0 T2.2）：回环来源 = 全量工具（平台自己的分析流，行为不变）；内网来源 = 只读面，
+    # 只暴露下面这些工具，不验令牌、写审计日志；其余来源一律 403。
+    # 动作工具（act_*）、起停 APM 会话、代发 HTTP 请求、发起日志分析属于写效果，写了也不会上只读面。
+    # 这是起步清单；完整清单与「清单可查」在 T2.4。
+    read-only-tools:
+      - hybrid_search
+      - log_query
+      - kg_affecting
+      - kg_api_consumers
+      - kg_backend_deps
+      - kg_blast_radius
+      - kg_bridge_stats
+      - kg_bridges
+      - kg_callees_tree
+      - kg_cross_service_deps
+      - kg_dashboard
+      - kg_domains
+      - kg_downstream
+      - kg_dsm
+      - kg_entry_points
+      - kg_feign_chain
+      - kg_hotspots
+      - kg_implementations
+      - kg_list_projects
+      - kg_method_by_class
+      - kg_method_detail
+      - kg_mq_chain
+      - kg_mybatis_sql
+      - kg_root_entries
+      - kg_select_scope
+      - kg_service_topology
+      - kg_status
+      - kg_upstream
+    # 算作「内网」的来源地址段（CIDR，逗号分隔）。回环固定是全量面；命中内网段才进只读面，其余拒绝。
+    # 默认只有私网段；公司内网若使用别的地址段（例如 7.0.0.0/8），用环境变量 HISI_MCP_INTRANET_CIDRS 补上，
+    # 否则这些来源会被当成「其余」拒绝。
+    intranet-cidrs: ${HISI_MCP_INTRANET_CIDRS:10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7}
+    # 信任其 X-Forwarded-For 的反向代理地址段（CIDR，逗号分隔）。直连对端在其中时，按转发头里最后一个地址
+    # 判定来源；不在其中则忽略转发头（防内网机器伪造）。
+    # 反代必须透传 X-Forwarded-For：否则经反代进来的请求都会被当成反代自己的地址（通常是回环，即全量面）。
+    trust-proxies: ${HISI_MCP_TRUST_PROXIES:127.0.0.0/8,::1}
   apm:
     diagnose:
       llm:

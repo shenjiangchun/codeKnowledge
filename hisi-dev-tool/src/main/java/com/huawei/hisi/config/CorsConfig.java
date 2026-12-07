@@ -34,8 +34,10 @@ public class CorsConfig implements WebMvcConfigurer {
         registry.addInterceptor(adminOnlyInterceptor)
                 .addPathPatterns("/**")
                 .excludePathPatterns("/api/auth/**",
-                        // 进程内 MCP 端点：只供本机 pi 进程调用（回环限制见 McpLoopbackFilter）
+                        // 进程内 MCP 端点：来源三态（回环=全量、内网=只读、其余拒绝）与令牌绑定见 McpEndpointFilter；
+                        // /mcp-readonly 是内网只读面的内部端点，由该过滤器转发到达
                         "/mcp",
+                        "/mcp-readonly",
                         // pi 模型出口代理：只供本机 pi 进程调用（回环 + 代理令牌校验见 LlmProxyController）
                         "/api/llm-proxy/**",
                         // OTLP trace 上报：被测目标进程是另一个 JVM，带不了用户 JWT；回环限制见 OtlpLoopbackFilter
