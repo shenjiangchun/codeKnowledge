@@ -62,4 +62,30 @@ public class UserRepository {
                 Integer.class, id);
         return count != null && count > 0;
     }
+
+    // ──────────────────────── v6.0 multica 账号绑定 ────────────────────────
+
+    public java.util.Optional<String> getMulticaUserId(Long id) {
+        List<String> rows = jdbc.query(
+                "SELECT multica_user_id FROM sys_user WHERE id = ?", (rs, i) -> rs.getString(1), id);
+        return rows.stream().filter(s -> s != null && !s.isBlank()).findFirst();
+    }
+
+    public void updateMulticaBinding(Long id, String multicaUserId, String patHash) {
+        jdbc.update("UPDATE sys_user SET multica_user_id = ?, multica_pat_hash = ?, updated_at = strftime('%s','now') WHERE id = ?",
+                multicaUserId, patHash, id);
+    }
+
+    public void clearMulticaBinding(Long id) {
+        jdbc.update("UPDATE sys_user SET multica_user_id = NULL, multica_pat_hash = NULL, updated_at = strftime('%s','now') WHERE id = ?",
+                id);
+    }
+
+    /** 该 multica 账号是否已绑定其它 HiSi 账号（excludeId 排除本人，换绑场景）。 */
+    public boolean existsByMulticaUserId(String multicaUserId, Long excludeId) {
+        Integer count = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM sys_user WHERE multica_user_id = ? AND id != ?",
+                Integer.class, multicaUserId, excludeId);
+        return count != null && count > 0;
+    }
 }

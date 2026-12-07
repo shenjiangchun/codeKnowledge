@@ -295,6 +295,10 @@ public class SQLiteSchemaInitializer {
             """);
         log.info("[SQLite] Created sys_project / sys_project_member tables");
 
+        // v6.0 team-platform：multica 账号绑定（PAT 只存哈希，不落明文）
+        addColumnIfAbsent("sys_user", "multica_user_id", "TEXT");
+        addColumnIfAbsent("sys_user", "multica_pat_hash", "TEXT");
+
         // Task 75: Project grouping by appId
         jdbcTemplate.execute("""
             CREATE TABLE IF NOT EXISTS project_group (

@@ -54,6 +54,12 @@ public class AdminOnlyInterceptor implements HandlerInterceptor {
             return true;
         }
 
+        // v6.0 team-platform：multica 账号绑定（POST /api/team/bind）登录即可进入，
+        // 由 TeamBindingController 裁决（首次绑定自服务；换绑/解绑需 ADMIN）
+        if (uri.equals("/api/team/bind") && "POST".equals(method)) {
+            return true;
+        }
+
         if (!ctx.isAdmin()) {
             writeError(response, HttpStatus.FORBIDDEN, 403, "仅管理员可执行此操作");
             return false;
