@@ -20,7 +20,9 @@ public class AdminOnlyInterceptor implements HandlerInterceptor {
     public boolean preHandle(HttpServletRequest request, HttpServletResponse response, Object handler)
             throws Exception {
         String method = request.getMethod();
-        String uri = request.getRequestURI();
+        // 规则里的路径按路由解析后的口径取（去路径参数、百分号解码）：原样比对时 /api/%75sers 照样路由到 /api/users，
+        // 却不命中「/api/users 的 GET 需要 ADMIN」（v6.0 真机实测）
+        String uri = RoutePaths.of(request);
 
         // OPTIONS 预检请求放行（浏览器预检不携带 token）
         if ("OPTIONS".equals(method)) {
