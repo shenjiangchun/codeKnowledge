@@ -52,6 +52,11 @@ describe('AiDeepAnalysisPanel 历史回放', () => {
     // 先清场；用例随后再写入各自需要的历史记录（clear 不能放在 mountPanel 里，否则会把刚写的记录清掉）
     getMock.mockReset()
     postMock.mockReset()
+    // SSE 一次性票据（v6.0 T1.4）：流开启先换票据；本环境无 EventSource，走到构造即抛错，
+    // 使 rejoin 以拒绝收场——与旧版「同步构造 EventSource 抛错」的测试语义一致
+    postMock.mockImplementation(async (url: string) =>
+      url === '/auth/sse-ticket' ? { ticket: 'tk-test', expiresIn: 60 } : {},
+    )
     globalThis.localStorage.clear()
   })
 
@@ -114,6 +119,9 @@ describe('AiDeepAnalysisPanel 历史回放', () => {
 
     const w = mountPanel({ availableProjects: PROJECTS })
     await flushPromises()
+    // 票据换取为异步链路，多冲一轮微任务
+    await flushPromises()
+    await new Promise((resolve) => setTimeout(resolve, 0))
 
     expect(calls).toBeGreaterThan(0)
     expect(globalThis.localStorage.getItem(KEY_ALL)).toBeNull()

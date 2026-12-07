@@ -42,8 +42,10 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @DisplayName("RamChatController interrupt endpoint")
 class RamChatControllerInterruptTest {
 
-    @Autowired private MockMvc mockMvc;
+    private MockMvc mockMvc;
+
     @Autowired private ObjectMapper objectMapper;
+    @Autowired private org.springframework.web.context.WebApplicationContext wac;
 
     @MockBean private AgentSessionRepository sessionRepository;
     @MockBean private AgentEventRepository eventRepository;
@@ -51,6 +53,18 @@ class RamChatControllerInterruptTest {
     @MockBean private TurnRegistry turnRegistry;
     @MockBean private RamChatWebSocketHandler wsHandler;
     @MockBean private JwtTokenProvider jwtTokenProvider;
+
+    /** v6.0 T1.4：MockMvc 无 JwtAuthFilter，默认预置 ADMIN 身份，本组只测 interrupt 语义。 */
+    @org.junit.jupiter.api.BeforeEach
+    void setUp() {
+        mockMvc = org.springframework.test.web.servlet.setup.MockMvcBuilders.webAppContextSetup(wac)
+                .defaultRequest(post("/").with((org.springframework.test.web.servlet.request.RequestPostProcessor) request -> {
+                    request.setAttribute(com.huawei.hisi.config.SecurityContext.ATTR_NAME,
+                            new com.huawei.hisi.config.SecurityContext("tester", "ADMIN"));
+                    return request;
+                }))
+                .build();
+    }
 
     @Test
     @DisplayName("interrupt: active turn returns 202 and publishes turn_interrupted event")

@@ -1,5 +1,6 @@
 import { ref, onBeforeUnmount } from 'vue'
 import { workflowStreamUrl } from '@/api/workflow'
+import { mintSseTicket, withTicket } from '@/api/sse-ticket'
 import { workbenchApi } from '@/api/workbench'
 import type { FixRunDetail } from '@/types/workbench'
 
@@ -44,9 +45,17 @@ export function useFixRunStream(onEvent?: (event: RunEvent) => void) {
     }
   }
 
-  function connect() {
+  async function connect() {
     if (closed || !sessionUuid) return
-    source = new EventSource(workflowStreamUrl(sessionUuid, lastSeq))
+    let url: string
+    try {
+      const ticket = await mintSseTicket(`/api/workflow/sessions/${sessionUuid}/stream`)
+      url = withTicket(workflowStreamUrl(sessionUuid, lastSeq), ticket)
+    } catch {
+      // 票据换取失败（未登录/过期）：不打开流，避免 EventSource 收 401 后循环重连
+      return
+    }
+    source = new EventSource(url)
     source.onopen = () => {
       connected.value = true
     }
@@ -76,12 +85,12 @@ export function useFixRunStream(onEvent?: (event: RunEvent) => void) {
   }
 
   /** 订阅某次运行的事件流（重复调用会先停掉旧连接）。 */
-  function start(uuid: string) {
+  async function start(uuid: string): Promise<void> {
     stop()
     sessionUuid = uuid
     lastSeq = 0
     closed = false
-    connect()
+    await connect()
   }
 
   function stop() {

@@ -11,7 +11,6 @@ import org.springframework.context.annotation.Configuration;
 import org.springframework.web.socket.config.annotation.EnableWebSocket;
 import org.springframework.web.socket.config.annotation.WebSocketConfigurer;
 import org.springframework.web.socket.config.annotation.WebSocketHandlerRegistry;
-import org.springframework.web.socket.server.support.HttpSessionHandshakeInterceptor;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 
@@ -24,6 +23,8 @@ import java.util.Arrays;
  * 安全说明：
  * - 使用配置化的 allowedOrigins，不使用 "*" 通配符
  * - 与 CorsConfig 保持一致的配置源
+ * - v6.0 T1.4：全部端点经 {@link JwtHandshakeInterceptor} 握手鉴权
+ *   （?token= 缺失或无效一律拒连）
  */
 @Slf4j
 @Configuration
@@ -36,6 +37,7 @@ public class WebSocketConfig implements WebSocketConfigurer {
     private final LogAnalysisWebSocketHandler logAnalysisWebSocketHandler;
     private final LogFollowupWebSocketHandler logFollowupWebSocketHandler;
     private final UnifiedWebSocketHandler unifiedWebSocketHandler;
+    private final JwtTokenProvider tokenProvider;
 
     // 默认允许的源（开发环境）- 与 CorsConfig 保持一致
     private static final String DEFAULT_ALLOWED_ORIGINS =
@@ -52,28 +54,28 @@ public class WebSocketConfig implements WebSocketConfigurer {
         // 注册 APM WebSocket 处理器
         registry.addHandler(apmWebSocketHandler, "/ws/apm")
                 .setAllowedOrigins(allowedOrigins)
-                .addInterceptors(new HttpSessionHandshakeInterceptor());
+                .addInterceptors(new JwtHandshakeInterceptor(tokenProvider));
 
         // 注册 RAM Chat WebSocket 处理器
         // 同时支持 query-based (/ws/ram-chat?sessionId=xxx) 和 path-based (/ws/ram-chat/{sid})
         registry.addHandler(ramChatWebSocketHandler, "/ws/ram-chat", "/ws/ram-chat/*")
                 .setAllowedOrigins(allowedOrigins)
-                .addInterceptors(new HttpSessionHandshakeInterceptor());
+                .addInterceptors(new JwtHandshakeInterceptor(tokenProvider));
 
         // 注册日志分析节点进度 WebSocket 处理器
         registry.addHandler(logAnalysisWebSocketHandler, "/ws/log-analysis")
                 .setAllowedOrigins(allowedOrigins)
-                .addInterceptors(new HttpSessionHandshakeInterceptor());
+                .addInterceptors(new JwtHandshakeInterceptor(tokenProvider));
 
         // 注册日志分析追问 WebSocket 处理器
         registry.addHandler(logFollowupWebSocketHandler, "/ws/log-followup")
                 .setAllowedOrigins(allowedOrigins)
-                .addInterceptors(new HttpSessionHandshakeInterceptor());
+                .addInterceptors(new JwtHandshakeInterceptor(tokenProvider));
 
         // 注册统一 Agent WebSocket 网关（频道化路由，保留旧端点兼容）
         registry.addHandler(unifiedWebSocketHandler, "/ws/agent")
                 .setAllowedOrigins(allowedOrigins)
-                .addInterceptors(new HttpSessionHandshakeInterceptor());
+                .addInterceptors(new JwtHandshakeInterceptor(tokenProvider));
 
         log.info("WebSocket handlers registered with allowed origins: {}", Arrays.toString(allowedOrigins));
     }

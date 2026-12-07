@@ -37,9 +37,17 @@ public class AdminOnlyInterceptor implements HandlerInterceptor {
             return false;
         }
 
-        // GET 请求放行（/api/users/** 除外，该路径下 GET 也需管理员）
-        if ("GET".equals(method) && !uri.startsWith("/api/users")) {
-            return true;
+        // GET 请求：登录可见（v6.0 T1.4）。匿名放行仅限健康检查；
+        // /api/users/** 的 GET 仍要求 ADMIN（历史口径，落到下方统一检查）。
+        if ("GET".equals(method)) {
+            if (uri.startsWith("/api/users")) {
+                // fall through 到 ADMIN 检查
+            } else if (ctx == null && !uri.equals("/api/ram/health")) {
+                writeError(response, HttpStatus.UNAUTHORIZED, 401, "请先登录后再执行此操作");
+                return false;
+            } else {
+                return true;
+            }
         }
 
         // POST/PUT/DELETE 及 /api/users/** 的 GET — 检查 ADMIN 权限

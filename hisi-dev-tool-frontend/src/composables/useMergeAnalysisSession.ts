@@ -1,5 +1,6 @@
 import { getCurrentInstance, onUnmounted, ref, type Ref } from 'vue'
 import { startMergeAnalysis, mergeAnalysisStreamUrl, getMergeAnalysisSessionEvents, getMergeAnalysisSession } from '@/api/merge-analysis'
+import { mintSseTicket, withTicket } from '@/api/sse-ticket'
 import type { MergeAnalysisEvent, MergeAnalysisStatus } from '@/types/merge-analysis'
 
 export interface UseMergeAnalysisReturn {
@@ -77,9 +78,16 @@ export function useMergeAnalysisSession(): UseMergeAnalysisReturn {
     }
   }
 
-  const openStream = (sid: string): void => {
+  const openStream = async (sid: string): Promise<void> => {
     tearDown()
-    const url = mergeAnalysisStreamUrl(sid, lastSeq.value)
+    let url: string
+    try {
+      const ticket = await mintSseTicket(`/api/merge-analysis/sessions/${sid}/stream`)
+      url = withTicket(mergeAnalysisStreamUrl(sid, lastSeq.value), ticket)
+    } catch {
+      status.value = 'error'
+      return
+    }
     const es = new EventSource(url)
     es.onmessage = handleEvent
     es.onerror = () => {
@@ -103,7 +111,7 @@ export function useMergeAnalysisSession(): UseMergeAnalysisReturn {
     try {
       const resp = await startMergeAnalysis({ projectPath, sourceBranch, targetBranch })
       sessionId.value = resp.sessionHandle
-      openStream(resp.sessionHandle)
+      await openStream(resp.sessionHandle)
       return resp.sessionHandle
     } catch {
       status.value = 'error'
@@ -152,7 +160,7 @@ export function useMergeAnalysisSession(): UseMergeAnalysisReturn {
     }
     // Only open SSE if session is still in-progress
     if (status.value === 'running') {
-      openStream(sid)
+      await openStream(sid)
     }
   }
 

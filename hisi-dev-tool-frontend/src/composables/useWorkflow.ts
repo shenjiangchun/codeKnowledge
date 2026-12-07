@@ -23,6 +23,7 @@ import {
   rerunWorkflowFromNode,
   abortWorkflow as apiAbort,
 } from '@/api/workflow'
+import { mintSseTicket, withTicket } from '@/api/sse-ticket'
 
 export interface UseWorkflowOptions {
   workflowType: string
@@ -80,7 +81,7 @@ export function useWorkflow(options: UseWorkflowOptions): UseWorkflowReturn {
     })
     sessionId.value = resp.sessionId
     status.value = 'running'
-    openSseStream(resp.sessionId)
+    await openSseStream(resp.sessionId)
     return resp.sessionId
   }
 
@@ -126,7 +127,7 @@ export function useWorkflow(options: UseWorkflowOptions): UseWorkflowReturn {
     // Step 2: If session still in-progress, open SSE for incremental updates
     if (status.value === 'running' || status.value === 'idle') {
       status.value = 'running'
-      openSseStream(sid)
+      await openSseStream(sid)
     }
   }
 
@@ -136,7 +137,7 @@ export function useWorkflow(options: UseWorkflowOptions): UseWorkflowReturn {
     await apiSubmitClarify(sessionId.value, { answers })
     clarifyQuestions.value = null
     status.value = 'running'
-    openSseStream(sessionId.value)
+    await openSseStream(sessionId.value)
   }
 
   // ──────────────────── HITL Confirm ────────────────────
@@ -145,7 +146,7 @@ export function useWorkflow(options: UseWorkflowOptions): UseWorkflowReturn {
     await apiSubmitConfirm(sessionId.value, { action, feedback })
     hitlSchema.value = null
     status.value = 'running'
-    openSseStream(sessionId.value)
+    await openSseStream(sessionId.value)
   }
 
   // ──────────────────── Rerun ────────────────────
@@ -153,7 +154,7 @@ export function useWorkflow(options: UseWorkflowOptions): UseWorkflowReturn {
     if (!sessionId.value) return
     await rerunWorkflowFromNode(sessionId.value, nodeName)
     status.value = 'running'
-    openSseStream(sessionId.value)
+    await openSseStream(sessionId.value)
   }
 
   // ──────────────────── Abort ────────────────────
@@ -170,10 +171,17 @@ export function useWorkflow(options: UseWorkflowOptions): UseWorkflowReturn {
   }
 
   // ──────────────────── SSE Management ────────────────────
-  function openSseStream(sid: string): void {
+  async function openSseStream(sid: string): Promise<void> {
     tearDown()
 
-    const url = workflowStreamUrl(sid, lastSeq)
+    let url: string
+    try {
+      const ticket = await mintSseTicket(`/api/workflow/sessions/${sid}/stream`)
+      url = withTicket(workflowStreamUrl(sid, lastSeq), ticket)
+    } catch {
+      status.value = 'error'
+      return
+    }
     source = new EventSource(url)
 
     source.onmessage = (raw: MessageEvent) => {

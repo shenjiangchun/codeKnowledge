@@ -29,12 +29,11 @@ public class CorsConfig implements WebMvcConfigurer {
 
     @Override
     public void addInterceptors(InterceptorRegistry registry) {
+        // v6.0 T1.4：/api/search、/api/vector-search、/api/ram 收进权限闸——
+        // 页面读登录可见、写操作 ADMIN（拦截器统一裁决），不再整体排除。
         registry.addInterceptor(adminOnlyInterceptor)
                 .addPathPatterns("/**")
                 .excludePathPatterns("/api/auth/**",
-                        "/api/search/**",
-                        "/api/vector-search/**",
-                        "/api/ram/**",
                         // 进程内 MCP 端点：只供本机 pi 进程调用（回环限制见 McpLoopbackFilter）
                         "/mcp",
                         // pi 模型出口代理：只供本机 pi 进程调用（回环 + 代理令牌校验见 LlmProxyController）
