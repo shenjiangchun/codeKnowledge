@@ -74,69 +74,77 @@ public class MergeAnalysisService {
         return saved.getId();
     }
 
+    /** 异步直接执行（保留给测试与内部单跑；平台触发一律走 {@link MergeAnalysisQueue} 单飞队列）。 */
     public void runAnalysis(long sessionId, String projectPath, String sourceBranch, String targetBranch,
                             java.util.List<java.util.Map<String, Object>> images) {
-        CompletableFuture.runAsync(() -> {
-            try {
-                // Store initial input as USER_MSG event (same pattern as RAM)
-                storeInitialInput(sessionId, projectPath, sourceBranch, targetBranch, images);
-
-                // Build input map for DagExecutor
-                Map<String, Object> input = new LinkedHashMap<>();
-                input.put("projectPath", projectPath);
-                input.put("sourceBranch", sourceBranch);
-                input.put("targetBranch", targetBranch);
-                if (images != null && !images.isEmpty()) {
-                    input.put("images", images);
-                    log.info("[MergeAnalysis] Session {} — included {} images in input", sessionId, images.size());
-                }
-
-                log.info("[MergeAnalysis] Session {} — starting DAG execution", sessionId);
-                com.huawei.hisi.workflow.ExecutionResult result =
-                        dagExecutor.run(dagNodes.nodes(), sessionId, input, EXECUTION_POLICY);
-                log.info("[MergeAnalysis] Session {} — completed", sessionId);
-                finishWithConfirmGate(sessionId, result);
-
-            } catch (Exception e) {
-                log.error("[MergeAnalysis] Session {} — failed: {}", sessionId, e.getMessage(), e);
-                sessionRepository.updateStatus(sessionId, SessionStatus.FAILED);
-            }
-        }, asyncExecutor);
+        CompletableFuture.runAsync(
+                () -> executeAnalysis(sessionId, projectPath, sourceBranch, targetBranch, images),
+                asyncExecutor);
     }
 
-    public void rerunFromNode(long sessionId, String nodeName) {
-        CompletableFuture.runAsync(() -> {
-            try {
-                // Recover context from AgentSession
-                AgentSession session = sessionRepository.findById(sessionId).orElse(null);
-                if (session == null) {
-                    log.error("[MergeAnalysis] rerunFromNode — session {} not found", sessionId);
-                    return;
-                }
+    /** 同步执行一次合入分析（由单飞队列调用）。失败兜底标记 FAILED 后抛出。 */
+    public void executeAnalysis(long sessionId, String projectPath, String sourceBranch, String targetBranch,
+                                java.util.List<java.util.Map<String, Object>> images) {
+        try {
+            // Store initial input as USER_MSG event (same pattern as RAM)
+            storeInitialInput(sessionId, projectPath, sourceBranch, targetBranch, images);
 
-                String projectPath = session.getProjectPaths() != null ? session.getProjectPaths() : session.getPlanId();
-                String sourceBranch = session.getSourceBranch();
-                String targetBranch = session.getTargetBranch();
-
-                Map<String, Object> input = new LinkedHashMap<>();
-                input.put("projectPath", projectPath);
-                input.put("sourceBranch", sourceBranch);
-                input.put("targetBranch", targetBranch);
-
-                // Inject clarify_history from prior events (same pattern as RAM resume)
-                // Merge-analysis doesn't have clarify rounds, but we keep the pattern for consistency
-
-                log.info("[MergeAnalysis] Session {} — rerunning from node {} with projectPath={}", sessionId, nodeName, projectPath);
-                com.huawei.hisi.workflow.ExecutionResult result =
-                        dagExecutor.run(dagNodes.nodes(), sessionId, input, EXECUTION_POLICY);
-                log.info("[MergeAnalysis] Session {} — rerun completed", sessionId);
-                finishWithConfirmGate(sessionId, result);
-
-            } catch (Exception e) {
-                log.error("[MergeAnalysis] Session {} — rerun failed: {}", sessionId, e.getMessage(), e);
-                sessionRepository.updateStatus(sessionId, SessionStatus.FAILED);
+            // Build input map for DagExecutor
+            Map<String, Object> input = new LinkedHashMap<>();
+            input.put("projectPath", projectPath);
+            input.put("sourceBranch", sourceBranch);
+            input.put("targetBranch", targetBranch);
+            if (images != null && !images.isEmpty()) {
+                input.put("images", images);
+                log.info("[MergeAnalysis] Session {} — included {} images in input", sessionId, images.size());
             }
-        }, asyncExecutor);
+
+            log.info("[MergeAnalysis] Session {} — starting DAG execution", sessionId);
+            com.huawei.hisi.workflow.ExecutionResult result =
+                    dagExecutor.run(dagNodes.nodes(), sessionId, input, EXECUTION_POLICY);
+            log.info("[MergeAnalysis] Session {} — completed", sessionId);
+            finishWithConfirmGate(sessionId, result);
+
+        } catch (Exception e) {
+            log.error("[MergeAnalysis] Session {} — failed: {}", sessionId, e.getMessage(), e);
+            sessionRepository.updateStatus(sessionId, SessionStatus.FAILED);
+            throw e;
+        }
+    }
+
+    /** 同步执行一次重跑（由单飞队列调用；rerun-from 端点与驳回重跑都经队列进来）。失败兜底标记 FAILED 后抛出。 */
+    public void rerunFromNode(long sessionId, String nodeName) {
+        try {
+            // Recover context from AgentSession
+            AgentSession session = sessionRepository.findById(sessionId).orElse(null);
+            if (session == null) {
+                log.error("[MergeAnalysis] rerunFromNode — session {} not found", sessionId);
+                return;
+            }
+
+            String projectPath = session.getProjectPaths() != null ? session.getProjectPaths() : session.getPlanId();
+            String sourceBranch = session.getSourceBranch();
+            String targetBranch = session.getTargetBranch();
+
+            Map<String, Object> input = new LinkedHashMap<>();
+            input.put("projectPath", projectPath);
+            input.put("sourceBranch", sourceBranch);
+            input.put("targetBranch", targetBranch);
+
+            // Inject clarify_history from prior events (same pattern as RAM resume)
+            // Merge-analysis doesn't have clarify rounds, but we keep the pattern for consistency
+
+            log.info("[MergeAnalysis] Session {} — rerunning from node {} with projectPath={}", sessionId, nodeName, projectPath);
+            com.huawei.hisi.workflow.ExecutionResult result =
+                    dagExecutor.run(dagNodes.nodes(), sessionId, input, EXECUTION_POLICY);
+            log.info("[MergeAnalysis] Session {} — rerun completed", sessionId);
+            finishWithConfirmGate(sessionId, result);
+
+        } catch (Exception e) {
+            log.error("[MergeAnalysis] Session {} — rerun failed: {}", sessionId, e.getMessage(), e);
+            sessionRepository.updateStatus(sessionId, SessionStatus.FAILED);
+            throw e;
+        }
     }
 
     // ──────────────────────────── 结论确认门 ────────────────────────────
@@ -154,14 +162,21 @@ public class MergeAnalysisService {
         log.info("[MergeAnalysis] Session {} 结论已产出，等待确认", sessionId);
     }
 
-    public record ConfirmOutcome(boolean ok, String error, SessionStatus status, long nextSeq) {
-        public static ConfirmOutcome ok(SessionStatus status, long nextSeq) { return new ConfirmOutcome(true, null, status, nextSeq); }
-        public static ConfirmOutcome error(String error) { return new ConfirmOutcome(false, error, null, 0); }
+    /** rerunFromNode 非空 = 本次操作登记了一次重跑，由调用方送进单飞队列（service 不持有队列，避免循环依赖）。 */
+    public record ConfirmOutcome(boolean ok, String error, SessionStatus status, long nextSeq, String rerunFromNode) {
+        public static ConfirmOutcome ok(SessionStatus status, long nextSeq) {
+            return new ConfirmOutcome(true, null, status, nextSeq, null);
+        }
+        public static ConfirmOutcome queued(SessionStatus status, long nextSeq, String rerunFromNode) {
+            return new ConfirmOutcome(true, null, status, nextSeq, rerunFromNode);
+        }
+        public static ConfirmOutcome error(String error) { return new ConfirmOutcome(false, error, null, 0, null); }
     }
 
     /**
      * 确认/驳回结论。确认 → DONE（分析已完整，确认只放行导出与关闭）；
-     * 驳回 → 必填反馈，从影响面节点重跑（diff 不变），DagExecutor 把反馈注入重算。
+     * 驳回 → 必填反馈，登记从影响面节点重跑（diff 不变），DagExecutor 把反馈注入重算。
+     * 重跑本身不在本方法里发起：结论以 {@link ConfirmOutcome#rerunFromNode()} 交回调用方入队。
      */
     public ConfirmOutcome confirm(long sessionId, String action, String feedback) {
         AgentSession session = sessionRepository.findById(sessionId).orElse(null);
@@ -190,10 +205,12 @@ public class MergeAnalysisService {
             sessionRepository.update(session);
             appendNodesCleared(sessionId, List.of("impact_analysis", "test_scope"));
             log.info("[MergeAnalysis] Session {} 结论被驳回，从 {} 重跑", sessionId, FINAL_GATE_NODE);
-            rerunFromNode(sessionId, FINAL_GATE_NODE);
         }
-        return ConfirmOutcome.ok(sessionRepository.findById(sessionId).map(AgentSession::getStatus).orElse(null),
-                eventRepository.findMaxSeq(sessionId));
+        SessionStatus status = sessionRepository.findById(sessionId).map(AgentSession::getStatus).orElse(null);
+        long nextSeq = eventRepository.findMaxSeq(sessionId);
+        return "reject".equals(act)
+                ? ConfirmOutcome.queued(status, nextSeq, FINAL_GATE_NODE)
+                : ConfirmOutcome.ok(status, nextSeq);
     }
 
     private void appendHitlReq(long sessionId, String nodeName) {

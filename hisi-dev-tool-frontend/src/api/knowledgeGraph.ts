@@ -35,6 +35,8 @@ export interface KnowledgeGraphTask {
   costTimeMs?: number
   createdAt?: string
   updatedAt?: string
+  /** 排队位置（后端实时算）：1 = 正在执行；≥2 = 排队中（前面还有 N-1 个项目）；null = 不在队列 */
+  queuePosition?: number | null
 }
 
 export interface CallerInfo {

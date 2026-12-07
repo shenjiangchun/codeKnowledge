@@ -152,7 +152,7 @@
                         :class="getKnowledgeGraphStatusClass(getProjectKnowledgeGraphStatus(row.path))"
                         :title="getKnowledgeGraphStatusTooltip(row.path)"
                       ></span>
-                      <span class="status-text">{{ getKnowledgeGraphStatusText(getProjectKnowledgeGraphStatus(row.path)) }}</span>
+                      <span class="status-text">{{ getKnowledgeGraphStatusText(getProjectKnowledgeGraphStatus(row.path), row.path) }}</span>
                     </div>
                   </template>
                 </el-table-column>
@@ -362,7 +362,7 @@
                           :class="getKnowledgeGraphStatusClass(getProjectKnowledgeGraphStatus(row.fullPath || row.localPath))"
                           :title="getKnowledgeGraphStatusTooltip(row.fullPath || row.localPath)"
                         ></span>
-                        <span class="status-text">{{ getKnowledgeGraphStatusText(getProjectKnowledgeGraphStatus(row.fullPath || row.localPath)) }}</span>
+                        <span class="status-text">{{ getKnowledgeGraphStatusText(getProjectKnowledgeGraphStatus(row.fullPath || row.localPath), row.fullPath || row.localPath) }}</span>
                       </div>
                     </template>
                     <span v-else class="text-muted">-</span>
@@ -1339,6 +1339,13 @@ const getKnowledgeGraphStatusClass = (status?: string) => {
   return classes[status || ''] || 'status-none'
 }
 
+/** 建图排队位置（后端每次查任务状态实时算）：1 = 正在执行；≥2 = 排队中。不在排队中返回 undefined。 */
+const getKgQueuePosition = (projectPath?: string) => {
+  if (!projectPath) return undefined
+  const position = knowledgeGraphTaskStatusMap.value[normalizePath(projectPath)]?.queuePosition
+  return position && position > 1 ? position : undefined
+}
+
 // Knowledge graph status tooltip
 const getKnowledgeGraphStatusTooltip = (projectPath: string) => {
   const normalizedPath = normalizePath(projectPath)
@@ -1346,6 +1353,10 @@ const getKnowledgeGraphStatusTooltip = (projectPath: string) => {
   const status = knowledgeGraphStatusMap.value[normalizedPath]
 
   if (task) {
+    const queuePosition = getKgQueuePosition(projectPath)
+    if (task.status === 'PENDING' && queuePosition) {
+      return `排队中（第 ${queuePosition} 位）\n前面还有 ${queuePosition - 1} 个项目在生成`
+    }
     const tooltips: Record<string, string> = {
       PENDING: '等待生成知识图谱',
       RUNNING: '正在生成知识图谱...',
@@ -1362,8 +1373,13 @@ const getKnowledgeGraphStatusTooltip = (projectPath: string) => {
   return '未生成知识图谱'
 }
 
-// Knowledge graph status text
-const getKnowledgeGraphStatusText = (status?: string) => {
+// Knowledge graph status text（projectPath 用于取排队位置：PENDING 且排在第 2 位起显示位次；
+// 列宽只有 120px，紧凑写法才不折行，完整说法在悬浮提示里）
+const getKnowledgeGraphStatusText = (status?: string, projectPath?: string) => {
+  if (status === 'PENDING') {
+    const queuePosition = getKgQueuePosition(projectPath)
+    if (queuePosition) return `排队中 第${queuePosition}位`
+  }
   const texts: Record<string, string> = {
     PENDING: '等待中',
     RUNNING: '生成中',

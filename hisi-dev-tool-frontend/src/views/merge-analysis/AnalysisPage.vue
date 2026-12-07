@@ -16,7 +16,7 @@ const sourceBranch = route.query.sourceBranch as string
 const targetBranch = route.query.targetBranch as string
 const sid = route.query.sid as string | undefined
 
-const { status, events, currentNode, start, rejoin, sessionId } = useMergeAnalysisSession()
+const { status, events, currentNode, start, rejoin, sessionId, queuePosition } = useMergeAnalysisSession()
 
 const diffResult = ref<DiffResult | null>(null)
 const impactResult = ref<ImpactResult | null>(null)
@@ -250,7 +250,10 @@ onMounted(async () => {
 
     <div v-if="status === 'running'" class="running-hint">
       <el-icon class="is-loading" :size="20"><Loading /></el-icon>
-      <span style="margin-left: 8px">正在执行: {{ currentNode }}</span>
+      <span style="margin-left: 8px">
+        <template v-if="queuePosition > 1">排队中（第 {{ queuePosition }} 位）</template>
+        <template v-else>正在执行: {{ currentNode }}</template>
+      </span>
       <span v-if="latestProgress" class="progress-text">{{ latestProgress }}</span>
     </div>
 

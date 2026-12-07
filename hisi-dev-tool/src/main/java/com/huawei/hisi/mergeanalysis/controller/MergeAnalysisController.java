@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.huawei.hisi.mergeanalysis.model.DiffResult;
 import com.huawei.hisi.mergeanalysis.service.DiffExtractService;
 import com.huawei.hisi.mergeanalysis.service.MergeAnalysisService;
+import com.huawei.hisi.mergeanalysis.service.MergeAnalysisQueue;
 import com.huawei.hisi.model.ApiResponse;
 import com.huawei.hisi.ram.model.AgentEvent;
 import com.huawei.hisi.ram.model.AgentSession;
@@ -41,6 +42,7 @@ public class MergeAnalysisController {
 
     private final DiffExtractService diffExtractService;
     private final MergeAnalysisService mergeAnalysisService;
+    private final MergeAnalysisQueue mergeAnalysisQueue;
     private final AgentSessionRepository sessionRepository;
     private final AgentEventRepository eventRepository;
     private final ObjectMapper objectMapper;
@@ -54,12 +56,14 @@ public class MergeAnalysisController {
 
     public MergeAnalysisController(DiffExtractService diffExtractService,
                                    MergeAnalysisService mergeAnalysisService,
+                                   MergeAnalysisQueue mergeAnalysisQueue,
                                    AgentSessionRepository sessionRepository,
                                    AgentEventRepository eventRepository,
                                    ObjectMapper objectMapper,
                                    ReportExportService reportExportService) {
         this.diffExtractService = diffExtractService;
         this.mergeAnalysisService = mergeAnalysisService;
+        this.mergeAnalysisQueue = mergeAnalysisQueue;
         this.sessionRepository = sessionRepository;
         this.eventRepository = eventRepository;
         this.objectMapper = objectMapper;
@@ -99,8 +103,12 @@ public class MergeAnalysisController {
     public record DiffRequest(String projectPath, String sourceBranch, String targetBranch) {}
     public record StartRequest(String projectPath, String sourceBranch, String targetBranch,
                                java.util.List<java.util.Map<String, Object>> images) {}
-    public record StartResponse(String sessionHandle) {}
-    public record SessionInfo(String status, String currentNode, long lastSeq) {}
+    /** queuePosition：排队位置——1 = 正在执行；N ≥ 2 = 排队中，前面还有 N-1 个（v6.0 T1.5）。 */
+    public record StartResponse(String sessionHandle, int queuePosition) {}
+    /** queuePosition：口径同 {@link StartResponse}；null = 不在队列（已结束）。 */
+    public record SessionInfo(String status, String currentNode, long lastSeq, Integer queuePosition) {}
+    /** 队列快照：是否有会话在执行、等待数量、当前执行中的会话句柄（无则 null）。 */
+    public record QueueStatus(boolean running, int waiting, String currentSessionId) {}
 
     @GetMapping("/branches")
     public ApiResponse<List<String>> listBranches(@RequestParam String projectPath) {
@@ -128,13 +136,23 @@ public class MergeAnalysisController {
             s.setIntent("合入分析: " + request.sourceBranch() + " → " + request.targetBranch());
             sessionRepository.update(s);
         });
-        // 传递 images 参数（多模态输入）
-        mergeAnalysisService.runAnalysis(id, request.projectPath(), request.sourceBranch(), request.targetBranch(),
-                request.images());
+        // v6.0 T1.5：触发改单飞队列（同一时刻只执行一个），立即返回排队位置
+        int position = mergeAnalysisQueue.enqueue(id, request.projectPath(), request.sourceBranch(),
+                request.targetBranch(), request.images());
         if (request.images() != null && !request.images().isEmpty()) {
             log.info("[MergeAnalysis][POST /sessions] included {} images in request", request.images().size());
         }
-        return ApiResponse.success(new StartResponse(handle));
+        log.info("[MergeAnalysis][POST /sessions] session {} 已入队，位置 {}", id, position);
+        return ApiResponse.success(new StartResponse(handle, position));
+    }
+
+    /** 队列状态快照：是否在执行、等待数量、当前执行中的会话句柄（无则 null）。执行状态取自队列自身，不查库推断。 */
+    @GetMapping("/queue")
+    public ApiResponse<QueueStatus> queueStatus() {
+        Long currentId = mergeAnalysisQueue.currentSessionId();
+        String current = currentId == null ? null
+                : sessionRepository.findById(currentId).map(AgentSession::getUuid).orElse(null);
+        return ApiResponse.success(new QueueStatus(currentId != null, mergeAnalysisQueue.waitingCount(), current));
     }
 
     @GetMapping("/sessions/{sid}")
@@ -149,7 +167,8 @@ public class MergeAnalysisController {
         }
         AgentSession s = session.get();
         long lastSeq = eventRepository.findMaxSeq(backendId);
-        return ApiResponse.success(new SessionInfo(s.getStatus().name(), s.getCurrentNode(), lastSeq));
+        return ApiResponse.success(new SessionInfo(s.getStatus().name(), s.getCurrentNode(), lastSeq,
+                mergeAnalysisQueue.positionOf(backendId)));
     }
 
     // ---------------------------------------------------------------------
@@ -172,6 +191,10 @@ public class MergeAnalysisController {
         if (!outcome.ok()) {
             return ApiResponse.error(400, outcome.error());
         }
+        if (outcome.rerunFromNode() != null) {
+            // 驳回重跑同样走单飞队列：与其它会话串行，不绕过排队
+            mergeAnalysisQueue.enqueueRerun(backendId, outcome.rerunFromNode());
+        }
         return ApiResponse.success(new ConfirmResponse(true, outcome.nextSeq()));
     }
 
@@ -186,6 +209,11 @@ public class MergeAnalysisController {
         Optional<AgentSession> sessionOpt = sessionRepository.findById(backendId);
         if (sessionOpt.isEmpty()) {
             return ApiResponse.error(404, "Session not found");
+        }
+
+        // 上一次触发还没执行完就再排一次，同一会话会被跑两遍：排队中/执行中一律拒绝
+        if (mergeAnalysisQueue.positionOf(backendId) != null) {
+            return ApiResponse.error(409, "会话排队中或执行中，请等待本次分析结束");
         }
 
         AgentSession session = sessionOpt.get();
@@ -214,12 +242,14 @@ public class MergeAnalysisController {
 
         long nextSeq = eventRepository.findMaxSeq(backendId);
 
-        mergeAnalysisService.rerunFromNode(backendId, nodeName);
+        // v6.0 T1.5：重跑也走单飞队列（与完整分析共用），返回排队位置
+        int position = mergeAnalysisQueue.enqueueRerun(backendId, nodeName);
 
         return ApiResponse.success(Map.of(
                 "rerunFromNode", nodeName,
                 "dispatched", true,
-                "nextSeq", nextSeq));
+                "nextSeq", nextSeq,
+                "queuePosition", position));
     }
 
     private static List<String> computeMergeClearedNodes(String fromNode) {

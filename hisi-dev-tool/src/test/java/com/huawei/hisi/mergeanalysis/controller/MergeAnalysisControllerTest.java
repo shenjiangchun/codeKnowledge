@@ -3,7 +3,7 @@ package com.huawei.hisi.mergeanalysis.controller;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.huawei.hisi.mergeanalysis.service.DiffExtractService;
 import com.huawei.hisi.mergeanalysis.service.MergeAnalysisService;
-import com.huawei.hisi.model.ApiResponse;
+import com.huawei.hisi.mergeanalysis.service.MergeAnalysisQueue;
 import com.huawei.hisi.ram.model.AgentSession;
 import com.huawei.hisi.ram.model.SessionStatus;
 import com.huawei.hisi.ram.repository.AgentEventRepository;
@@ -18,39 +18,53 @@ import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
 import java.util.Optional;
 
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.verify;
-import static org.mockito.Mockito.when;
 
-/** 合入分析确认门端点（照 RamController 的 standalone MockMvc 范式）。 */
-@DisplayName("合入分析：结论确认门端点")
+/** 合入分析：结论确认门端点 + 单飞队列接线（照 RamController 的 standalone MockMvc 范式）。 */
+@DisplayName("合入分析：确认门与单飞队列")
 class MergeAnalysisControllerTest {
 
     private AgentSessionRepository sessionRepository;
     private MergeAnalysisService mergeAnalysisService;
+    private MergeAnalysisQueue mergeAnalysisQueue;
+    private AgentEventRepository eventRepository;
     private MockMvc mockMvc;
 
     @BeforeEach
     void setUp() {
         sessionRepository = mock(AgentSessionRepository.class);
         mergeAnalysisService = mock(MergeAnalysisService.class);
+        mergeAnalysisQueue = mock(MergeAnalysisQueue.class);
+        eventRepository = mock(AgentEventRepository.class);
         MergeAnalysisController controller = new MergeAnalysisController(
-                mock(DiffExtractService.class), mergeAnalysisService, sessionRepository,
-                mock(AgentEventRepository.class), new ObjectMapper(), mock(ReportExportService.class));
+                mock(DiffExtractService.class), mergeAnalysisService, mergeAnalysisQueue,
+                sessionRepository,
+                eventRepository, new ObjectMapper(), mock(ReportExportService.class));
         mockMvc = MockMvcBuilders.standaloneSetup(controller).build();
     }
 
-    @Test
-    @DisplayName("确认结论：approve 返回 accepted 与 nextSeq")
-    void confirmApproves() throws Exception {
+    private AgentSession waitingSession(long id) {
         AgentSession session = AgentSession.builder().userId("merge-analysis").status(SessionStatus.WAITING_CONFIRM).build();
-        session.setId(42L);
-        when(sessionRepository.findByUuid("h1")).thenReturn(Optional.of(session));
+        session.setId(id);
+        return session;
+    }
+
+    @Test
+    @DisplayName("确认结论：approve 返回 accepted 与 nextSeq，不触发重跑")
+    void confirmApproves() throws Exception {
+        when(sessionRepository.findByUuid("h1")).thenReturn(Optional.of(waitingSession(42L)));
         when(mergeAnalysisService.confirm(42L, "approve", null))
-                .thenReturn(new MergeAnalysisService.ConfirmOutcome(true, null, SessionStatus.DONE, 9L));
+                .thenReturn(MergeAnalysisService.ConfirmOutcome.ok(SessionStatus.DONE, 9L));
 
         mockMvc.perform(post("/api/merge-analysis/sessions/h1/confirm")
                         .contentType(MediaType.APPLICATION_JSON)
@@ -59,14 +73,28 @@ class MergeAnalysisControllerTest {
                 .andExpect(jsonPath("$.data.accepted").value(true))
                 .andExpect(jsonPath("$.data.nextSeq").value(9));
         verify(mergeAnalysisService).confirm(42L, "approve", null);
+        verify(mergeAnalysisQueue, never()).enqueueRerun(anyLong(), any());
     }
 
     @Test
-    @DisplayName("驳回缺反馈：400 并透出错误")
+    @DisplayName("驳回：重跑送进单飞队列，不在请求线程里直接执行")
+    void confirmRejectEnqueuesRerun() throws Exception {
+        when(sessionRepository.findByUuid("h1")).thenReturn(Optional.of(waitingSession(42L)));
+        when(mergeAnalysisService.confirm(42L, "reject", "漏了管理端的调用入口"))
+                .thenReturn(MergeAnalysisService.ConfirmOutcome.queued(SessionStatus.RUNNING, 9L, "impact_analysis"));
+
+        mockMvc.perform(post("/api/merge-analysis/sessions/h1/confirm")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"action\":\"reject\",\"feedback\":\"漏了管理端的调用入口\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.accepted").value(true));
+        verify(mergeAnalysisQueue).enqueueRerun(42L, "impact_analysis");
+    }
+
+    @Test
+    @DisplayName("驳回缺反馈：400 且不登记重跑")
     void confirmRejectWithoutFeedback() throws Exception {
-        AgentSession session = AgentSession.builder().userId("merge-analysis").status(SessionStatus.WAITING_CONFIRM).build();
-        session.setId(42L);
-        when(sessionRepository.findByUuid("h1")).thenReturn(Optional.of(session));
+        when(sessionRepository.findByUuid("h1")).thenReturn(Optional.of(waitingSession(42L)));
         when(mergeAnalysisService.confirm(42L, "reject", "  "))
                 .thenReturn(MergeAnalysisService.ConfirmOutcome.error("驳回必须填写反馈"));
 
@@ -75,6 +103,7 @@ class MergeAnalysisControllerTest {
                         .content("{\"action\":\"reject\",\"feedback\":\"  \"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(400));
+        verify(mergeAnalysisQueue, never()).enqueueRerun(anyLong(), any());
     }
 
     @Test
@@ -87,5 +116,67 @@ class MergeAnalysisControllerTest {
                         .content("{\"action\":\"approve\"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(404));
+    }
+
+    @Test
+    @DisplayName("重跑：入单飞队列并返回排队位置")
+    void rerunFromNodeEnqueues() throws Exception {
+        AgentSession session = waitingSession(42L);
+        when(sessionRepository.findByUuid("h1")).thenReturn(Optional.of(session));
+        when(sessionRepository.findById(42L)).thenReturn(Optional.of(session));
+        when(mergeAnalysisQueue.positionOf(42L)).thenReturn(null);
+        when(eventRepository.findMaxSeq(42L)).thenReturn(7L);
+        when(mergeAnalysisQueue.enqueueRerun(42L, "impact_analysis")).thenReturn(3);
+
+        mockMvc.perform(post("/api/merge-analysis/sessions/h1/rerun-from/impact_analysis"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.dispatched").value(true))
+                .andExpect(jsonPath("$.data.nextSeq").value(7))
+                .andExpect(jsonPath("$.data.queuePosition").value(3));
+        verify(mergeAnalysisQueue).enqueueRerun(42L, "impact_analysis");
+    }
+
+    @Test
+    @DisplayName("重跑：会话仍在队列/执行中时拒绝（409），不重复入队")
+    void rerunRefusesQueuedSession() throws Exception {
+        AgentSession session = waitingSession(42L);
+        when(sessionRepository.findByUuid("h1")).thenReturn(Optional.of(session));
+        when(sessionRepository.findById(42L)).thenReturn(Optional.of(session));
+        when(mergeAnalysisQueue.positionOf(42L)).thenReturn(2);
+
+        mockMvc.perform(post("/api/merge-analysis/sessions/h1/rerun-from/impact_analysis"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(409));
+        verify(mergeAnalysisQueue, never()).enqueueRerun(anyLong(), any());
+    }
+
+    @Test
+    @DisplayName("队列状态：执行态取自队列自身，当前会话句柄按 id 回查一次")
+    void queueStatusComesFromQueue() throws Exception {
+        AgentSession running = AgentSession.builder().userId("merge-analysis").status(SessionStatus.RUNNING).build();
+        running.setId(42L);
+        running.setUuid("h1");
+        when(mergeAnalysisQueue.currentSessionId()).thenReturn(42L);
+        when(mergeAnalysisQueue.waitingCount()).thenReturn(2);
+        when(sessionRepository.findById(42L)).thenReturn(Optional.of(running));
+
+        mockMvc.perform(get("/api/merge-analysis/queue"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.running").value(true))
+                .andExpect(jsonPath("$.data.waiting").value(2))
+                .andExpect(jsonPath("$.data.currentSessionId").value("h1"));
+    }
+
+    @Test
+    @DisplayName("队列状态：空闲时不查库")
+    void queueStatusIdleDoesNotTouchDb() throws Exception {
+        when(mergeAnalysisQueue.currentSessionId()).thenReturn(null);
+
+        mockMvc.perform(get("/api/merge-analysis/queue"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.running").value(false))
+                .andExpect(jsonPath("$.data.waiting").value(0))
+                .andExpect(jsonPath("$.data.currentSessionId").doesNotExist());
+        verifyNoInteractions(sessionRepository);
     }
 }

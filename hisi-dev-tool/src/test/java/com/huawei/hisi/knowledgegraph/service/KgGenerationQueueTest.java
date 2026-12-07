@@ -28,6 +28,7 @@ import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.after;
+import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -169,6 +170,51 @@ class KgGenerationQueueTest {
         // B9：KG 任务计数传真实方法数（历史缺陷恒传 0）
         verify(taskRepository, org.mockito.Mockito.timeout(5000))
                 .updateCompleted(eq(1L), eq(100), eq(42), eq(42), eq(0));
+    }
+
+    /**
+     * T1.5：排队位置把正在执行的那个算在第 1 位——后面入队的任务从 2 起算；
+     * 前面的任务跑完后位置前进，跑完即出队。
+     */
+    @Test
+    void queuePositionCountsInFlightTask(@TempDir Path tempDir) throws Exception {
+        String blocker = KnowledgeGraphCommonUtils.normalizePath(java.nio.file.Files.createDirectories(tempDir.resolve("blocker")).toString());
+        String second = KnowledgeGraphCommonUtils.normalizePath(java.nio.file.Files.createDirectories(tempDir.resolve("second")).toString());
+        String third = KnowledgeGraphCommonUtils.normalizePath(java.nio.file.Files.createDirectories(tempDir.resolve("third")).toString());
+
+        java.util.concurrent.atomic.AtomicLong ids = new java.util.concurrent.atomic.AtomicLong();
+        when(taskRepository.insert(any(GenerationTask.class))).thenAnswer(inv -> {
+            GenerationTask t = inv.getArgument(0);
+            return GenerationTask.builder().id(ids.incrementAndGet())
+                    .taskType("KG").projectPath(t.getProjectPath()).status("PENDING").build();
+        });
+        when(taskRepository.findLatestByProjectPathAndType(anyString(), eq("KG"))).thenReturn(Optional.empty());
+        when(taskRepository.findLatestByProjectPathAndType(anyString(), eq("VECTOR"))).thenReturn(Optional.empty());
+        CountDownLatch release = new CountDownLatch(1);
+        when(knowledgeGraphBuilder.buildKnowledgeGraph(eq(blocker), any(), anyBoolean(), any()))
+                .thenAnswer(inv -> { release.await(10, TimeUnit.SECONDS); return Map.of("methodNodeCount", 1); });
+
+        queue.init();
+        assertThat(queue.enqueue(blocker, null, false, false, BuildMode.REUSE).getQueuePosition()).isEqualTo(1);
+        verify(knowledgeGraphBuilder, timeout(5000)).buildKnowledgeGraph(eq(blocker), any(), anyBoolean(), any());
+
+        // blocker 正在执行（占第 1 位）：后两个入队的不能也拿到 1
+        assertThat(queue.enqueue(second, null, false, false, BuildMode.REUSE).getQueuePosition()).isEqualTo(2);
+        assertThat(queue.enqueue(third, null, false, false, BuildMode.REUSE).getQueuePosition()).isEqualTo(3);
+        assertThat(queue.positionOf(1L)).isEqualTo(1);
+        assertThat(queue.positionOf(2L)).isEqualTo(2);
+        assertThat(queue.positionOf(3L)).isEqualTo(3);
+        assertThat(queue.positionOf(99L)).isNull();
+
+        release.countDown();
+        verify(taskRepository, timeout(5000)).updateCompleted(eq(3L), eq(100), eq(0), eq(0), eq(0));
+        long deadline = System.currentTimeMillis() + 5000;
+        while (queue.positionOf(3L) != null && System.currentTimeMillis() < deadline) {
+            Thread.sleep(20);
+        }
+        assertThat(queue.positionOf(1L)).isNull();
+        assertThat(queue.positionOf(2L)).isNull();
+        assertThat(queue.positionOf(3L)).isNull();
     }
 
     private GenerationTask kgTask(Long id, String projectPath) {
