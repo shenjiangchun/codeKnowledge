@@ -4,6 +4,7 @@ import com.huawei.hisi.knowledgegraph.aggregation.AggregationPipeline;
 import com.huawei.hisi.knowledgegraph.model.GenerationTask;
 import com.huawei.hisi.knowledgegraph.repository.GenerationTaskRepository;
 import com.huawei.hisi.knowledgegraph.util.KnowledgeGraphCommonUtils;
+import com.huawei.hisi.repository.GraphPathCatalog;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -55,6 +56,8 @@ class KgGenerationQueueTest {
     private FrontendGraphService frontendGraphService;
     @Mock
     private FrontendBackendLinkScheduler frontendBackendLinkScheduler;
+    @Mock
+    private GraphPathCatalog graphPathCatalog;
 
     private KgGenerationQueue queue;
 
@@ -62,7 +65,7 @@ class KgGenerationQueueTest {
     void setUp() {
         queue = new KgGenerationQueue(knowledgeGraphBuilder, incrementalBuilder,
                 taskRepository, aggregationPipeline, crossServiceLinkScheduler,
-                frontendGraphService, frontendBackendLinkScheduler);
+                frontendGraphService, frontendBackendLinkScheduler, graphPathCatalog);
     }
 
     @AfterEach
@@ -215,6 +218,37 @@ class KgGenerationQueueTest {
         assertThat(queue.positionOf(1L)).isNull();
         assertThat(queue.positionOf(2L)).isNull();
         assertThat(queue.positionOf(3L)).isNull();
+    }
+
+    /**
+     * v6.0 2.1：每处理完一个建图任务（成功或失败）都让路径翻译层的已收录路径目录失效——
+     * 否则建图后的查询会在 TTL 内继续按旧目录判「未收录」。
+     */
+    @Test
+    void evictsPathCatalogAfterEachProcessedTask(@TempDir Path tempDir) throws Exception {
+        String ok = KnowledgeGraphCommonUtils.normalizePath(java.nio.file.Files.createDirectories(tempDir.resolve("ok")).toString());
+        String boom = KnowledgeGraphCommonUtils.normalizePath(java.nio.file.Files.createDirectories(tempDir.resolve("boom")).toString());
+        java.util.concurrent.atomic.AtomicLong ids = new java.util.concurrent.atomic.AtomicLong();
+        when(taskRepository.insert(any(GenerationTask.class))).thenAnswer(inv -> {
+            GenerationTask t = inv.getArgument(0);
+            return GenerationTask.builder().id(ids.incrementAndGet())
+                    .taskType("KG").projectPath(t.getProjectPath()).status("PENDING").build();
+        });
+        when(taskRepository.findLatestByProjectPathAndType(anyString(), eq("KG"))).thenReturn(Optional.empty());
+        when(taskRepository.findLatestByProjectPathAndType(anyString(), eq("VECTOR"))).thenReturn(Optional.empty());
+        when(knowledgeGraphBuilder.buildKnowledgeGraph(eq(ok), any(), anyBoolean(), any()))
+                .thenReturn(Map.of("methodNodeCount", 1));
+        when(knowledgeGraphBuilder.buildKnowledgeGraph(eq(boom), any(), anyBoolean(), any()))
+                .thenThrow(new RuntimeException("build failed"));
+
+        queue.init();
+        queue.enqueue(ok, null, false, false, BuildMode.REUSE);
+        queue.enqueue(boom, null, false, false, BuildMode.REUSE);
+
+        verify(graphPathCatalog, timeout(5000).times(2)).evictAll();
+        // buildKnowledgeGraph 返回 methodNodeCount=1：完成的任务按真实计数回写
+        verify(taskRepository, timeout(5000)).updateCompleted(eq(1L), eq(100), eq(1), eq(1), eq(0));
+        verify(taskRepository, timeout(5000)).updateFailed(eq(2L), contains("build failed"));
     }
 
     private GenerationTask kgTask(Long id, String projectPath) {

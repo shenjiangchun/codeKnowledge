@@ -32,10 +32,15 @@
 
 ## Phase 2 · 路径翻译层 + MCP 双面
 
-- [ ] 2.1 **翻译层**：入向/出向映射 + projectId 可见性校验 + 归一化/大小写折叠。验收：design.md 4.2 边界用例清单全过（每条一个测试）
+- [x] 2.1 **翻译层**：入向/出向映射 + projectId 可见性校验 + 归一化/大小写折叠。验收：design.md 4.2 边界用例清单全过（每条一个测试）
 - [ ] 2.2 **MCP 双面**：`McpEndpointFilter` 改三态（回环=全量、内网=只读白名单、其余拒绝）+ 审计日志。验收：回环 act_* 可用；内网 act_* 不可见；白名单外工具不可见
 - [ ] 2.3 **act_* 页面化**：5 个动作工具改平台页面管理动作（复用其内部 REST 链路，页面已过 ADMIN 闸）。验收：页面可发起/继续/确认 RAM 分析；MCP 面不含 act_*
 - [ ] 2.4 **只读 MCP 白名单清单**：列出对外工具集（Kg 查询/日志查询/诊断查询等只读工具）并配置化。验收：清单可查、可配置
+
+> 2026-12-08 T2.1 自查：边界用例清单 8 条各有一个单测（`PathTranslationServiceTest`），在真实项目上真机复跑 59/59——目标 `C:\Users\47583\projects\hisi_dev_tool v4.0\hisi-dev-tool`（原地只读分析，未启动、`git status` 前后均为 0 改动）及其完整副本（根目录带中文+空格，另加 1 个中文目录+带空格文件名的 Java 文件）；隔离实例 + 嵌入式 Neo4j，只建结构不调模型；后端全量 1694（唯一失败仍是环境性的 `Neo4jInitializerTest`）。
+> **实现选择**（design 未写明，未动拍板项）：① 大小写折叠的已知路径取自图谱已收录的 `Class/Method/Component/DataModel/ChurnNode`（checkout 表到 3.3 才有），按 canonical_root 缓存 5 分钟，建图队列每处理完一个任务即失效；② 2.1 的 API 面是 `GET /api/team/projects/{id}/paths/resolve` 与 `GET /api/team/projects/{id}/graph/file`，MCP 工具接到翻译层在 2.2/2.4；③ API 响应只回仓库相对路径，规范绝对路径不出 API。
+> **spec 与 design 措辞出入**（待制定规格的会话裁定，本任务未改 spec）：`spec.md:69-70` 写「路径含 `..`/绝对路径/未归一化斜杠 → 拒绝」，同场景 `spec.md:71` 与 `design.md:90` 又要求反斜杠变体翻译到同一节点。现实现：`..` 与绝对路径在入口拒绝（归一化器内部对 `..` 仍剥离，作纵深防御）；反斜杠、重复斜杠按 design 归一。
+> **未做 / 未验证**：① 无前端改动，未做浏览器自动化，前端测试未跑；② 只在 Windows（NTFS）上真机验证，「服务器大小写敏感」一侧只有单测覆盖（两个仅大小写不同的文件逐字命中优先）；③ 只验了 Java 文件的路径，Python / 前端节点的 filePath 口径未验；④ 不经建图队列的图谱变更最多 5 分钟后才反映到折叠目录；⑤ codewiki 未加路径翻译层页面（T1.2/T1.3 同样未加）。
 
 ## Phase 3 · multica 桥（multica-bridge）
 

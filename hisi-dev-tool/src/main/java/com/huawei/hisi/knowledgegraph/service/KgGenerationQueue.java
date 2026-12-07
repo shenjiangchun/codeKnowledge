@@ -48,6 +48,7 @@ public class KgGenerationQueue {
     private final CrossServiceLinkScheduler crossServiceLinkScheduler;
     private final FrontendGraphService frontendGraphService;
     private final FrontendBackendLinkScheduler frontendBackendLinkScheduler;
+    private final com.huawei.hisi.repository.GraphPathCatalog graphPathCatalog;
 
     private final LinkedBlockingQueue<QueueItem> queue = new LinkedBlockingQueue<>();
     private Thread consumerThread;
@@ -63,7 +64,8 @@ public class KgGenerationQueue {
                              com.huawei.hisi.knowledgegraph.aggregation.AggregationPipeline aggregationPipeline,
                              CrossServiceLinkScheduler crossServiceLinkScheduler,
                              FrontendGraphService frontendGraphService,
-                             FrontendBackendLinkScheduler frontendBackendLinkScheduler) {
+                             FrontendBackendLinkScheduler frontendBackendLinkScheduler,
+                             com.huawei.hisi.repository.GraphPathCatalog graphPathCatalog) {
         this.knowledgeGraphBuilder = knowledgeGraphBuilder;
         this.incrementalBuilder = incrementalBuilder;
         this.taskRepository = taskRepository;
@@ -71,6 +73,7 @@ public class KgGenerationQueue {
         this.crossServiceLinkScheduler = crossServiceLinkScheduler;
         this.frontendGraphService = frontendGraphService;
         this.frontendBackendLinkScheduler = frontendBackendLinkScheduler;
+        this.graphPathCatalog = graphPathCatalog;
     }
 
     // ==================== 内部队列项 ====================
@@ -333,6 +336,9 @@ public class KgGenerationQueue {
                     log.error("[KG Queue] Failed: projectPath={}, error={}",
                             item.projectPath(), e.getMessage(), e);
                     taskRepository.updateFailed(item.taskId(), e.getMessage());
+                } finally {
+                    // 图谱可能已变（成败都算）：路径翻译层的已收录路径目录下次访问重新加载
+                    graphPathCatalog.evictAll();
                 }
 
             } catch (InterruptedException e) {
