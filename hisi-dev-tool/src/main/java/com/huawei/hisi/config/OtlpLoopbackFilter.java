@@ -15,7 +15,8 @@ import java.io.IOException;
  * <p>被测目标进程由本工具拉起，其 OTel agent 把 span 上报到 {@code localhost:8080/v1/traces}——
  * 那是另一个 JVM，带不了用户 JWT，所以这个端点不能走 {@link AdminOnlyInterceptor}；
  * 但也不能因此变成匿名写入入口：只接受回环地址，其他机器一律 403。
- * 与 {@link McpEndpointFilter} 同口径。</p>
+ * 与 {@link McpEndpointFilter} 同口径；判「是不是这个端点」同样按路由解析后的路径（{@link RoutePaths#of}）——
+ * {@code /v1/traces;x=1}、{@code /v1/trace%73} 这类照样路由到端点的写法也必须过闸。</p>
  */
 @Component
 public class OtlpLoopbackFilter extends OncePerRequestFilter {
@@ -23,7 +24,7 @@ public class OtlpLoopbackFilter extends OncePerRequestFilter {
     @Override
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain)
             throws ServletException, IOException {
-        if (!request.getRequestURI().equals("/v1/traces")) {
+        if (!"/v1/traces".equals(RoutePaths.of(request))) {
             chain.doFilter(request, response);
             return;
         }
