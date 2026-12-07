@@ -42,7 +42,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @DisplayName("RamChatController String sid regression")
 class RamChatControllerSidRegressionTest {
 
-    @Autowired private MockMvc mockMvc;
+    private MockMvc mockMvc;
+
+    @Autowired private org.springframework.web.context.WebApplicationContext wac;
 
     @MockBean private AgentSessionRepository sessionRepository;
     @MockBean private AgentEventRepository eventRepository;
@@ -50,6 +52,21 @@ class RamChatControllerSidRegressionTest {
     @MockBean private TurnRegistry turnRegistry;
     @MockBean private RamChatWebSocketHandler wsHandler;
     @MockBean private com.huawei.hisi.config.JwtTokenProvider jwtTokenProvider;
+
+    /**
+     * v6.0 T1.4 权限闸后 GET 需登录可见：MockMvc 无 JwtAuthFilter，默认给每个请求
+     * 预置 ADMIN 身份（等价于带有效令牌），保持本组回归只测 sid 语义。
+     */
+    @org.junit.jupiter.api.BeforeEach
+    void setUp() {
+        mockMvc = org.springframework.test.web.servlet.setup.MockMvcBuilders.webAppContextSetup(wac)
+                .defaultRequest(get("/").with((org.springframework.test.web.servlet.request.RequestPostProcessor) request -> {
+                    request.setAttribute(com.huawei.hisi.config.SecurityContext.ATTR_NAME,
+                            new com.huawei.hisi.config.SecurityContext("tester", "ADMIN"));
+                    return request;
+                }))
+                .build();
+    }
 
     // ── Long IDs (existing format) — return 200 ──
 

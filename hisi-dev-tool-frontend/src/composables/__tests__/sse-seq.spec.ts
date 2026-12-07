@@ -53,6 +53,9 @@ vi.mock('@/utils/request', () => ({
       if (url === '/ram/sessions') {
         return { sessionId: 'uuid-test' }
       }
+      if (url === '/auth/sse-ticket') {
+        return { ticket: 'tk-test', expiresIn: 60 }
+      }
       if (url.endsWith('/clarify')) {
         return { accepted: true, nextSeq: 3 }
       }

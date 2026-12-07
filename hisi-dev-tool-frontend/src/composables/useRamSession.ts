@@ -23,6 +23,7 @@ import {
   startRamSession,
   submitRamClarify
 } from '@/api/ram'
+import { mintSseTicket, withTicket } from '@/api/sse-ticket'
 import type { ClarifySchema, HitlSchema, RamCostSnapshot, RamEvent, RamStatus } from '@/types/ram'
 
 export interface UseRamSessionReturn {
@@ -183,9 +184,16 @@ export function useRamSession(): UseRamSessionReturn {
     }
   }
 
-  const openStream = (sid: string): void => {
+  const openStream = async (sid: string): Promise<void> => {
     tearDown()
-    const url = ramStreamUrl(sid, lastSeq.value)
+    let url: string
+    try {
+      const ticket = await mintSseTicket(`/api/ram/sessions/${sid}/stream`)
+      url = withTicket(ramStreamUrl(sid, lastSeq.value), ticket)
+    } catch {
+      status.value = 'error'
+      return
+    }
     dbg('openStream', { sid, afterSeq: lastSeq.value, url })
     const es = new EventSource(url)
     let consecutiveErrors = 0
@@ -231,7 +239,7 @@ export function useRamSession(): UseRamSessionReturn {
       const resp = await startRamSession({ rawInput, projectPath, projectPaths })
       dbg('start() POST /sessions OK', resp)
       sessionId.value = resp.sessionId
-      openStream(resp.sessionId)
+      await openStream(resp.sessionId)
       return resp.sessionId
     } catch (err: unknown) {
       dbg('start() POST /sessions FAILED', err)
@@ -254,7 +262,7 @@ export function useRamSession(): UseRamSessionReturn {
     if (typeof resp.nextSeq === 'number' && resp.nextSeq > lastSeq.value) {
       lastSeq.value = resp.nextSeq
     }
-    openStream(sessionId.value)
+    await openStream(sessionId.value)
   }
 
   const submitConfirm = async (
@@ -273,7 +281,7 @@ export function useRamSession(): UseRamSessionReturn {
     })
     hitlSchema.value = null
     status.value = 'running'
-    openStream(sessionId.value)
+    await openStream(sessionId.value)
   }
 
   const resume = async (): Promise<void> => {
@@ -282,7 +290,7 @@ export function useRamSession(): UseRamSessionReturn {
     }
     await resumeRamSession(sessionId.value)
     status.value = 'running'
-    openStream(sessionId.value)
+    await openStream(sessionId.value)
   }
 
   const abort = async (): Promise<void> => {

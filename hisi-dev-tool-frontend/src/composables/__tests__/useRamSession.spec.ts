@@ -42,6 +42,9 @@ vi.mock('@/utils/request', () => ({
       if (url === '/ram/sessions') {
         return { sessionId: 'uuid-test' }
       }
+      if (url === '/auth/sse-ticket') {
+        return { ticket: 'tk-test', expiresIn: 60 }
+      }
       if (url.endsWith('/clarify')) {
         return { accepted: true, nextSeq: 3 }
       }
@@ -74,6 +77,8 @@ describe('useRamSession', () => {
     const sid = await session.start('add login', '/tmp/proj')
     expect(sid).toBe('uuid-test')
     expect(session.status.value).toBe('running')
+    // openStream 先异步换取一次性票据再建 EventSource：冲刷微任务
+    await new Promise((resolve) => setTimeout(resolve, 0))
     expect(FakeEventSource.instances).toHaveLength(1)
 
     const first = FakeEventSource.instances[0]
@@ -93,6 +98,8 @@ describe('useRamSession', () => {
     await session.submitClarify({ q1: 'developers' })
     expect(session.status.value).toBe('running')
     expect(session.clarifyQuestions.value).toBeNull()
+    // 同上：票据换取是异步的
+    await new Promise((resolve) => setTimeout(resolve, 0))
     expect(FakeEventSource.instances).toHaveLength(2)
 
     const second = FakeEventSource.instances[1]

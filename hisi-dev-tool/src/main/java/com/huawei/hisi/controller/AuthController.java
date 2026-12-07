@@ -5,6 +5,7 @@ import com.huawei.hisi.config.SecurityContext;
 import com.huawei.hisi.model.ApiResponse;
 import com.huawei.hisi.model.User;
 import com.huawei.hisi.repository.UserRepository;
+import com.huawei.hisi.service.SseTicketService;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.web.bind.annotation.*;
@@ -18,11 +19,32 @@ public class AuthController {
     private final UserRepository userRepo;
     private final PasswordEncoder passwordEncoder;
     private final JwtTokenProvider tokenProvider;
+    private final SseTicketService sseTicketService;
 
-    public AuthController(UserRepository userRepo, PasswordEncoder passwordEncoder, JwtTokenProvider tokenProvider) {
+    public AuthController(UserRepository userRepo, PasswordEncoder passwordEncoder, JwtTokenProvider tokenProvider,
+                          SseTicketService sseTicketService) {
         this.userRepo = userRepo;
         this.passwordEncoder = passwordEncoder;
         this.tokenProvider = tokenProvider;
+        this.sseTicketService = sseTicketService;
+    }
+
+    /**
+     * SSE 一次性票据（v6.0 T1.4）：EventSource 无法携带 Authorization 头，
+     * 前端先经本端点（Bearer 鉴权）换取 60 秒一次性票据，再以 ?ticket= 打开流。
+     */
+    @PostMapping("/sse-ticket")
+    public ApiResponse<Map<String, Object>> sseTicket(HttpServletRequest request, @RequestBody Map<String, String> body) {
+        SecurityContext ctx = (SecurityContext) request.getAttribute(SecurityContext.ATTR_NAME);
+        if (ctx == null) {
+            return ApiResponse.error(401, "请先登录");
+        }
+        String path = body == null ? null : body.get("path");
+        if (!sseTicketService.isAllowedPath(path)) {
+            return ApiResponse.error(400, "非法的 SSE 路径");
+        }
+        String ticket = sseTicketService.mint(ctx.username(), ctx.role(), path);
+        return ApiResponse.success(Map.of("ticket", ticket, "expiresIn", SseTicketService.TTL_MS / 1000));
     }
 
     @PostMapping("/login")

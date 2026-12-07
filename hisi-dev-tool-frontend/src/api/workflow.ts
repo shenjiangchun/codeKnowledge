@@ -18,7 +18,6 @@ import type {
 // 带历史压缩、可真正中止的实现，abort 之后不会继续跑。回滚时把这里改回 '/workflow'。
 const BASE = '/v2/workflow'
 
-const TOKEN_KEY = 'hisi-token'
 
 /** Start a workflow session */
 export function startWorkflow(payload: WorkflowStartRequest): Promise<WorkflowStartResponse> {
@@ -44,13 +43,10 @@ export function getWorkflowEvents(sessionId: string): Promise<WorkflowEvent[]> {
   return request.get(`${BASE}/sessions/${sessionId}/events`)
 }
 
-/** Build the SSE stream URL */
+/** Build the SSE stream URL（一次性票据由调用方经 mintSseTicket 换取、withTicket 追加）。 */
 export function workflowStreamUrl(sessionId: string, afterSeq = 0): string {
   const base = (request.defaults?.baseURL ?? '').replace(/\/+$/, '')
-  // EventSource 无法携带 Authorization 头，token 经查询参数传给后端（镜像 WebSocket 的 ?token= 握手）。
   const params = new URLSearchParams({ afterSeq: String(afterSeq) })
-  const token = localStorage.getItem(TOKEN_KEY)
-  if (token) params.set('token', token)
   return `${base}${BASE}/sessions/${sessionId}/stream?${params.toString()}`
 }
 

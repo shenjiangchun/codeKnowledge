@@ -96,9 +96,29 @@ class AdminOnlyInterceptorTest {
     }
 
     @Test
-    @DisplayName("非 workflow 的 GET：仍匿名放行（零回归）")
-    void nonWorkflowGetStillPasses() throws Exception {
+    @DisplayName("非豁免 GET 未登录：401（v6.0 T1.4 读接口登录可见）")
+    void nonWorkflowGetUnauthenticatedReturns401() throws Exception {
         HttpServletRequest req = request("GET", "/api/search/semantic", null);
+        HttpServletResponse resp = response();
+
+        assertThat(interceptor.preHandle(req, resp, new Object())).isFalse();
+        verify(resp).setStatus(401);
+    }
+
+    @Test
+    @DisplayName("健康检查 GET：匿名放行（前端重启探测）")
+    void healthGetAnonymousPasses() throws Exception {
+        HttpServletRequest req = request("GET", "/api/ram/health", null);
+        HttpServletResponse resp = response();
+
+        assertThat(interceptor.preHandle(req, resp, new Object())).isTrue();
+    }
+
+    @Test
+    @DisplayName("普通 GET 已登录（非管理员）：放行（读操作只要求登录）")
+    void generalGetAuthenticatedNonAdminPasses() throws Exception {
+        HttpServletRequest req = request("GET", "/api/search/semantic",
+                new SecurityContext("alice", "USER"));
         HttpServletResponse resp = response();
 
         assertThat(interceptor.preHandle(req, resp, new Object())).isTrue();
