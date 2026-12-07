@@ -25,14 +25,21 @@ spring:
         protocol: STREAMABLE
         streamable-http:
           mcp-endpoint: /mcp
-  # 本机未入库的覆盖配置（endpoint/apiKey 等），远端部署同样用 application-local.yml
+  # 本机密钥/本地覆盖一律走环境变量（v6.0 T1.6）：从工作目录导入未入库的 .env.local（KEY=value，
+  # 模板见 hisi-dev-tool/.env.local.example；已被 .gitignore 排除，也不在 src/main/resources 下，
+  # 不会被打进 jar）。部署时用真实环境变量提供同名变量。此前经类路径导入的 application-local.yml 已下线。
   config:
     import:
-      - optional:classpath:application-local.yml
+      - optional:file:.env.local[.properties]
 
   # ---- 备选向量模型（修改上方配置即可切换） ----
   # 智谱 AI:       base-url=https://open.bigmodel.cn/api/paas/v4  model=embedding-3          dimension=2048
   # 科大讯飞:      base-url=https://maas-api.cn-huabei-1.xf-yun.com/v2  model=xop3qwen8bembedding  dimension=768
+
+# ==================== 向量模型（Embedding）密钥 ====================
+# 端点/模型/维度等默认值见 EmbeddingModelConfig；密钥只从环境变量来
+embedding:
+  api-key: ${EMBEDDING_API_KEY:}
 
 # ==================== 自然语言生成模型（Text / Chat） ====================
 # 用于代码描述生成，支持任意 OpenAI 兼容的 /chat/completions 端点

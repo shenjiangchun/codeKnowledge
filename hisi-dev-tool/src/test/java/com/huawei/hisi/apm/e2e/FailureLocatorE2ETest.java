@@ -59,8 +59,8 @@ import static org.assertj.core.api.Assertions.assertThat;
         // across the multiple datasource connections opened during context start.
         "spring.datasource.url=jdbc:sqlite:target/apm-e2e.db",
         "spring.datasource.hikari.maximum-pool-size=1",
-        // Explicitly deactivate ApmClaudeLlmClient (application-local.yml may
-        // carry a real key that overrides application-test.yml).
+        // Explicitly deactivate ApmClaudeLlmClient (the environment or the working
+        // directory's .env.local may carry a real key that overrides application-test.yml).
         "hisi.apm.diagnose.llm.api-key=",
         // Make the run deterministic and fast.
         "hisi.apm.diagnose.enabled=true",

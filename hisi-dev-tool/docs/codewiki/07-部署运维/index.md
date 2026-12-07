@@ -2,7 +2,7 @@
 
 > 自动生成于 2026-11-26，基于 `99d0037` 版本；2026-11-28 按 `ecc9370` 更新
 
-本页只写键名、环境变量名与占位示例，不写任何密钥、口令、令牌、内网地址或本机绝对路径；具体取值以部署环境的 `application-local.yml` 与环境变量为准。
+本页只写键名、环境变量名与占位示例，不写任何密钥、口令、令牌、内网地址或本机绝对路径；具体取值以部署环境的环境变量为准（本机放工作目录的 `.env.local`）。
 
 ---
 
@@ -49,7 +49,7 @@
 | 来源 | 说明 |
 |------|------|
 | `application.yml` | 仓库内，含全部默认值；激活 profile 为 `dev,local` |
-| `application-local.yml` | `spring.config.import: optional:classpath:application-local.yml`；**不入库**，放密钥等本机覆盖值 |
+| `.env.local` | `spring.config.import: optional:file:.env.local[.properties]`，从**工作目录**读（`KEY=value`）；**不入库、不进 jar**（pom 资源排除兜底），放本机密钥。模板 `.env.local.example`；旧的 `application-local.yml` 用 `python scripts/migrate_local_env.py` 一次性迁移（v6.0 T1.6）。部署不用这个文件，用真实环境变量 |
 | `application-prod.yml` | 激活 `prod` profile 时叠加；只含 `cors.allowed-origins`、`llm.*`、`springdoc.*`、`logging.level.*` |
 | 环境变量 | 覆盖任意配置键（Spring 松散绑定），见 2.3 |
 | 运行时修改 | `POST /api/settings/config`（写回 `application.yml`）、`POST /api/settings/proxy`（立即生效并写回） |
@@ -58,17 +58,17 @@
 
 | 键 | 用途 | 提供方式 |
 |----|------|---------|
-| `embedding.api-key` | 向量模型密钥 | `application.yml` 中没有这个键；在 `application-local.yml` 写，或用环境变量 `EMBEDDING_API_KEY` |
-| `text-model.api-key` | 文本模型密钥（KG 描述生成） | 环境变量 `TEXT_MODEL_API_KEY`，或 `application-local.yml` |
-| `neo4j.password` | Neo4j 口令 | 环境变量 `NEO4J_PASSWORD`，或 `application-local.yml` |
-| `anthropic.api-key`、`anthropic.base-url`、`anthropic.model` | 模型网关：pi 的 `models.json`、`DeepseekJsonClient`、`QueryDecomposer` 回退都读这一段 | 环境变量 `ANTHROPIC_API_KEY`、`ANTHROPIC_URL`、`ANTHROPIC_MODEL`，或 `application-local.yml` |
-| `hisi.apm.diagnose.llm.api-key` | 仅当需要 `ApmClaudeLlmClient` 时；留空则回退到 `UnifiedTextService` 支撑的默认 `LlmClient` | 环境变量 `APM_DIAGNOSE_LLM_API_KEY`，或 `application-local.yml` |
-| `jwt.secret` | 令牌签名密钥，至少 32 字节；不配置则每次启动随机生成，重启后已签发令牌全部失效 | 环境变量 `JWT_SECRET`，或 `application-local.yml` |
+| `embedding.api-key` | 向量模型密钥 | 环境变量 `EMBEDDING_API_KEY`，或工作目录 `.env.local` |
+| `text-model.api-key` | 文本模型密钥（KG 描述生成） | 环境变量 `TEXT_MODEL_API_KEY`，或 `.env.local` |
+| `neo4j.password` | Neo4j 口令 | 环境变量 `NEO4J_PASSWORD`，或 `.env.local` |
+| `anthropic.api-key`、`anthropic.base-url`、`anthropic.model` | 模型网关：pi 的 `models.json`、`DeepseekJsonClient`、`QueryDecomposer` 回退都读这一段 | 环境变量 `ANTHROPIC_API_KEY`、`ANTHROPIC_URL`、`ANTHROPIC_MODEL`，或 `.env.local` |
+| `hisi.apm.diagnose.llm.api-key` | 仅当需要 `ApmClaudeLlmClient` 时；留空则回退到 `UnifiedTextService` 支撑的默认 `LlmClient` | 环境变量 `APM_DIAGNOSE_LLM_API_KEY`，或 `.env.local` |
+| `jwt.secret` | 令牌签名密钥，至少 32 字节；不配置则每次启动随机生成，重启后已签发令牌全部失效 | 环境变量 `JWT_SECRET`，或 `.env.local` |
 | `hisi.auth.root-password` | 管理员 `root` 的初始口令，仅首次启动建库时使用；留空则随机生成并打印在启动日志 | 环境变量 `HISI_ROOT_PASSWORD` |
-| `app.project_dir` | 后端项目根目录；仓库内默认值是某台开发机上的路径，**必须按环境覆盖** | `application-local.yml` 或启动参数 |
+| `app.project_dir` | 后端项目根目录；仓库内默认值是某台开发机上的路径，**必须按环境覆盖** | 启动参数 `--app.project_dir=…`（`.env.local` 只放环境变量，写不了带点的键） |
 | `hisi.encrypt.key` | 远程项目凭据加密密钥；不配置时使用源码内置默认密钥 | 环境变量 `HISI_ENCRYPT_KEY` |
 
-> `piagent.model-base-url` 与 `application-local.yml` 里的网关地址是同一个模型网关的两种配置入口：pi 读 `piagent.*`，`DeepseekJsonClient` 读 `anthropic.*`。
+> `piagent.model-base-url` 与 `anthropic.base-url`（环境变量 `ANTHROPIC_URL`）是同一个模型网关的两种配置入口：pi 读 `piagent.*`，`DeepseekJsonClient` 读 `anthropic.*`。
 
 ### 2.3 环境变量
 
@@ -202,8 +202,9 @@ flowchart TD
 ### 3.2 开发环境
 
 ```bash
-# 1. 准备本机覆盖配置（不入库）
-#    在 src/main/resources/ 下创建 application-local.yml，至少包含 2.2 节列出的键
+# 1. 准备本机密钥（不入库、不进 jar）
+#    在 hisi-dev-tool/ 下按 .env.local.example 创建 .env.local，至少包含 2.2 节列出的键
+#    （从旧的 application-local.yml 迁移：python scripts/migrate_local_env.py --dry-run）
 
 # 2. （可选）启动外部 Neo4j；或不启动而用嵌入式模式：NEO4J_EMBEDDED=true
 
@@ -335,7 +336,7 @@ Spring Boot Actuator 依赖在 `pom.xml` 中，`application.yml` 没有修改暴
 | SQLite | `~/.hisi-devtool/devtool.db` | 停服后复制文件 |
 | Neo4j（外部） | Neo4j 数据目录 | 用 Neo4j 自带的导出工具 |
 | Neo4j（嵌入式） | `neo4j.embedded.data-directory` | 停服后复制目录 |
-| 本机配置 | `application-local.yml` | 单独备份，不入库 |
+| 本机配置 | `.env.local` | 单独备份，不入库 |
 | 远程项目克隆 | `<app.project_dir>/remote-repos/` | 可从远端重新克隆 |
 | 修复 worktree | `hisi.fix.worktree-base-dir`、工作台修复现场 | 未提交的改动只在 worktree 里 |
 
@@ -379,7 +380,7 @@ Spring Boot Actuator 依赖在 `pom.xml` 中，`application.yml` 没有修改暴
 
 | # | 检查项 | 现状（代码） |
 |---|--------|------------|
-| 1 | 密钥不写进仓库 | `application.yml` 的密钥类键都是空默认值或占位值；本机值放 `application-local.yml` |
+| 1 | 密钥不写进仓库 | `application.yml` 的密钥类键都是空默认值或占位值；本机值放 `.env.local`（不进 jar；`application-local.yml` 自 v6.0 T1.6 起不再加载） |
 | 2 | JWT 密钥已配置 | 不配置则每次启动随机，重启即全员登出 |
 | 3 | 管理员初始口令已修改 | 首次启动用随机口令或 `HISI_ROOT_PASSWORD` |
 | 4 | CORS 白名单已收敛 | 默认 `*`；生产必须给 `CORS_ALLOWED_ORIGINS` |
