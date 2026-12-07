@@ -27,7 +27,7 @@ export function startMergeAnalysis(data: {
   targetBranch: string
   /** 多模态图片输入（Base64 格式） */
   images?: ImageContent[]
-}): Promise<{ sessionHandle: string }> {
+}): Promise<{ sessionHandle: string; queuePosition: number }> {
   return request.post('/merge-analysis/sessions', data)
 }
 
@@ -35,6 +35,8 @@ export function getMergeAnalysisSession(sessionId: string): Promise<{
   status: string
   currentNode: string
   lastSeq: number
+  /** 排队位置：1 = 正在执行；≥2 = 排队中（前面还有 N-1 个会话）；null = 不在队列 */
+  queuePosition?: number | null
 }> {
   return request.get(`/merge-analysis/sessions/${sessionId}`)
 }

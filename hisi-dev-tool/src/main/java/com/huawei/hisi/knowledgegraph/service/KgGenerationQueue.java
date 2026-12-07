@@ -54,6 +54,8 @@ public class KgGenerationQueue {
     private volatile boolean running = true;
     /** 当前正在执行的项目（消费线程写入，读取线程读取） */
     private final AtomicReference<String> currentProcessing = new AtomicReference<>(null);
+    /** 当前正在执行的任务 id（与 currentProcessing 同步置位/清空）：排队位置按任务 id 计算 */
+    private final AtomicReference<Long> currentTaskId = new AtomicReference<>(null);
 
     public KgGenerationQueue(KnowledgeGraphBuilder knowledgeGraphBuilder,
                              IncrementalKnowledgeGraphBuilder incrementalBuilder,
@@ -178,7 +180,9 @@ public class KgGenerationQueue {
         log.info("[KG Queue] Enqueued: projectPath={}, taskId={}, queueSize={}",
                 projectPath, genTask.getId(), queue.size());
 
-        return toKnowledgeGraphTask(genTask);
+        KnowledgeGraphTask task = toKnowledgeGraphTask(genTask);
+        task.setQueuePosition(positionAfterEnqueue(genTask.getId()));
+        return task;
     }
 
     /**
@@ -208,7 +212,37 @@ public class KgGenerationQueue {
         log.info("[KG Queue] Enqueued incremental: projectPath={}, taskId={}, queueSize={}",
                 projectPath, genTask.getId(), queue.size());
 
-        return toKnowledgeGraphTask(genTask);
+        KnowledgeGraphTask task = toKnowledgeGraphTask(genTask);
+        task.setQueuePosition(positionAfterEnqueue(genTask.getId()));
+        return task;
+    }
+
+    /**
+     * 排队位置（与合入分析队列同口径）：1 = 正在执行；N ≥ 2 = 等待队列里前面还有 N-1 个；
+     * null = 不在队列（已结束或从未入队）。任务状态接口每次查询实时计算，位置随前端轮询自然前进。
+     */
+    public Integer positionOf(Long taskId) {
+        if (taskId == null) {
+            return null;
+        }
+        Long inFlight = currentTaskId.get();
+        if (taskId.equals(inFlight)) {
+            return 1;
+        }
+        int index = 0;
+        for (QueueItem item : queue) {
+            index++;
+            if (taskId.equals(item.taskId())) {
+                return index + (inFlight != null ? 1 : 0);
+            }
+        }
+        return null;
+    }
+
+    /** 刚入队的任务位置：此刻已不在等待队列 = 已被消费线程取走（即将执行），前面不可能有别人。 */
+    private int positionAfterEnqueue(Long taskId) {
+        Integer position = positionOf(taskId);
+        return position != null ? position : 1;
     }
 
     /**
@@ -289,6 +323,7 @@ public class KgGenerationQueue {
             try {
                 QueueItem item = queue.take();
                 currentProcessing.set(item.projectPath());
+                currentTaskId.set(item.taskId());
                 log.info("[KG Queue] Start processing: projectPath={}, queueRemaining={}",
                         item.projectPath(), queue.size());
 
@@ -306,6 +341,7 @@ public class KgGenerationQueue {
                 break;
             } finally {
                 currentProcessing.set(null);
+                currentTaskId.set(null);
             }
         }
     }

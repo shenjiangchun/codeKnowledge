@@ -18,11 +18,11 @@
 
 ## Phase 1 · 平台基础（team-platform）
 
-- [ ] 1.1 **v6.0 基线分支**：git 拓扑核对（feat/workbench-pi-agent-infra、feat/merge-analysis-in-fix-flow、feat/v3-visual-redesign 等合并关系），从开发分支族最新点切出 v6.0；合入 `feat/workbench-intranet-adapter` 骨架。验收：基线含工作台子系统 + V3 视觉 + pi 底座 + 内网骨架
-- [ ] 1.2 **项目注册表**：`sys_project`/`sys_project_member` 表 + 项目 CRUD 接口（ADMIN/负责人）。验收：项目有稳定 projectId，`canonical_root` 可登记
-- [ ] 1.3 **账号绑定**：`sys_user` 增 `multica_user_id`；`POST /api/team/bind`（提交 PAT → multica 核验 → 绑定 → 签发会话）。验收：绑定/换绑/解绑走通；PAT 不落库明文
-- [ ] 1.4 **权限闸补全**：页面读登录可见（排除登录/健康检查）；`CorsConfig` 排除路径收闸（`/api/ram/**` 等写操作 ADMIN）；WS 接 `JwtHandshakeInterceptor`；SSE 改一次性票据。验收：MEMBER 无法写；未登录 GET 401；WS 无令牌拒连
-- [ ] 1.5 **排队化**：建图/合入分析触发改单飞队列。验收：并发触发排队不崩，队列位置可见
+- [x] 1.1 **v6.0 基线分支**：git 拓扑核对（feat/workbench-pi-agent-infra、feat/merge-analysis-in-fix-flow、feat/v3-visual-redesign 等合并关系），从开发分支族最新点切出 v6.0；合入 `feat/workbench-intranet-adapter` 骨架。验收：基线含工作台子系统 + V3 视觉 + pi 底座 + 内网骨架
+- [x] 1.2 **项目注册表**：`sys_project`/`sys_project_member` 表 + 项目 CRUD 接口（ADMIN/负责人）。验收：项目有稳定 projectId，`canonical_root` 可登记
+- [x] 1.3 **账号绑定**：`sys_user` 增 `multica_user_id`；`POST /api/team/bind`（提交 PAT → multica 核验 → 绑定 → 签发会话）。验收：绑定/换绑/解绑走通；PAT 不落库明文
+- [x] 1.4 **权限闸补全**：页面读登录可见（排除登录/健康检查）；`CorsConfig` 排除路径收闸（`/api/ram/**` 等写操作 ADMIN）；WS 接 `JwtHandshakeInterceptor`；SSE 改一次性票据。验收：MEMBER 无法写；未登录 GET 401；WS 无令牌拒连
+- [x] 1.5 **排队化**：建图/合入分析触发改单飞队列。验收：并发触发排队不崩，队列位置可见
 - [ ] 1.6 **密钥迁移**：`application-local.yml` 出 jar、值迁移环境变量；检查部署脚本不带密钥。验收：构建产物不含任何密钥文件
 
 ## Phase 2 · 路径翻译层 + MCP 双面

@@ -21,8 +21,10 @@ import java.util.Optional;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -112,7 +114,7 @@ class MergeAnalysisServiceTest {
     }
 
     @Test
-    @DisplayName("驳回必填反馈：带反馈从影响面重跑，重跑完再次停下等确认")
+    @DisplayName("驳回必填反馈：带反馈登记从影响面重跑，重跑完再次停下等确认")
     void rejectRequiresFeedbackAndReruns() {
         when(sessionRepository.findById(42L)).thenReturn(Optional.of(session(42L, SessionStatus.WAITING_CONFIRM)));
         when(eventRepository.findMaxSeq(42L)).thenReturn(9L);
@@ -124,13 +126,29 @@ class MergeAnalysisServiceTest {
         MergeAnalysisService.ConfirmOutcome outcome = service.confirm(42L, "reject", "漏了管理端的调用入口");
 
         assertTrue(outcome.ok());
-        // 会话被置回 RUNNING 且挂了重跑起点
+        // 会话被置回 RUNNING 且挂了重跑起点；重跑起点交回调用方送进单飞队列
         ArgumentCaptor<AgentSession> saved = ArgumentCaptor.forClass(AgentSession.class);
         verify(sessionRepository).update(saved.capture());
         assertEquals(SessionStatus.RUNNING, saved.getValue().getStatus());
         assertEquals("impact_analysis", saved.getValue().getRerunFromNode());
-        // 重跑完成后再次进门等确认
-        verify(sessionRepository, timeout(5000)).updateStatus(42L, SessionStatus.WAITING_CONFIRM);
+        assertEquals("impact_analysis", outcome.rerunFromNode());
+        // 驳回本身不发起执行（执行只经单飞队列，同一时刻只跑一个）
+        verify(dagExecutor, never()).run(any(), anyLong(), any(), any());
+
+        // 队列驱动重跑：同步执行，跑完再次进门等确认
+        service.rerunFromNode(42L, "impact_analysis");
+        verify(sessionRepository).updateStatus(42L, SessionStatus.WAITING_CONFIRM);
+    }
+
+    @Test
+    @DisplayName("重跑失败：标记 FAILED 后抛出，队列据此继续取下一个")
+    void rerunFailureMarksFailedAndRethrows() {
+        when(sessionRepository.findById(42L)).thenReturn(Optional.of(session(42L, SessionStatus.RUNNING)));
+        when(dagExecutor.run(any(), eq(42L), any(), any())).thenThrow(new RuntimeException("boom"));
+
+        assertThrows(RuntimeException.class, () -> service.rerunFromNode(42L, "impact_analysis"));
+
+        verify(sessionRepository).updateStatus(42L, SessionStatus.FAILED);
     }
 
     @Test

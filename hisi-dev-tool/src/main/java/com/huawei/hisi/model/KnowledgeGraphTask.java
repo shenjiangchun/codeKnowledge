@@ -30,6 +30,12 @@ public class KnowledgeGraphTask {
     private String status;
 
     /**
+     * 排队位置（不落库，读任务状态时由 KgGenerationQueue 实时计算；v6.0 T1.5）：
+     * 1 = 正在执行；N ≥ 2 = 排队中，前面还有 N-1 个项目；null = 不在队列
+     */
+    private Integer queuePosition;
+
+    /**
      * 任务开始时间
      */
     private LocalDateTime startTime;

@@ -9,10 +9,15 @@ export interface UseMergeAnalysisReturn {
   events: Ref<MergeAnalysisEvent[]>
   currentNode: Ref<string>
   lastSeq: Ref<number>
+  /** 单飞队列排队位置（1 = 即将执行；v6.0 T1.5） */
+  queuePosition: Ref<number>
   start: (projectPath: string, sourceBranch: string, targetBranch: string) => Promise<string>
   rejoin: (sid: string, afterSeq?: number) => Promise<void>
   disconnect: () => void
 }
+
+/** 排队位次刷新间隔：等待队列每前进一位，页面跟着变 */
+const QUEUE_POLL_MS = 3000
 
 export function useMergeAnalysisSession(): UseMergeAnalysisReturn {
   const sessionId = ref('')
@@ -20,10 +25,34 @@ export function useMergeAnalysisSession(): UseMergeAnalysisReturn {
   const events = ref<MergeAnalysisEvent[]>([])
   const currentNode = ref('')
   const lastSeq = ref(0)
+  const queuePosition = ref(0)
 
   let source: EventSource | null = null
+  let queuePollTimer: ReturnType<typeof setInterval> | null = null
+
+  const stopQueuePolling = (): void => {
+    if (queuePollTimer !== null) {
+      clearInterval(queuePollTimer)
+      queuePollTimer = null
+    }
+  }
+
+  /** 排队中（位置 > 1）时轮询会话信息刷新位次；轮到自己执行（位置 ≤ 1）即停。 */
+  const pollQueuePosition = (sid: string): void => {
+    stopQueuePolling()
+    queuePollTimer = setInterval(async () => {
+      try {
+        const session = await getMergeAnalysisSession(sid)
+        queuePosition.value = session.queuePosition ?? 0
+        if (queuePosition.value <= 1) stopQueuePolling()
+      } catch {
+        // 取不到就保持上次位次，下个周期再试
+      }
+    }, QUEUE_POLL_MS)
+  }
 
   const tearDown = (): void => {
+    stopQueuePolling()
     if (source) {
       source.close()
       source = null
@@ -45,6 +74,10 @@ export function useMergeAnalysisSession(): UseMergeAnalysisReturn {
       return
     }
     if (!parsed || parsed.seq <= lastSeq.value) return
+
+    // 自己的事件到了 = 已轮到执行，排队提示让位给执行进度
+    queuePosition.value = 0
+    stopQueuePolling()
 
     lastSeq.value = parsed.seq
     events.value = [...events.value, parsed]
@@ -111,7 +144,10 @@ export function useMergeAnalysisSession(): UseMergeAnalysisReturn {
     try {
       const resp = await startMergeAnalysis({ projectPath, sourceBranch, targetBranch })
       sessionId.value = resp.sessionHandle
+      queuePosition.value = resp.queuePosition ?? 0
       await openStream(resp.sessionHandle)
+      // openStream 会先 tearDown，轮询必须排在它后面起
+      if (queuePosition.value > 1) pollQueuePosition(resp.sessionHandle)
       return resp.sessionHandle
     } catch {
       status.value = 'error'
@@ -144,6 +180,7 @@ export function useMergeAnalysisSession(): UseMergeAnalysisReturn {
     // 会话状态以 REST 为准（终态/待确认不建流）
     try {
       const session = await getMergeAnalysisSession(sid)
+      queuePosition.value = session.queuePosition ?? 0
       if (session.status === 'WAITING_CONFIRM') status.value = 'waiting_confirm'
       else if (session.status === 'DONE') status.value = 'completed'
       else if (session.status === 'FAILED' || session.status === 'ABORTED') status.value = 'error'
@@ -161,6 +198,8 @@ export function useMergeAnalysisSession(): UseMergeAnalysisReturn {
     // Only open SSE if session is still in-progress
     if (status.value === 'running') {
       await openStream(sid)
+      // 回到还在排队的会话（刷新页面/驳回重跑后）：接着轮询位次
+      if (queuePosition.value > 1) pollQueuePosition(sid)
     }
   }
 
@@ -172,5 +211,5 @@ export function useMergeAnalysisSession(): UseMergeAnalysisReturn {
     onUnmounted(() => tearDown())
   }
 
-  return { sessionId, status, events, currentNode, lastSeq, start, rejoin, disconnect }
+  return { sessionId, status, events, currentNode, lastSeq, queuePosition, start, rejoin, disconnect }
 }
