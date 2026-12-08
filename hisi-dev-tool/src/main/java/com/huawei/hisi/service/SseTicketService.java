@@ -23,6 +23,8 @@ public class SseTicketService {
     /** 允许签发票据的 SSE 流路径前缀（白名单，防止票据被滥用于任意端点）。 */
     private static final String[] ALLOWED_PREFIXES = {
             "/api/workflow/sessions/",
+            // 工作流前端只走 /api/v2/workflow（/api/workflow 前缀已退役）：漏掉 v2 时票换得到、流却打不开
+            "/api/v2/workflow/sessions/",
             "/api/ram/sessions/",
             "/api/merge-analysis/sessions/",
     };

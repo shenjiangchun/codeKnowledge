@@ -6,10 +6,12 @@ import { useMergeAnalysisSession } from '@/composables/useMergeAnalysisSession'
 import { rerunMergeAnalysisNode, confirmMergeAnalysis } from '@/api/merge-analysis'
 import { exportMergeAnalysisMd } from '@/api/merge-analysis'
 import { downloadBlob } from '@/utils/download'
+import { useAuthStore } from '@/stores/auth'
 import type { ImpactResult, TestScopeResult, DiffResult } from '@/types/merge-analysis'
 
 const route = useRoute()
 const router = useRouter()
+const authStore = useAuthStore()
 
 const projectPath = route.query.projectPath as string
 const sourceBranch = route.query.sourceBranch as string
@@ -167,10 +169,10 @@ async function handleConfirm(action: 'approve' | 'reject'): Promise<void> {
 }
 
 function handleBack() {
-  router.push({
-    name: 'MergeAnalysisDiff',
-    query: { projectPath, sourceBranch, targetBranch }
-  })
+  // Diff 预览页仅管理员可进：成员回到合入分析列表
+  router.push(authStore.isAdmin
+    ? { name: 'MergeAnalysisDiff', query: { projectPath, sourceBranch, targetBranch } }
+    : { name: 'MergeAnalysisSessions' })
 }
 
 const exportingMd = ref(false)
@@ -281,13 +283,13 @@ onMounted(async () => {
         />
         <div style="margin-top: 8px; display: flex; gap: 8px; justify-content: flex-end">
           <el-button size="small" @click="rejecting = false">取消</el-button>
-          <el-button size="small" type="danger" :loading="confirming" @click="handleConfirm('reject')">确认驳回</el-button>
+          <el-button v-write size="small" type="danger" :loading="confirming" @click="handleConfirm('reject')">确认驳回</el-button>
         </div>
       </template>
       <template v-else>
         <div style="margin-top: 8px; display: flex; gap: 8px">
           <el-button size="small" @click="rejecting = true">驳回并说明</el-button>
-          <el-button size="small" type="primary" :loading="confirming" @click="handleConfirm('approve')">确认结论</el-button>
+          <el-button v-write size="small" type="primary" :loading="confirming" @click="handleConfirm('approve')">确认结论</el-button>
         </div>
       </template>
     </el-alert>
@@ -305,6 +307,7 @@ onMounted(async () => {
                   {{ impactResult.riskLevel }}
                 </el-tag>
                 <el-button
+                  v-write
                   v-if="status === 'completed' && sid"
                   size="small"
                   type="warning"
@@ -410,6 +413,7 @@ onMounted(async () => {
             <div style="display: flex; justify-content: space-between; align-items: center">
               <h4 style="margin: 0">测试范围建议</h4>
               <el-button
+                v-write
                 v-if="status === 'completed' && sid"
                 size="small"
                 type="warning"

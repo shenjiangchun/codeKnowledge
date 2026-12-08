@@ -9,7 +9,7 @@ vi.mock('@/utils/request', () => ({
 }))
 
 import { workflowStreamUrl } from '../workflow'
-import { withTicket } from '../sse-ticket'
+import { ticketPathOf, withTicket } from '../sse-ticket'
 
 describe('workflowStreamUrl', () => {
   beforeEach(() => {
@@ -26,5 +26,12 @@ describe('workflowStreamUrl', () => {
     expect(withTicket(workflowStreamUrl('s1', 3), 'tk-123')).toBe(
       '/api/v2/workflow/sessions/s1/stream?afterSeq=3&ticket=tk-123',
     )
+  })
+
+  it('换票绑定的路径从流地址推导：工作流流在 /api/v2/workflow 下，不是已退役的 /api/workflow', () => {
+    // 2026-12-08 全量 E2E 实测：另写一份字符串时写成了 /api/workflow/…，票换得到、流打不开（401）
+    expect(ticketPathOf(workflowStreamUrl('s1', 0))).toBe('/api/v2/workflow/sessions/s1/stream')
+    expect(ticketPathOf('http://localhost:8080/api/ram/sessions/s1/stream?afterSeq=2#frag')).toBe('/api/ram/sessions/s1/stream')
+    expect(ticketPathOf('/api/merge-analysis/sessions/s1/stream')).toBe('/api/merge-analysis/sessions/s1/stream')
   })
 })

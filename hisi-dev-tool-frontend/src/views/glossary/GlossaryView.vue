@@ -5,7 +5,7 @@
         <h2>术语管理</h2>
         <p>配置项目术语对照表，LLM 生成语义描述时将自动遵守术语规范</p>
       </div>
-      <el-button type="primary" @click="openCreateDialog">
+      <el-button v-write type="primary" @click="openCreateDialog">
         <el-icon><Plus /></el-icon>
         新增术语
       </el-button>
@@ -36,8 +36,8 @@
         </el-table-column>
         <el-table-column label="操作" width="140" fixed="right">
           <template #default="{ row }">
-            <el-button link type="primary" @click="openEditDialog(row)">编辑</el-button>
-            <el-button link type="danger" @click="handleDelete(row)">删除</el-button>
+            <el-button v-write link type="primary" @click="openEditDialog(row)">编辑</el-button>
+            <el-button v-write link type="danger" @click="handleDelete(row)">删除</el-button>
           </template>
         </el-table-column>
       </el-table>
@@ -62,7 +62,7 @@
       </el-form>
       <template #footer>
         <el-button @click="dialogVisible = false">取消</el-button>
-        <el-button type="primary" @click="handleSubmit" :loading="submitting">
+        <el-button v-write type="primary" @click="handleSubmit" :loading="submitting">
           {{ isEdit ? '保存' : '创建' }}
         </el-button>
       </template>

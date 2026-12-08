@@ -98,8 +98,11 @@ test('五项拍板的接口连通性（无算力消耗）', async ({ request }) 
   expect(Array.isArray(running.body?.data), '运行中是数组').toBeTruthy()
 
   // ── 6) 旧终端路径已移除 ──
+  // v6.0 T1.4 之后未登录的读请求先被权限闸挡成 401；带上登录态才看得到「接口不存在」
   for (const gone of ['/ws/terminal', '/api/sessions', '/api/workspace-sessions']) {
-    const resp = await request.fetch(`http://localhost:8080${gone}`)
-    expect(resp.status(), `${gone} 应已移除（404）`).toBe(404)
+    const anonymous = await request.fetch(`http://localhost:8080${gone}`)
+    expect(anonymous.status(), `${gone} 未登录应是 401（权限闸）`).toBe(401)
+    const resp = await api(request, token, 'GET', gone)
+    expect(resp.status, `${gone} 应已移除（404）`).toBe(404)
   }
 })

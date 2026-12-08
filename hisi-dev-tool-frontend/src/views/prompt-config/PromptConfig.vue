@@ -24,7 +24,7 @@
       <div class="template-editor" v-if="currentTemplate">
         <div class="editor-header">
           <h3>{{ currentTemplate.name }}</h3>
-          <el-button type="primary" @click="saveCurrentTemplate" :loading="saving">
+          <el-button v-write type="primary" @click="saveCurrentTemplate" :loading="saving">
             保存
           </el-button>
         </div>

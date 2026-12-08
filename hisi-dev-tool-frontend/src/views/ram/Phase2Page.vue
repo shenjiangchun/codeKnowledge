@@ -15,9 +15,11 @@ import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { Loading } from '@element-plus/icons-vue'
 import { getPhase2V2Report, getPhase2V2Status } from '@/api/ram'
+import { useAuthStore } from '@/stores/auth'
 
 const route = useRoute()
 const router = useRouter()
+const authStore = useAuthStore()
 
 const sid = computed<string>(() => String(route.params.sid ?? ''))
 
@@ -215,7 +217,8 @@ onBeforeUnmount(() => {
 })
 
 function goBack(): void {
-  router.push({ name: 'RamInput' })
+  // 「新建需求分析」页仅管理员可进：成员回到项目现状的会话列表
+  router.push({ name: authStore.isAdmin ? 'RamInput' : 'StatusSessions' })
 }
 </script>
 

@@ -1,6 +1,6 @@
 import { getCurrentInstance, onUnmounted, ref, type Ref } from 'vue'
 import { startMergeAnalysis, mergeAnalysisStreamUrl, getMergeAnalysisSessionEvents, getMergeAnalysisSession } from '@/api/merge-analysis'
-import { mintSseTicket, withTicket } from '@/api/sse-ticket'
+import { mintSseTicket, ticketPathOf, withTicket } from '@/api/sse-ticket'
 import type { MergeAnalysisEvent, MergeAnalysisStatus } from '@/types/merge-analysis'
 
 export interface UseMergeAnalysisReturn {
@@ -115,8 +115,8 @@ export function useMergeAnalysisSession(): UseMergeAnalysisReturn {
     tearDown()
     let url: string
     try {
-      const ticket = await mintSseTicket(`/api/merge-analysis/sessions/${sid}/stream`)
-      url = withTicket(mergeAnalysisStreamUrl(sid, lastSeq.value), ticket)
+      url = mergeAnalysisStreamUrl(sid, lastSeq.value)
+      url = withTicket(url, await mintSseTicket(ticketPathOf(url)))
     } catch {
       status.value = 'error'
       return

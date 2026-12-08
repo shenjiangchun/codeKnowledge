@@ -22,7 +22,8 @@ test('全量功能接口扫掠（无算力消耗）', async ({ request }) => {
   }
 
   // ── 1) 架构诊断：规则报告（确定性）+ 快照 ──
-  const report = await get(`/api/architecture-diagnosis/report?projectPaths=${encodeURIComponent(TARGET_PATH)}`)
+  // 规则报告在后端启动后的第一次调用要做一次性初始化（实测冷启动超过 20 秒，之后 3 秒左右），放宽超时
+  const report = await api(request, token, 'GET', `/api/architecture-diagnosis/report?projectPaths=${encodeURIComponent(TARGET_PATH)}`, undefined, 180_000)
   ok('架构规则报告', report)
   expect(report.body?.data, '规则报告有内容').toBeTruthy()
   const snapshots = await get(`/api/architecture-diagnosis/snapshots?scope=${encodeURIComponent(TARGET_PATH)}&limit=5`)

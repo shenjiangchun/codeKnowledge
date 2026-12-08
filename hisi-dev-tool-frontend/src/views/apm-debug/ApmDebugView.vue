@@ -2,6 +2,7 @@
 import { onMounted, onUnmounted, ref, watch } from 'vue'
 import { ArrowDown, ArrowUp } from '@element-plus/icons-vue'
 import { useApmStore } from '@/stores/apmStore'
+import { useAuthStore } from '@/stores/auth'
 import ProjectSelector from './components/ProjectSelector.vue'
 import EntryList from './components/EntryList.vue'
 import CallChainPreview from './components/CallChainPreview.vue'
@@ -14,6 +15,7 @@ import AiDiagnosisChat from './components/AiDiagnosisChat.vue'
 import ProcessLogViewer from './components/ProcessLogViewer.vue'
 
 const store = useApmStore()
+const authStore = useAuthStore()
 
 // Collapsible state for report section (executable summary)
 const reportCollapsed = ref(false)
@@ -123,8 +125,8 @@ onUnmounted(() => {
       </div>
     </div>
 
-    <!-- AI Diagnosis floating chat -->
-    <AiDiagnosisChat />
+    <!-- AI Diagnosis floating chat（AI 诊断是写操作，后端要管理员：成员不显示） -->
+    <AiDiagnosisChat v-if="authStore.isAdmin" />
   </div>
 </template>
 

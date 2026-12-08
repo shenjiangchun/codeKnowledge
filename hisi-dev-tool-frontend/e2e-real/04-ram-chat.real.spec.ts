@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test'
 
-import { loginToken, openAsAdmin, TARGET_PATH, BACKEND } from './helpers/real'
+import { loginToken, openAsAdmin, TARGET_PATH, BACKEND, waitForSocketFrames, watchSockets } from './helpers/real'
 
 /**
  * RAM 对话 agent 流（真实后端、真实模型调用）：以 java-spring-test 为项目新建对话，提一个必须查代码才能回答的问题，
@@ -31,9 +31,14 @@ test('RAM 对话：以 java-spring-test 为项目新建对话，模型查代码�
   })
   expect(sent.status(), `发消息失败：${JSON.stringify(await sent.json().catch(() => undefined))?.slice(0, 200)}`).toBe(200)
 
+  // 回答靠 WebSocket 推送、没有轮询兜底：实时通道必须真的连上（在打开页面前开始记录）
+  const sockets = watchSockets(page, /^\/ws\/ram-chat/)
   await openAsAdmin(page, request, `/ram/chat/${sessionId}`)
   await expect(page.locator('.chat-header h2')).toContainText('java-spring-test')
   await page.locator('.assistant-row').first().waitFor({ timeout: 10 * 60_000 })
+  const socket = await waitForSocketFrames(sockets, '/ws/ram-chat', 1, 30_000)
+  expect(socket.hasToken, 'WebSocket 地址应带登录令牌').toBe(true)
+  expect(socket.errors, 'WebSocket 不应出错').toEqual([])
 
   // 等这一轮真正结束：正文不再变化、工具步骤不再转圈、「停止」按钮消失；「思考中...」不算答案
   let previous = ''
@@ -66,6 +71,10 @@ test('RAM 对话：以 java-spring-test 为项目新建对话，模型查代码�
   }
 
   await expect(page.locator('.error-row')).toHaveCount(0)
+  // 实时通道断掉时只能靠上面的刷新兜底拿到回答（2026-12-08 实测：握手被拒，每次都要等满两分钟才刷新）
+  expect(reloaded, '回答应经实时通道到达，不应靠刷新页面才出现').toBe(false)
+  expect(socket.received, 'WebSocket 连上后应收到推送（至少一条 connected 控制消息）').toBeGreaterThan(0)
+  test.info().annotations.push({ type: 'websocket', description: `${socket.path} 收到 ${socket.received} 帧，发送 ${socket.sent} 帧` })
   const text = await page.locator('.assistant-row').last().innerText()
   // 真查了代码才会出现的项目真实方法名（不是模型凭空能知道的）
   expect(text).toMatch(/createUser|deleteUser|getStats|getUserById/)

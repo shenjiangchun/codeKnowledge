@@ -14,6 +14,7 @@
       <div class="header-right">
         <span v-if="session?.branchName" class="branch-name">{{ session.branchName }}</span>
         <el-button
+          v-write
           v-if="session?.reportId"
           size="small"
           text
@@ -64,6 +65,7 @@ import { ArrowLeft, FolderOpened, Loading, Plus } from '@element-plus/icons-vue'
 import { fixApi } from '@/api/fix'
 import type { FixSession } from '@/api/fix'
 import { useRamChatStore } from '@/stores/ramChatStore'
+import { useAuthStore } from '@/stores/auth'
 import { useRamChatWebSocket } from '@/composables/useRamChatWebSocket'
 import ChatMessageList from '@/views/ram/chat/ChatMessageList.vue'
 import ChatInputBox from '@/views/ram/chat/ChatInputBox.vue'
@@ -71,6 +73,7 @@ import ChatInputBox from '@/views/ram/chat/ChatInputBox.vue'
 const route = useRoute()
 const router = useRouter()
 const store = useRamChatStore()
+const authStore = useAuthStore()
 const { connect, disconnect } = useRamChatWebSocket()
 
 const session = ref<FixSession | null>(null)
@@ -144,6 +147,12 @@ async function initByReportId(reportId: string, forceNew = false) {
       }
     }
     if (!sid) {
+      // 发起修复是写操作（后端要管理员）：带 reportId 进来时，成员只能接着看已有的会话
+      if (!authStore.initialized) await authStore.init()
+      if (!authStore.isAdmin) {
+        ElMessage.warning('该报告还没有修复会话，仅管理员可发起')
+        return
+      }
       sid = String(await fixApi.startSession(reportId))
     }
     await loadSession(sid)

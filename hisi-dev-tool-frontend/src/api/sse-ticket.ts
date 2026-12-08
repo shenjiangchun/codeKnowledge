@@ -15,6 +15,16 @@ export async function mintSseTicket(path: string): Promise<string> {
   return data.ticket
 }
 
+/**
+ * 换票时绑定的是「路径」，后端核销时要求与实际打开的流路径完全一致。
+ * 所以绑定路径一律从流地址推导，不要另写一份字符串：
+ * 2026-12-08 全量 E2E 实测，工作流两处换票写的是早已退役的 /api/workflow/…，
+ * 流却开在 /api/v2/workflow/…，票换得到、流打不开（401），「AI 深度分析」面板永远停在「待执行」。
+ */
+export function ticketPathOf(streamUrl: string): string {
+  return streamUrl.replace(/^https?:\/\/[^/]+/i, '').split(/[?#]/)[0]
+}
+
 /** 把一次性票据追加到流 URL 的查询参数。 */
 export function withTicket(url: string, ticket: string): string {
   return `${url}${url.includes('?') ? '&' : '?'}ticket=${encodeURIComponent(ticket)}`

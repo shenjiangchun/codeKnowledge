@@ -1,4 +1,5 @@
 import { ref, onUnmounted } from 'vue'
+import { wsUrl } from '@/utils/wsUrl'
 
 export interface LogNodeEvent {
   reportId: number
@@ -28,8 +29,7 @@ export function useLogAnalysisWebSocket(reportId: string | (() => string)) {
     const id = getReportId()
     if (!id) return
 
-    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
-    const url = `${protocol}//${window.location.host}/ws/log-analysis?reportId=${id}`
+    const url = wsUrl(`/ws/log-analysis?reportId=${id}`)
 
     ws = new WebSocket(url)
 

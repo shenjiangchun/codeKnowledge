@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
+import { useAuthStore } from '@/stores/auth'
 
 /**
  * Ctrl+K 命令面板（V3 palette）：路由导航 + 常用新建入口。
@@ -10,6 +11,7 @@ const props = defineProps<{ modelValue: boolean }>()
 const emit = defineEmits<{ (e: 'update:modelValue', v: boolean): void }>()
 
 const router = useRouter()
+const authStore = useAuthStore()
 const query = ref('')
 const activeIndex = ref(0)
 
@@ -37,6 +39,8 @@ const routeEntries = computed<PaletteEntry[]>(() => {
     if (r.path.includes(':')) continue
     // Diff 预览 / 影响分析结果 同理:依赖上一步写入的状态,没有独立入口
     if (r.path === '/merge-analysis/diff' || r.path === '/merge-analysis/result') continue
+    // 仅管理员的页面（发起分析等写入口，路由守卫 requiresAdmin）对成员不出现在面板里
+    if (!authStore.isAdmin && r.meta?.requiresAdmin) continue
     seen.add(title)
     out.push({ title, hint: r.path, to: r.path })
   }
@@ -44,7 +48,10 @@ const routeEntries = computed<PaletteEntry[]>(() => {
 })
 
 const filtered = computed(() => {
-  const all = [...staticEntries, ...routeEntries.value]
+  // 固定入口里的「新建 …」指向仅管理员的页面，同样按角色过滤
+  const all = [...staticEntries, ...routeEntries.value].filter(
+    e => authStore.isAdmin || !router.resolve(e.to).meta.requiresAdmin,
+  )
   const q = query.value.trim().toLowerCase()
   if (!q) return all
   return all.filter(e => e.title.toLowerCase().includes(q) || e.hint.toLowerCase().includes(q))

@@ -31,7 +31,7 @@ import java.util.concurrent.atomic.AtomicReference;
 public class RamChatOrchestrator {
 
     private final AgentEventRepository eventRepository;
-    /** 对话走统一运行时：声明 ram-chat（只读图谱 + 动作工具，动作带用户令牌）。 */
+    /** 对话走统一运行时：声明 ram-chat（纯只读图谱；v6.0 T2.3 起不再带用户令牌，发起/继续/确认分析在页面操作）。 */
     private final ReActSession reactSession;
     private final ChatContextBuilder contextBuilder;
     private final RamChatWebSocketHandler wsHandler;
@@ -61,7 +61,8 @@ public class RamChatOrchestrator {
      * {@code STARTED} status; the actual streaming reaches the client via
      * WebSocket ({@code assistant_delta} / {@code tool_use_*} / {@code checkpoint}).
      *
-     * @param scopeToken 用户的 JWT（动作工具以用户身份调后端时用）；只读会话可传 null
+     * @param scopeToken 已不起作用：v6.0 T2.3 起 MCP 没有写工具、对话助手纯只读，用户令牌不再交给 pi；
+     *                   参数只为不改调用方而保留
      * @return the freshly assigned {@code turnId} (clients can use it to
      *         correlate incoming WebSocket events)
      */
@@ -185,7 +186,8 @@ public class RamChatOrchestrator {
                             ctx.userPrompt(),
                             event -> forwardChatEvent(event, sessionId, turnId, partialTextBuf),
                             () -> !isActive(sessionId, turnId),
-                            scopeToken),
+                            // v6.0 T2.3：不再把用户令牌交给 pi——对话助手没有动作工具
+                            null),
                     asyncExecutor)
                     .orTimeout(timeoutSeconds, TimeUnit.SECONDS)
                     .join();

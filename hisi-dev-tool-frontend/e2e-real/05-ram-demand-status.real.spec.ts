@@ -91,8 +91,11 @@ test('需求分析大师：澄清 → 确认 → 影响面 → 实现 → 验证
     await page.waitForTimeout(5_000)
   }
 
-  const finalStatus = (await statusTag.innerText()).trim()
-  if (!techPlanTriggered && finalStatus === '已完成') {
+  // 循环刚退出时的状态：只用来决定还要不要点「生成技术方案」。
+  // 循环里点完「生成技术方案」到页面把状态切回「运行中」之间有一拍空档，循环可能在那一拍读到「已完成」就退出了，
+  // 所以它不能当最终状态（2026-12-08 全量 E2E 实测：技术方案正常产出，断言却拿到了空档里的旧值）。
+  const statusAfterFlow = (await statusTag.innerText()).trim()
+  if (!techPlanTriggered && statusAfterFlow === '已完成') {
     const techPlan = page.getByRole('button', { name: '生成技术方案' }).first()
     await expect(techPlan).toBeVisible({ timeout: 60_000 })
     await techPlan.click()
@@ -115,6 +118,9 @@ test('需求分析大师：澄清 → 确认 → 影响面 → 实现 → 验证
   }
   await page.screenshot({ path: test.info().outputPath('mcp-demand-techplan.png'), fullPage: true })
 
+  // 最终状态以技术方案生成结束后的页面为准（方案内容与完成事件几乎同时到，留一点余量）
+  await expect(statusTag, '技术方案生成后会话应回到已完成').toHaveText(/^已完成$/, { timeout: 60_000 })
+  const finalStatus = (await statusTag.innerText()).trim()
   test.info().annotations.push({ type: 'status', description: `最终状态 ${finalStatus}，技术方案${techPlanTriggered ? '已生成' : '未触发生成'}` })
   expect(finalStatus, '需求分析应正常完成').toBe('已完成')
   expect(techPlanTriggered, '应出现并触发「生成技术方案」').toBe(true)

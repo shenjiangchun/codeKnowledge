@@ -14,6 +14,7 @@
               导出 MD
             </el-button>
             <el-button
+              v-write
               v-if="canAutoFix"
               type="warning"
               @click="handleAutoFix"
@@ -21,7 +22,7 @@
               <el-icon style="margin-right: 4px"><SetUp /></el-icon>
               自动修复
             </el-button>
-            <el-button type="primary" :loading="reanalyzing" :disabled="analyzing" @click="handleReanalyze">重新分析</el-button>
+            <el-button v-write type="primary" :loading="reanalyzing" :disabled="analyzing" @click="handleReanalyze">重新分析</el-button>
             <el-button @click="goBack">返回</el-button>
           </div>
         </div>
@@ -147,7 +148,8 @@
         <el-empty v-if="!report.errorSummary && !report.rootCause && !hasFixSuggestions" description="暂无分析结果" />
 
         <!-- 追问对话面板 (completed 状态) -->
-        <FollowupPanel v-if="isCompleted" :report-id="reportId" />
+        <!-- 追问要发消息（写操作，后端要管理员）：成员只读报告 -->
+        <FollowupPanel v-if="isCompleted && authStore.isAdmin" :report-id="reportId" />
 
         <!-- 历史修复会话列表 -->
         <div v-if="fixSessions.length > 0" class="report-section">
@@ -193,9 +195,11 @@ import { downloadBlob } from '@/utils/download'
 import { useLogAnalysisWebSocket } from '@/composables/useLogAnalysisWebSocket'
 import NodeTimeline from '@/components/log-analysis/NodeTimeline.vue'
 import FollowupPanel from '@/components/log-analysis/FollowupPanel.vue'
+import { useAuthStore } from '@/stores/auth'
 
 const route = useRoute()
 const router = useRouter()
+const authStore = useAuthStore()
 // AppLayout 使用 <keep-alive :key="r.fullPath">，每个报告详情页实例对应固定 ID；
 // 挂载时固化，避免切到其他路由后全局 route.params.id 变 undefined 导致后台刷 /report/undefined/status
 const reportId = ref(String(route.params.id ?? ''))

@@ -39,6 +39,23 @@ test('技术债看板聚合待办，自动修复流在监视器里确认方案�
         // 同一日志行历史重跑会产生多条 DONE 记录：只挑还能发起修复的行（自动修复/重试）
         .filter({ has: page.locator('.c-actions .el-button', { hasText: /自动修复|重试/ }) })
         .first()
+
+  // 待办跑完一次修复就「清零」，之后同一份报告不会再把它打开（聚合不覆盖用户侧状态，页面上也没有重开入口）：
+  // 上一次用例跑到 DONE 后，这里会找不到可发起修复的行（2026-12-08 实测）。用恢复接口把这条已清零的待办重新置为待处理。
+  // 清零后待办上仍挂着那次运行的 currentRunId（不会置空），恢复后行上重新出现「自动修复」按钮。
+  if ((await targetRow.count()) === 0) {
+    const token = await loginToken(request)
+    const items = ((await api(request, token, 'GET', '/api/workbench/items')).body?.data ?? []) as any[]
+    const cleared = items
+      .filter((i) => i.projectPath === TARGET_PATH && String(i.title ?? '').includes(TITLE_MARKER) && i.status === 'DONE')
+      // 同一日志行有多条已清零记录（每份报告一条）：恢复最近修复过的那条
+      .sort((a, b) => Number(b.currentRunId ?? 0) - Number(a.currentRunId ?? 0))[0]
+    expect(cleared, '既没有可发起修复的待办，也没有可恢复的已清零待办').toBeTruthy()
+    await api(request, token, 'POST', `/api/workbench/items/id/${cleared!.id}/restore`)
+    test.info().annotations.push({ type: 'restored-item', description: `已清零的待办 #${cleared!.id} 重新置为待处理` })
+    await page.reload()
+    await expect(page.locator('tbody tr').first()).toBeVisible()
+  }
   await expect(targetRow).toBeVisible()
 
   // ── 对这条待办点自动修复 ──

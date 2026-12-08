@@ -37,6 +37,7 @@ function onEnter() {
 <template>
   <div class="input-box">
     <el-input
+      v-write
       v-model="text"
       type="textarea"
       :rows="2"
@@ -45,10 +46,10 @@ function onEnter() {
       @keydown.enter.exact.prevent="onEnter"
     />
     <div class="input-actions">
-      <el-button v-if="store.isStreaming" type="danger" @click="store.interrupt()">
+      <el-button v-write v-if="store.isStreaming" type="danger" @click="store.interrupt()">
         停止
       </el-button>
-      <el-button type="primary" :icon="Promotion" :loading="sending" @click="send">
+      <el-button v-write type="primary" :icon="Promotion" :loading="sending" @click="send">
         发送
       </el-button>
     </div>

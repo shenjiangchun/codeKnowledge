@@ -324,6 +324,7 @@ onMounted(() => {
 
             <div class="skill-actions">
               <el-button
+                v-write
                 v-if="!isInstalled(skill.id)"
                 type="primary"
                 size="small"
@@ -335,6 +336,7 @@ onMounted(() => {
                 安装
               </el-button>
               <el-button
+                v-write
                 v-else
                 type="danger"
                 size="small"
@@ -448,6 +450,7 @@ onMounted(() => {
         <!-- 操作按钮 -->
         <div class="detail-actions">
           <el-button
+            v-write
             v-if="!isInstalled(selectedSkill.id)"
             type="primary"
             size="large"
@@ -459,6 +462,7 @@ onMounted(() => {
             安装到此项目
           </el-button>
           <el-button
+            v-write
             v-else
             type="danger"
             size="large"

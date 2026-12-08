@@ -8,7 +8,7 @@
             <span>跨服务调用 ({{ remoteEdges.length }})</span>
             <span class="section-hint">Feign / Dubbo / gRPC / RestTemplate / MQ 调到的别的微服务的方法；每天 0 点全局重算，项目建图后自动局部重连</span>
           </div>
-          <el-button size="small" plain :loading="relinking" @click="relinkNow">立即重算</el-button>
+          <el-button v-write size="small" plain :loading="relinking" @click="relinkNow">立即重算</el-button>
         </div>
       </template>
 

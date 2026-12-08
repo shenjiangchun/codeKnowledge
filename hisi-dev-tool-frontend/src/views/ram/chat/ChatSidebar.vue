@@ -40,7 +40,7 @@ function formatTime(ts: number) {
 <template>
   <div class="sidebar-container">
     <div class="sidebar-header">
-      <el-button type="primary" :icon="Plus" @click="emit('create')">新建对话</el-button>
+      <el-button v-write type="primary" :icon="Plus" @click="emit('create')">新建对话</el-button>
     </div>
     <div class="session-list">
       <div
@@ -54,6 +54,7 @@ function formatTime(ts: number) {
         <div class="session-meta">
           <span>{{ formatTime(s.lastActivityAt) }}</span>
           <el-button
+            v-write
             type="danger"
             :icon="Delete"
             size="small"

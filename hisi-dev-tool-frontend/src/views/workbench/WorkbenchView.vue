@@ -198,7 +198,7 @@ onUnmounted(() => clearInterval(pollTimer))
         <p class="wb-sub">跨项目聚合的技术债待办与清零 · {{ today }}</p>
       </div>
       <div class="wb-actions">
-        <el-button size="small" :loading="syncing" @click="sync">立即聚合</el-button>
+        <el-button v-write size="small" :loading="syncing" @click="sync">立即聚合</el-button>
         <el-button size="small" :icon="Refresh" :loading="loading" @click="load(true)">刷新</el-button>
       </div>
     </header>
@@ -261,7 +261,7 @@ onUnmounted(() => clearInterval(pollTimer))
           <span class="spacer" />
           <template v-if="selectedIds.length">
             <span class="sel">已选 {{ selectedIds.length }} 项</span>
-            <el-button type="primary" size="small" :icon="VideoPlay" @click="bulkFix">批量自动修复</el-button>
+            <el-button v-write type="primary" size="small" :icon="VideoPlay" @click="bulkFix">批量自动修复</el-button>
           </template>
         </div>
         <div class="t-scroll">
@@ -341,9 +341,9 @@ onUnmounted(() => clearInterval(pollTimer))
                   <span v-else class="wb-tag" :class="['st-' + item.status]">{{ STATUS_LABEL[item.status] }}</span>
                 </td>
                 <td class="c-actions">
-                  <el-button v-if="item.status === 'NEW' && runOf(item)?.status !== 'QUEUED'" type="primary" link size="small" :icon="VideoPlay" @click="autofix(item)">自动修复</el-button>
+                  <el-button v-write v-if="item.status === 'NEW' && runOf(item)?.status !== 'QUEUED'" type="primary" link size="small" :icon="VideoPlay" @click="autofix(item)">自动修复</el-button>
                   <el-button v-else-if="item.status === 'NEW'" type="warning" link size="small" @click="openMonitor(item)">查看排队</el-button>
-                  <el-button v-else-if="item.status === 'FAILED'" type="primary" plain link size="small" :icon="VideoPlay" @click="autofix(item)">重试</el-button>
+                  <el-button v-write v-else-if="item.status === 'FAILED'" type="primary" plain link size="small" :icon="VideoPlay" @click="autofix(item)">重试</el-button>
                   <el-button v-else-if="item.status === 'WAITING' || item.status === 'RUNNING'" type="warning" link size="small" @click="openMonitor(item)">查看进展</el-button>
                   <el-button v-else link size="small" @click="openMonitor(item)">记录</el-button>
                 </td>

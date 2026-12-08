@@ -1,5 +1,6 @@
 import { ref, onUnmounted } from 'vue'
 import type { WsMessage, ApmSpan } from '@/types/apm'
+import { wsUrl } from '@/utils/wsUrl'
 
 export interface ProcessLogLine {
   timestamp: number
@@ -18,9 +19,7 @@ export function useApmWebSocket() {
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null
 
   function connect(sessionId: string): void {
-    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
-    const host = window.location.host
-    const url = `${protocol}//${host}/ws/apm`
+    const url = wsUrl('/ws/apm')
 
     ws = new WebSocket(url)
 

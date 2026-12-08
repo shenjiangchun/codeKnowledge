@@ -57,11 +57,6 @@ public final class FlowToolManifest {
     /** 合入分析索引工具：按需取修复 diff / 影响面 / 测试范围明细，不全量塞提示词。 */
     static final List<String> MA_MCP = List.of("ma_diff_files", "ma_impact_entries", "ma_test_scope");
 
-    /** RAM 对话助手的动作工具：以用户身份发起分析、提交澄清、确认节点（每次运行带用户令牌）。 */
-    static final List<String> RAM_ACT_MCP = List.of(
-            "act_start_analysis", "act_start_status", "act_resume_session",
-            "act_submit_clarification", "act_confirm_node");
-
     /**
      * 通用对话的只读工具：图谱 + 日志 + APM。APM 只取查询类——发起会话、执行请求、停止会话会动被测应用，
      * 不属于只读清单。
@@ -108,7 +103,7 @@ public final class FlowToolManifest {
             case "arch-react" -> new FlowToolManifest(flow, READ_BUILTIN, ARCH_MCP, Level.READ, true, null);
             case "log-analysis" -> new FlowToolManifest(flow, READ_BUILTIN, LOG_MCP, Level.READ, true, null);
             case "ram" -> new FlowToolManifest(flow, READ_BUILTIN, RAM_MCP, Level.READ, true, null);
-            case "ram-act" -> new FlowToolManifest(flow, READ_BUILTIN, join(RAM_MCP, RAM_ACT_MCP), Level.READ, true, null);
+            // v6.0 T2.3：RAM 对话助手也是纯只读——发起/继续/确认分析改在平台页面操作，MCP 不再有任何写工具
             case "chat-read" -> new FlowToolManifest(flow, READ_BUILTIN, CHAT_MCP, Level.READ, true, null);
             case "workbench-read" -> new FlowToolManifest(flow, READ_BUILTIN, RAM_MCP, Level.READ, true, null);
             case WORKBENCH_DEV -> new FlowToolManifest(flow,

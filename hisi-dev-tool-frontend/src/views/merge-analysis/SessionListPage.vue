@@ -78,7 +78,7 @@ function truncate(s: string | null, max = 80): string {
       <template #header>
         <div class="card-header">
           <span>合入分析</span>
-          <el-button type="primary" size="small" @click="gotoNew">
+          <el-button v-write type="primary" size="small" @click="gotoNew">
             新建分析
           </el-button>
         </div>

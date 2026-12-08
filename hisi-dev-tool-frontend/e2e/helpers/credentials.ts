@@ -33,3 +33,14 @@ export function e2ePassword(): string {
   }
   return password
 }
+
+/** v6 角色可见性验收用的普通成员账号名；口令同样只从本地凭据取。 */
+export const E2E_MEMBER_USERNAME = resolve('HISI_E2E_MEMBER_USER') ?? 'e2e-member'
+
+export function e2eMemberPassword(): string {
+  const password = resolve('HISI_E2E_MEMBER_PASSWORD')
+  if (!password) {
+    throw new Error('未配置 E2E 成员口令：请设置环境变量 HISI_E2E_MEMBER_PASSWORD，或写入 hisi-dev-tool/.env.local')
+  }
+  return password
+}

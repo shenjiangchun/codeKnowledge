@@ -5,7 +5,7 @@
         <div class="card-header">
           <span>系统设置</span>
           <div class="header-actions">
-            <el-button type="primary" @click="saveConfig" :loading="saving">
+            <el-button v-write type="primary" @click="saveConfig" :loading="saving">
               <el-icon><Check /></el-icon>
               保存
             </el-button>
@@ -84,7 +84,7 @@
                 <div class="header-add-row">
                   <el-input v-model="newHeaderName" placeholder="Header Name" style="width: 180px; margin-right: 8px" />
                   <el-input v-model="newHeaderValue" placeholder="Header Value" style="width: 200px" />
-                  <el-button type="primary" icon="Plus" @click="addEmbeddingHeader" style="margin-left: 8px" />
+                  <el-button v-write type="primary" icon="Plus" @click="addEmbeddingHeader" style="margin-left: 8px" />
                 </div>
               </div>
             </el-form-item>
@@ -190,7 +190,7 @@
           <span style="color: var(--el-text-color-secondary); margin-left: 12px; font-size: 12px">仅用于内网/测试环境，生产环境请勿开启</span>
         </el-form-item>
         <el-form-item v-if="proxyForm.enabled">
-          <el-button type="primary" @click="saveProxy" :loading="savingProxy">
+          <el-button v-write type="primary" @click="saveProxy" :loading="savingProxy">
             应用代理（立即生效）
           </el-button>
         </el-form-item>

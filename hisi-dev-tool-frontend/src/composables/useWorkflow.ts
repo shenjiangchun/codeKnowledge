@@ -23,7 +23,7 @@ import {
   rerunWorkflowFromNode,
   abortWorkflow as apiAbort,
 } from '@/api/workflow'
-import { mintSseTicket, withTicket } from '@/api/sse-ticket'
+import { mintSseTicket, ticketPathOf, withTicket } from '@/api/sse-ticket'
 
 export interface UseWorkflowOptions {
   workflowType: string
@@ -176,8 +176,8 @@ export function useWorkflow(options: UseWorkflowOptions): UseWorkflowReturn {
 
     let url: string
     try {
-      const ticket = await mintSseTicket(`/api/workflow/sessions/${sid}/stream`)
-      url = withTicket(workflowStreamUrl(sid, lastSeq), ticket)
+      url = workflowStreamUrl(sid, lastSeq)
+      url = withTicket(url, await mintSseTicket(ticketPathOf(url)))
     } catch {
       status.value = 'error'
       return

@@ -124,13 +124,14 @@ const routes: RouteRecordRaw[] = [
     path: '/ram/new',
     name: 'RamInput',
     component: () => import('@/views/ram/InputPage.vue'),
-    meta: { title: '新建需求分析' }
+    // v6.0 team-platform：只有写操作的页面（发起分析）仅管理员可进，入口按钮也按角色隐藏
+    meta: { title: '新建需求分析', requiresAdmin: true }
   },
   {
     path: '/ram/status/new',
     name: 'RamStatusInput',
     component: () => import('@/views/ram/StatusInputPage.vue'),
-    meta: { title: '新建项目现状分析' }
+    meta: { title: '新建项目现状分析', requiresAdmin: true }
   },
   {
     path: '/ram/draft/:sid',
@@ -178,13 +179,13 @@ const routes: RouteRecordRaw[] = [
     path: '/merge-analysis/new',
     name: 'MergeAnalysisInput',
     component: () => import('@/views/merge-analysis/InputPage.vue'),
-    meta: { title: '新建合入分析' }
+    meta: { title: '新建合入分析', requiresAdmin: true }
   },
   {
     path: '/merge-analysis/diff',
     name: 'MergeAnalysisDiff',
     component: () => import('@/views/merge-analysis/DiffPreviewPage.vue'),
-    meta: { title: 'Diff 预览' }
+    meta: { title: 'Diff 预览', requiresAdmin: true }
   },
   {
     path: '/merge-analysis/result',

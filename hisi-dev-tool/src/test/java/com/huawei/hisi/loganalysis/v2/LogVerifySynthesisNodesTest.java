@@ -3,6 +3,7 @@ package com.huawei.hisi.loganalysis.v2;
 import com.huawei.hisi.agentflow.Citations;
 import com.huawei.hisi.agentflow.EvidencePack;
 import com.huawei.hisi.loganalysis.v2.LogHypothesisNodeV2Test.FakeLlm;
+import com.huawei.hisi.ram.kg.dto.MethodBodyInfo;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
@@ -129,6 +130,37 @@ class LogVerifySynthesisNodesTest {
     }
 
     @Test
+    void evaluatorSeesTheSameSourceSnippetsAsTheHypothesisStep() {
+        FakeLlm llm = new FakeLlm();
+        llm.json = Map.of("acceptedIds", List.of("H1"), "issues", List.of());
+        Map<String, Object> input = input(List.of(hypothesis("H1", "high", "抛出点就是问题所在 [[E1]]", THROW_SITE)));
+        input.put(LogKgEvidenceNodeV2.KEY_CODE_BODIES, List.of(new MethodBodyInfo(
+                "svc:com.svc.order.OrderService.deduct.1a", "com.svc.order.OrderService", "deduct", null,
+                "public void deduct(Long id) { stock.get(id).minus(1); }", "src/OrderService.java")));
+
+        verifyNode(true, llm).execute(input);
+
+        // 评审必须和假设生成看到同一份源码：证据表里源码类证据只有「哪个方法、哪个文件」一行，
+        // 只看证据表的话，依据源码内容写出的因果链都会被当成幻觉否掉（2026-12-08 全量 E2E 实测）
+        String prompt = String.valueOf(llm.lastUserPrompt);
+        assertTrue(prompt.contains("## 证据表（编号 | 类型 | 说明）"));
+        assertTrue(prompt.contains("## 源码片段"));
+        assertTrue(prompt.contains("### com.svc.order.OrderService.deduct()（src/OrderService.java）"));
+        assertTrue(prompt.contains("stock.get(id).minus(1);"));
+        assertTrue(prompt.indexOf("## 源码片段") < prompt.indexOf("## 待评审的假设"));
+    }
+
+    @Test
+    void evaluatorPromptWithoutSourceStaysAsBefore() {
+        FakeLlm llm = new FakeLlm();
+        llm.json = Map.of("acceptedIds", List.of("H1"), "issues", List.of());
+
+        verifyNode(true, llm).execute(input(List.of(hypothesis("H1", "high", "抛出点就是问题所在 [[E1]]", THROW_SITE))));
+
+        assertFalse(String.valueOf(llm.lastUserPrompt).contains("## 源码片段"));
+    }
+
+    @Test
     void keptHypothesesAreOrderedByConfidence() {
         Map<String, Object> output = verifyNode(false, null).execute(input(List.of(
                 hypothesis("H1", "low", "低置信 [[E1]]", THROW_SITE),
@@ -162,6 +194,27 @@ class LogVerifySynthesisNodesTest {
         assertTrue(String.valueOf(fixes.get(0).get("suggestion")).contains("空值判断"));
         assertEquals(THROW_SITE, fixes.get(0).get("affectedCode"));
         assertEquals(0, llm.textCalls + llm.jsonCalls);
+    }
+
+    @Test
+    void rejectedHypothesesAreNotReportedAsIfTheModelNeverRan() {
+        FakeLlm reviewer = new FakeLlm();
+        reviewer.json = Map.of("acceptedIds", List.of(), "issues", List.of(
+                Map.of("id", "H1", "type", "hallucination", "detail", "证据里没有提到入参")));
+        Map<String, Object> input = verifyNode(true, reviewer).execute(input(List.of(
+                hypothesis("H1", "medium", "控制器把空值传了下去 [[E2]]", BUSINESS))));
+        input.put("patternType", "空指针");
+        FakeLlm writer = new FakeLlm();
+        writer.available = false;
+
+        Map<String, Object> output = new LogSynthesisNodeV2(writer, 4000).execute(input);
+
+        assertTrue(((List<?>) output.get(LogVerifyNodeV2.KEY_SELECTED)).isEmpty());
+        String markdown = String.valueOf(output.get("rootCauseAnalysis"));
+        // 模型参与了（给出了假设），只是没通过评审：不能写成「未参与」
+        assertTrue(markdown.contains("模型给出了 1 条根因假设，均未通过验证"));
+        assertFalse(markdown.contains("LLM 未参与本次分析"));
+        assertEquals("low", output.get("analysisConfidence"));
     }
 
     @Test

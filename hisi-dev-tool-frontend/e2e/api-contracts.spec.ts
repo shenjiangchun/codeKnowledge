@@ -164,7 +164,8 @@ test.describe('RAM API（错误路径，无算力）', () => {
 
 test.describe('项目管理与导出 API', () => {
   test('项目列表/分组可用；克隆远端项目是异步受理', async ({ request }) => {
-    const list = await request.get(`${BACKEND}/api/projects/list`)
+    // v6 起业务读接口要登录（未登录 401），项目列表也要带登录态
+    const list = await request.get(`${BACKEND}/api/projects/list`, { headers: authHeaders(token) })
     expect(list.ok()).toBeTruthy()
 
     const groups = await request.get(`${BACKEND}/api/project-group`, {

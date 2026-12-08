@@ -23,7 +23,7 @@ import {
   startRamSession,
   submitRamClarify
 } from '@/api/ram'
-import { mintSseTicket, withTicket } from '@/api/sse-ticket'
+import { mintSseTicket, ticketPathOf, withTicket } from '@/api/sse-ticket'
 import type { ClarifySchema, HitlSchema, RamCostSnapshot, RamEvent, RamStatus } from '@/types/ram'
 
 export interface UseRamSessionReturn {
@@ -188,8 +188,8 @@ export function useRamSession(): UseRamSessionReturn {
     tearDown()
     let url: string
     try {
-      const ticket = await mintSseTicket(`/api/ram/sessions/${sid}/stream`)
-      url = withTicket(ramStreamUrl(sid, lastSeq.value), ticket)
+      url = ramStreamUrl(sid, lastSeq.value)
+      url = withTicket(url, await mintSseTicket(ticketPathOf(url)))
     } catch {
       status.value = 'error'
       return

@@ -176,18 +176,25 @@ public class LogHypothesisNodeV2 implements LogAnalysisDagNode {
         }
         sb.append("\n## 证据表（编号 | 类型 | 说明）\n");
         sb.append(pack.isEmpty() ? "（无）\n" : pack.render(evidenceMaxChars));
-
-        List<MethodBodyInfo> bodies = bodiesOf(input);
-        if (!bodies.isEmpty()) {
-            sb.append("\n## 源码片段\n");
-            for (MethodBodyInfo b : bodies) {
-                sb.append("### ").append(b.className()).append('.').append(b.methodName())
-                        .append("()").append(b.filePath() != null ? "（" + b.filePath() + "）" : "").append('\n');
-                sb.append("```java\n").append(b.methodBody()).append("\n```\n");
-            }
-        }
+        appendCodeBodies(sb, bodiesOf(input));
         sb.append("\n请按规则输出 JSON。");
         return sb.toString();
+    }
+
+    /**
+     * 「源码片段」一节。假设生成与评审必须看同一份源码：证据表里源码类证据只有「哪个方法、哪个文件」一行，
+     * 评审只看证据表的话，凡是依据源码内容得出的因果链都会被当成幻觉否掉（2026-12-08 全量 E2E 实测）。
+     */
+    static void appendCodeBodies(StringBuilder sb, List<MethodBodyInfo> bodies) {
+        if (bodies.isEmpty()) {
+            return;
+        }
+        sb.append("\n## 源码片段\n");
+        for (MethodBodyInfo b : bodies) {
+            sb.append("### ").append(b.className()).append('.').append(b.methodName())
+                    .append("()").append(b.filePath() != null ? "（" + b.filePath() + "）" : "").append('\n');
+            sb.append("```java\n").append(b.methodBody()).append("\n```\n");
+        }
     }
 
     @SuppressWarnings("unchecked")

@@ -58,6 +58,7 @@
             查询
           </el-button>
           <el-button
+            v-write
             v-if="analysisDirection === 'downstream' && chainData"
             type="success"
             @click="handleAIAnalysis"

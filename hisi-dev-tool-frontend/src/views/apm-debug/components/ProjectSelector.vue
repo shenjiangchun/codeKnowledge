@@ -160,6 +160,7 @@ onMounted(() => {
             <span class="stale-text">该项目有未关闭的会话</span>
           </template>
           <el-button
+            v-write
             type="warning"
             size="small"
             plain
@@ -171,6 +172,7 @@ onMounted(() => {
       </div>
 
       <el-button
+        v-write
         v-if="(store.status === 'IDLE' && !hasActiveSession(store.selectedProject.projectPath)) || store.status === 'LAUNCHING'"
         type="primary"
         size="small"
@@ -201,6 +203,7 @@ onMounted(() => {
         </div>
         <div class="session-actions">
           <el-button
+            v-write
             v-if="store.isActive"
             type="danger"
             size="small"

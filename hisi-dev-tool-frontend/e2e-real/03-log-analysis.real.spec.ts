@@ -1,6 +1,6 @@
 import { expect, test, type APIRequestContext } from '@playwright/test'
 
-import { api, loginToken, openAsAdmin, TARGET_PATH, waitFor } from './helpers/real'
+import { api, loginToken, openAsAdmin, TARGET_PATH, waitFor, waitForSocketFrames, watchSockets } from './helpers/real'
 
 /**
  * 日志分析 agent 流（真实后端、真实模型调用），分析对象是 java-spring-test。
@@ -34,6 +34,8 @@ test('日志分析：在页面上对 java-spring-test 的异常报告重新分�
     await reportDone(request, token, reportId)
   }
 
+  // 报告详情页的两条实时通道（分析节点进度、追问）必须真的连上：地址要带登录令牌，否则后端握手直接拒掉（在打开页面前开始记录）
+  const sockets = watchSockets(page, /^\/ws\/log-(analysis|followup)$/)
   await openAsAdmin(page, request, '/log-analysis')
   await page.getByRole('tab', { name: '分析报告' }).click()
   const row = page.locator('.el-table__row', { hasText: reportId })
@@ -72,16 +74,51 @@ test('日志分析：在页面上对 java-spring-test 的异常报告重新分�
   await expect(page.locator('body')).toContainText('createUser')
   await expect(page.locator('body')).toContainText('UserServiceImpl')
   await page.screenshot({ path: test.info().outputPath('02-report-detail.png'), fullPage: true })
+
+  // 详情页上点「重新分析」：节点进度靠 WebSocket 实时推送（没有轮询兜底），通道必须真的连上并收到节点事件
+  const frames = waitForSocketFrames(sockets, '/ws/log-analysis', 3, 60_000)
+  await page.getByRole('button', { name: '重新分析', exact: true }).click()
+  const socket = await frames
+  expect(socket.hasToken, '节点进度 WebSocket 地址应带登录令牌').toBe(true)
+  expect(socket.errors, '节点进度 WebSocket 不应出错').toEqual([])
+  await expect(page.getByText('重新分析完成'), '详情页重新分析应完成').toBeVisible({ timeout: 10 * 60_000 })
+  await expect(section('修复建议')).toBeVisible()
+  test.info().annotations.push({ type: 'websocket', description: `${socket.path} 收到 ${socket.received} 帧` })
+
+  // 追问：第一个问题建立追问会话并打开专属实时通道，回答经 WebSocket 流式返回（此前握手被拒，追问一直转圈不出答案）
+  const panel = page.locator('.followup-panel')
+  const followupFrames = waitForSocketFrames(sockets, '/ws/log-followup', 2, 60_000)
+  await panel.getByPlaceholder(/输入追问/).fill('这条空指针最直接的修复改法是什么？')
+  const send = panel.locator('.input-area .el-button')
+  await send.click()
+  await expect(send, '追问发出后这一轮应在进行中').toHaveClass(/is-loading/)
+  const followup = await followupFrames
+  expect(followup.hasToken, '追问 WebSocket 地址应带登录令牌').toBe(true)
+  expect(followup.errors, '追问 WebSocket 不应出错').toEqual([])
+  await expect(send, '追问这一轮应结束').not.toHaveClass(/is-loading/, { timeout: 5 * 60_000 })
+  const answer = (await panel.locator('.message.role-assistant .message-content').last().innerText()).trim()
+  expect(answer.length, '追问应收到有实质内容的回答').toBeGreaterThan(20)
+  await expect(panel.locator('.el-tag', { hasText: '已连接' }), '追问实时通道应保持连接').toBeVisible()
+  await page.screenshot({ path: test.info().outputPath('03-report-followup.png'), fullPage: true })
+  test.info().annotations.push({ type: 'websocket', description: `${followup.path} 收到 ${followup.received} 帧` })
 })
 
-/** 已有的本项目报告：错误类型与服务名都对得上的那一条。 */
+/**
+ * 已有的本项目报告：服务名、错误类型、堆栈内容都对得上的那一条（新的在前）。
+ * 只按服务名 + 错误类型取第一条不够：库里还有同项目、同为 NPE 但堆栈不是这一条的旧报告，
+ * 选错了后面按 createUser 断言详情页就会失败（2026-12-08 全量 E2E 实测）。
+ */
 async function findReport(token: string, request: APIRequestContext) {
   const listed = await api(request, token, 'GET', '/api/log/reports?page=1&pageSize=50')
-  const hit = (listed.body?.data?.list ?? []).find(
-    (r: { serviceName?: string; errorType?: string }) =>
-      r.serviceName === SERVICE_NAME && r.errorType === 'NullPointerException',
+  const candidates = (listed.body?.data?.list ?? []).filter(
+    (r: { serviceName?: string; errorType?: string; status?: string }) =>
+      r.serviceName === SERVICE_NAME && r.errorType === 'NullPointerException' && r.status === 'completed',
   )
-  return hit ? String(hit.reportId) : ''
+  for (const r of candidates) {
+    const detail = await api(request, token, 'GET', `/api/v2/log/report/${r.reportId}`)
+    if (JSON.stringify(detail.body?.data ?? {}).includes('createUser')) return String(r.reportId)
+  }
+  return ''
 }
 
 /** 等报告到终态，返回状态。 */

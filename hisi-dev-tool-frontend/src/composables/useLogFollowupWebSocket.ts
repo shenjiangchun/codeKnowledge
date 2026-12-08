@@ -1,4 +1,5 @@
 import { ref, onUnmounted } from 'vue'
+import { wsUrl } from '@/utils/wsUrl'
 
 export interface FollowupEvent {
   type: 'connected' | 'user_msg' | 'assistant_delta' | 'tool_use' | 'tool_result' | 'turn_complete' | 'error'
@@ -25,8 +26,7 @@ export function useLogFollowupWebSocket(sessionId: string | (() => string)) {
     const id = getSessionId()
     if (!id) return
 
-    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
-    const url = `${protocol}//${window.location.host}/ws/log-followup?sessionId=${id}`
+    const url = wsUrl(`/ws/log-followup?sessionId=${id}`)
 
     ws = new WebSocket(url)
 

@@ -91,8 +91,8 @@ async function ignore() {
     </div>
     <footer class="d-foot">
       <template v-if="item.status === 'NEW'">
-        <el-button type="primary" :icon="VideoPlay" :loading="busy" @click="emit('autofix')">自动修复</el-button>
-        <el-button :loading="busy" @click="ignore">忽略</el-button>
+        <el-button v-write type="primary" :icon="VideoPlay" :loading="busy" @click="emit('autofix')">自动修复</el-button>
+        <el-button v-write :loading="busy" @click="ignore">忽略</el-button>
         <p class="hint">启动后按 SDD 流程在后台执行：代码实证 → 方案确认（需要你点头）→ Spec → 任务 → 开发 → 回归 → 全链路 E2E → 提交。</p>
       </template>
       <template v-else-if="item.status === 'WAITING'">

@@ -47,23 +47,29 @@ test('在途满员时新运行排队，槽位空出后自动开始', async ({ re
   const firstId = first.body.data.id as number
   const secondId = second.body.data.id as number
   const thirdId = third.body.data.id as number
-  expect(['RUNNING', 'WAITING_CONFIRM']).toContain(await runStatus(firstId))
-  expect(['RUNNING', 'WAITING_CONFIRM']).toContain(await runStatus(secondId))
-  await waitStatus(thirdId, 'QUEUED')
+  // 收尾必须执行：断言失败时在途运行会一直占着两个执行槽位，之后发起的修复都会被排队
+  try {
+    expect(['RUNNING', 'WAITING_CONFIRM']).toContain(await runStatus(firstId))
+    expect(['RUNNING', 'WAITING_CONFIRM']).toContain(await runStatus(secondId))
+    await waitStatus(thirdId, 'QUEUED')
 
-  // ── 3) 聚合接口给出排队位次 ──
-  const center = await api(request, token, 'GET', '/api/center/running')
-  const queued = (center.body?.data ?? []).find(
-    (x: any) => x.kind === 'fix-run' && x.status === 'QUEUED' && x.id === String(thirdId),
-  )
-  expect(queued, '/api/center/running 应列出排队中的运行').toBeTruthy()
-  expect(queued.progress?.queuePosition, '第一条排队运行位次是 1').toBe(1)
+    // ── 3) 聚合接口给出排队位次 ──
+    const center = await api(request, token, 'GET', '/api/center/running')
+    const queued = (center.body?.data ?? []).find(
+      (x: any) => x.kind === 'fix-run' && x.status === 'QUEUED' && x.id === String(thirdId),
+    )
+    expect(queued, '/api/center/running 应列出排队中的运行').toBeTruthy()
+    expect(queued.progress?.queuePosition, '第一条排队运行位次是 1').toBe(1)
 
-  // ── 4) 中止第一条 → 排水：第三条自动开始 ──
-  await abort(firstId)
-  await waitStatus(thirdId, 'RUNNING')
-
-  // ── 5) 收尾：中止其余两条，恢复现场 ──
-  await abort(secondId)
-  await abort(thirdId)
+    // ── 4) 中止第一条 → 排水：第三条自动开始 ──
+    // 方案出得快的话，排队的那条一被放行就直接进「待确认」，轮询看不到「运行中」——两种都算已开始
+    // （2026-12-08 实测：方案 8 秒就绪，只认 RUNNING 会一直等到超时）
+    await abort(firstId)
+    await waitFor(() => runStatus(thirdId), s => s === 'RUNNING' || s === 'WAITING_CONFIRM',
+      10 * 60_000, `运行 #${thirdId} 开始执行`)
+  } finally {
+    // ── 5) 收尾：中止其余两条，恢复现场 ──
+    await abort(secondId)
+    await abort(thirdId)
+  }
 })

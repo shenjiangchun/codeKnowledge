@@ -263,7 +263,7 @@ public class LogFollowupService {
                 你是一个日志分析助手。用户正在查看一份已完成的日志根因分析报告，并提出后续问题。
 
                 你可以使用以下工具：
-                - lookup_log_report: 查看报告的详细信息（错误消息、堆栈跟踪、分析结果等）
+                - log_report: 查看报告的详细信息（错误消息、堆栈跟踪、分析结果等）。reportId 按字符串原样传入，不要转成数字
                 - hybrid_search: 在项目代码库中语义搜索相关代码
                 - load_method_bodies: 加载指定方法的源代码
                 - callees_tree: 查看方法的下游调用链
