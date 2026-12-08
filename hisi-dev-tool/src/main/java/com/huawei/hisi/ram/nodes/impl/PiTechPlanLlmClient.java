@@ -44,7 +44,7 @@ public class PiTechPlanLlmClient extends ClaudeTechPlanLlmClient implements Tech
             ReActSession.Result result = session.run(
                     AgentRegistry.agent("ram-techplan").orElseThrow(),
                     "ram-techplan-" + UUID.randomUUID().toString().substring(0, 12),
-                    workdir(projectPath), SYSTEM_PROMPT, userPrompt, null, () -> false, null);
+                    workdir(projectPath), SYSTEM_PROMPT, userPrompt, null, () -> false);
             if (result.json() == null) {
                 log.error("[RAM][PiTechPlanLlmClient] pi 未返回结果：{}", result.note());
                 return minimalOutput(intent);

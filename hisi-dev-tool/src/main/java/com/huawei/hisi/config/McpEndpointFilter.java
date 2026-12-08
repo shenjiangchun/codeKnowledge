@@ -4,7 +4,6 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.huawei.hisi.mcp.McpFaceProperties;
 import com.huawei.hisi.mcp.McpReadOnlyFaceConfig;
-import com.huawei.hisi.mcp.McpRequestContext;
 import com.huawei.hisi.mcp.McpSourceClassifier;
 import com.huawei.hisi.mcp.McpSourceClassifier.Face;
 import jakarta.servlet.FilterChain;
@@ -32,8 +31,7 @@ import java.util.List;
 /**
  * 进程内 MCP 端点（/mcp，streamable HTTP）的门卫（v6.0 team-platform 2.2 起为三态，来源判定见 {@link McpSourceClassifier}）：
  * <ul>
- *   <li><b>回环来源 → 全量面</b>：行为与改造前一致——照常按 MCP 会话 ID 记下用户令牌（见 {@link McpRequestContext}），
- *       写工具据此以用户身份调接口；</li>
+ *   <li><b>回环来源 → 全量面</b>：平台内部分析流经回环直连全量面（v6.0 T2.3 已整体下线 act_* 及用户令牌管道）；</li>
  *   <li><b>内网来源 → 只读面</b>：不验令牌，转发到内部端点 {@link McpReadOnlyFaceConfig#READ_ONLY_ENDPOINT}
  *       （那里只有白名单工具），每条请求写一行审计日志（来源地址、时间、方法、工具名）；</li>
  *   <li><b>其余来源 → 拒绝</b>（403）。</li>
@@ -48,9 +46,6 @@ import java.util.List;
 @Component
 public class McpEndpointFilter extends OncePerRequestFilter {
 
-    /** 带用户令牌的请求所用的请求头名（与安装器写进 act 配置目录 mcp.json 的请求头一致）。 */
-    public static final String TOKEN_HEADER = "X-Scope-Token";
-
     /** 全量面端点。 */
     public static final String FULL_ENDPOINT = "/mcp";
 
@@ -58,24 +53,21 @@ public class McpEndpointFilter extends OncePerRequestFilter {
     /** 超过这个体积的请求体不缓存也不审计解析（正常 MCP 请求远小于此），原样放行。 */
     static final long MAX_AUDIT_BODY_BYTES = 1024 * 1024;
 
-    private final McpRequestContext requestContext;
     private final McpSourceClassifier classifier;
     private final ObjectMapper objectMapper;
 
     @Autowired
-    public McpEndpointFilter(McpRequestContext requestContext,
-                             ObjectProvider<McpFaceProperties> faceProperties,
+    public McpEndpointFilter(ObjectProvider<McpFaceProperties> faceProperties,
                              ObjectMapper objectMapper) {
         // 配置 bean 可选：@WebMvcTest 切片会把本过滤器装进上下文，但不会带 McpFaceProperties，此时用默认值
-        this(requestContext, classifierOf(faceProperties.getIfAvailable(McpFaceProperties::new)), objectMapper);
+        this(classifierOf(faceProperties.getIfAvailable(McpFaceProperties::new)), objectMapper);
     }
 
     private static McpSourceClassifier classifierOf(McpFaceProperties faceProperties) {
         return new McpSourceClassifier(faceProperties.getIntranetCidrs(), faceProperties.getTrustProxies());
     }
 
-    McpEndpointFilter(McpRequestContext requestContext, McpSourceClassifier classifier, ObjectMapper objectMapper) {
-        this.requestContext = requestContext;
+    McpEndpointFilter(McpSourceClassifier classifier, ObjectMapper objectMapper) {
         this.classifier = classifier;
         this.objectMapper = objectMapper;
     }
@@ -94,12 +86,7 @@ public class McpEndpointFilter extends OncePerRequestFilter {
         McpSourceClassifier.Verdict verdict =
                 classifier.classify(request.getRemoteAddr(), request.getHeader(FORWARDED_FOR_HEADER));
         switch (verdict.face()) {
-            case FULL -> {
-                if (fullFace) {
-                    requestContext.bind(request.getHeader("Mcp-Session-Id"), request.getHeader(TOKEN_HEADER));
-                }
-                chain.doFilter(request, response);
-            }
+            case FULL -> chain.doFilter(request, response);
             case READ_ONLY -> {
                 // 内网面的请求体要读一遍做审计，读完还得让只读服务端再读一遍，所以先缓存
                 HttpServletRequest cached = "POST".equals(request.getMethod())

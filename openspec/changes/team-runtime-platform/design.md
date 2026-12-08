@@ -79,15 +79,16 @@ SSO；插件系统（FF_PLUGINS_V1 不开）；UI 级项目隔离完整化（v1 
 
 **运行时登记**：`sys_runtime(id, owner_user_id, multica_runtime_id, machine_name, registered_at, last_seen_at, runtime_version)`；登记本地路径 `sys_runtime_checkout(runtime_id, project_id, local_path)`。运行时令牌表 `sys_runtime_token(token_hash, runtime_id, member_user_id, project_ids, expires_at)`——签发时绑定成员×项目清单，30 天轮换，成员可自助吊销。
 
-**权限闸补全**：
-- 页面读收成登录可见（除 `/api/auth/**` 登录注册、健康检查、`/mcp` 外，GET 也要求有效 JWT；`/api/users` 维持仅 ADMIN）。
-- `CorsConfig` 排除路径收进闸：`/api/ram/**`、`/api/search/**`、`/api/vector-search/**` 写操作要求 ADMIN（RAM 的 SSE 流读按登录态）。
-- WS 5 端点接 `JwtHandshakeInterceptor`（已存在未接线）；SSE 的 `?token=` 改短期一次性票据（60s、一次性、单端点）。
+**权限闸补全（2026-12-08 按用户拍板修订为按读写语义分级）**：
+- 接口按**读写语义**而非 GET/POST 区分：纯读类业务 GET 与 13 个严格纯读 POST（`/api/log/query`、`/api/vector-search/v2`、`/api/search/semantic/v2`、`/api/merge-analysis/diff`、`/api/prompts/extract-variables`、`/api/prompts/{key}/render`、`/api/chat/_list`、`/api/impact/{analyze,testcases,risk,batch}`、`/api/ops/analysis/impact`、`/api/ops/logs/download`）匿名免登录可达（200）。
+- 依赖身份或配置的只读 GET（`/api/team/**`、`/api/settings/**`）要求登录（未登录 401，已登录成员 200）；敏感管理读（`/api/users/**`）与带写副作用 GET（`GET /api/architecture-diagnosis/report` 未传 `persist=false`、`GET /api/git/commits`）收进 ADMIN 闸（未登录 401、非管理员 403）。
+- `CorsConfig` 排除路径收进闸：`/api/ram/**`、`/api/search/**`、`/api/vector-search/**` 写操作要求 ADMIN（纯读按上面口径放行）。
+- WS 5 端点接 `JwtHandshakeInterceptor`；SSE 的 `?token=` 改短期一次性票据（60s、一次性、单端点）。
 - 排队化：建图/合入分析触发入口改排队（单飞队列 + 排队位置反馈）。
 
 ### 4.2 路径翻译层
 
-入向（MCP/API）：`(projectId, repo-relative-path)` → 校验 projectId ∈ 调用者可及项目 → 归一化（剥 `..`、压缩斜杠、反斜杠归一、拒绝绝对路径）→ 大小写折叠映射 → 拼 `canonical_root` 成规范路径 → 查图谱。出向：规范路径 → 相对路径回传。图谱/前端存量按规范路径的用法不动。
+入向（MCP/API）：`(projectId, repo-relative-path)` → 校验 projectId ∈ 调用者可及项目 → 入口拒绝 `..` 与绝对路径（防路径穿越），归一化反斜杠与重复斜杠 → 大小写折叠映射 → 拼 `canonical_root` 成规范路径 → 查图谱。出向：规范路径 → 相对路径回传。图谱/前端存量按规范路径的用法不动。
 
 **边界用例清单（每条一个测试）**：`..`/绝对路径注入；中文与空格编码；大小写（Windows 不敏感 vs 服务器）；斜杠混用；不存在的 projectId；成员不可及 projectId；图谱缺失路径返回"未收录"；同一文件两种写法去重。
 
@@ -140,7 +141,7 @@ HiSi 壳四块导航（首页 / 技术债看板 / 图谱诊断 / 平台管理）
 
 **角色矩阵**：全局超管 = HiSi ADMIN + multica owner（全部；唯一可选平台运行时）；项目负责人 = 本项目读/写/审批成员/任命（新角色，root 任命）；成员 = 读 + 只读 MCP + 自己的运行时；运行时 = 代成员执行（平台只读/取证/上报，无管理写）。
 
-**门**：HiSi 写接口 = JWT + ADMIN 闸（无令牌 401、非 ADMIN 403，排除路径收闸）；HiSi 读 = 登录可见；对外 MCP = 网络面 + 只读白名单 + 审计（v1 无令牌）；运行时令牌 = 哈希 + 绑定校验；multica 面由 multica 角色系统全权；机器本地写 = OS 用户 + CodeHub 评审权限。
+**门**：HiSi 写接口与带写副作用 GET = JWT + ADMIN 闸（无令牌 401、非 ADMIN 403，排除路径收闸）；HiSi 纯读类业务接口（纯读 GET + 13 个严格纯读 POST）= 匿名免登录可达；`/api/team/**` 与 `/api/settings/**` 读 = 登录可见；`/api/users/**` = ADMIN；对外 MCP = 网络面 + 只读白名单 + 审计（v1 无令牌）；运行时令牌 = 哈希 + 绑定校验；multica 面由 multica 角色系统全权；机器本地写 = OS 用户 + CodeHub 评审权限。
 
 ## 6. 同步模型（收窄版）
 

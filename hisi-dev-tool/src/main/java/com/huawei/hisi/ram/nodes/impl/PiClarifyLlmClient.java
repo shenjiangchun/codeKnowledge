@@ -63,7 +63,7 @@ public class PiClarifyLlmClient extends ClaudeClarifyLlmClient implements Clarif
             ReActSession.Result result = session.run(
                     AgentRegistry.agent("ram-clarify").orElseThrow(),
                     "ram-clarify-" + UUID.randomUUID().toString().substring(0, 12),
-                    workdir, systemPrompt, userPrompt, null, () -> false, null);
+                    workdir, systemPrompt, userPrompt, null, () -> false);
             if (result.json() == null) {
                 log.error("[RAM][PiClarifyLlmClient] pi 未返回结果：{} — 回退桩实现", result.note());
                 return fallback.extractRequirements(userRequest, hints);

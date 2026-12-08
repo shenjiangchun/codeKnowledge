@@ -347,9 +347,11 @@ export interface GraphEdge {
 
 export interface GitStatus {
   clean: boolean
+  isClean?: boolean
   commitHash: string
   branch: string
   hasUncommittedChanges: boolean
+  checkError?: string | null
 }
 
 export interface CallChainGraphData {

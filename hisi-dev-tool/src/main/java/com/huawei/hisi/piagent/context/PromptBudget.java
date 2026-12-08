@@ -2,6 +2,7 @@ package com.huawei.hisi.piagent.context;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.huawei.hisi.piagent.ModelCapabilityResolver;
 import com.huawei.hisi.piagent.PiAgentProperties;
 import lombok.extern.slf4j.Slf4j;
 
@@ -10,6 +11,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Optional;
+import java.util.function.Supplier;
 /**
  * 上下文预算——所有流提交给 pi 的提示词在发出前都先过这里，与具体 agent 无关。
  *
@@ -51,31 +53,44 @@ public final class PromptBudget {
     }
 
     private final PiAgentProperties.Context config;
+    private final Supplier<ModelCapabilityResolver.Capabilities> capabilitySupplier;
 
     public PromptBudget(PiAgentProperties.Context config) {
+        this(config, () -> null);
+    }
+
+    public PromptBudget(PiAgentProperties.Context config,
+                        Supplier<ModelCapabilityResolver.Capabilities> capabilitySupplier) {
         this.config = config;
+        this.capabilitySupplier = capabilitySupplier != null ? capabilitySupplier : () -> null;
+    }
+
+    /** 结合当前探测到的模型窗口后的有效输入 token 预算。 */
+    int effectiveMaxInputTokens() {
+        return ModelCapabilityResolver.effectiveMaxInputTokens(config.getMaxInputTokens(), capabilitySupplier.get());
     }
 
     /** 提交前调用：超预算就压缩，完整原文落盘到 {@code <sessionDir>/context/}。 */
     public Fitted fit(Path sessionDir, String systemPrompt, String userPrompt) {
         String system = systemPrompt == null ? "" : systemPrompt;
         String user = userPrompt == null ? "" : userPrompt;
+        int maxInput = effectiveMaxInputTokens();
         int beforeTokens = estimateTokens(system, user);
-        if (beforeTokens <= config.getMaxInputTokens()) {
+        if (beforeTokens <= maxInput) {
             return new Fitted(systemPrompt, userPrompt,
                     new Report(false, true, user.length(), user.length(), beforeTokens, beforeTokens, 0, 0, null));
         }
 
         Optional<JsonPayload> payload = JsonPayload.locate(user);
         if (payload.isEmpty()) {
-            return keepHead(sessionDir, system, systemPrompt, user, beforeTokens);
+            return keepHeadAndTail(sessionDir, system, systemPrompt, user, beforeTokens, maxInput);
         }
         JsonPayload found = payload.get();
         int listBudget = LIST_BUDGET_CHARS;
         for (;;) {
             JsonCompactor.Result result = new JsonCompactor(listBudget, STRING_BUDGET_CHARS).compact(found.node());
             String candidate = found.replace(result.node());
-            if (fitsWithNotice(system, candidate) || listBudget <= MIN_LIST_BUDGET) {
+            if (fitsWithNotice(system, candidate, maxInput) || listBudget <= MIN_LIST_BUDGET) {
                 Path file = saveFullPrompt(sessionDir, user);
                 candidate = withNotice(found, result.node(), user.length(), result.truncatedLists(), file);
                 return new Fitted(systemPrompt, candidate, new Report(true, true, user.length(), candidate.length(),
@@ -94,21 +109,35 @@ public final class PromptBudget {
     }
 
     /** 压缩后的载荷后面还要附一段「原文已落盘」的说明，判断是否放得下时给它预留字符。 */
-    private boolean fitsWithNotice(String system, String candidate) {
-        return estimateTokens(system, candidate, NOTICE_RESERVE) <= config.getMaxInputTokens();
+    private boolean fitsWithNotice(String system, String candidate, int maxInput) {
+        return estimateTokens(system, candidate, NOTICE_RESERVE) <= maxInput;
     }
 
     private int estimateTokens(String system, String candidate, int extraChars) {
         return (int) Math.ceil((system.length() + candidate.length() + extraChars) / CHARS_PER_TOKEN);
     }
 
-    /** 没有可保形压缩的结构：原文落盘，只保留放得下的开头。 */
-    private Fitted keepHead(Path sessionDir, String system, String systemPrompt, String user, int beforeTokens) {
+    /**
+     * 没有可保形压缩的结构：原文落盘，保留开头 + 末尾指令（避免把提示词末尾的 JSON 输出要求或最近一轮历史裁掉）。
+     */
+    private Fitted keepHeadAndTail(Path sessionDir, String system, String systemPrompt,
+                                   String user, int beforeTokens, int maxInput) {
         Path file = saveFullPrompt(sessionDir, user);
-        int room = (int) (config.getMaxInputTokens() * CHARS_PER_TOKEN) - system.length() - NOTICE_RESERVE;
-        String head = room > 0 ? user.substring(0, Math.min(user.length(), room)) : "";
-        String candidate = head + "\n\n【上下文预算】本次输入共 " + user.length()
-                + " 字符，超出单次输入预算且没有可压缩的结构，这里只保留了开头；完整原文：" + file;
+        int room = (int) (maxInput * CHARS_PER_TOKEN) - system.length() - NOTICE_RESERVE;
+        String kept;
+        if (room <= 0) {
+            kept = "";
+        } else if (room >= 1200 && user.length() > room) {
+            int tailLen = Math.min(room / 4, 1500);
+            int headLen = room - tailLen;
+            String head = user.substring(0, Math.min(user.length(), headLen));
+            String tail = user.substring(Math.max(headLen, user.length() - tailLen));
+            kept = head + "\n\n...（中间内容已省略，共原文 " + user.length() + " 字符）...\n\n" + tail;
+        } else {
+            kept = user.substring(0, Math.min(user.length(), room));
+        }
+        String candidate = kept + "\n\n【上下文预算】本次输入共 " + user.length()
+                + " 字符，超出单次输入预算且没有可压缩的结构，已保留首尾关键内容；完整原文：" + file;
         return new Fitted(systemPrompt, candidate, new Report(true, false, user.length(), candidate.length(),
                 beforeTokens, estimateTokens(system, candidate), 0, 0, file));
     }

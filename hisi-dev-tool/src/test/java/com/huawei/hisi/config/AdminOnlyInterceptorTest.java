@@ -17,8 +17,13 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
- * AdminOnlyInterceptor 单测：/api/workflow/** 全部端点（含 GET 流式/报告读取）要求登录，
- * 未携带有效 token 返回 401；非 workflow 路径保持原有放行/ADMIN 语义不变（零回归）。
+ * AdminOnlyInterceptor 单测（2026-12-08 拍板：按读写语义区分，纯读类业务接口匿名免登录）：
+ * <ul>
+ *   <li>纯读业务 GET 与 13 个严格纯读 POST：匿名 200 放行；</li>
+ *   <li>依赖登录身份的团队读（/api/team/**）与系统配置读（/api/settings/**）：匿名 401，登录成员 200；</li>
+ *   <li>敏感管理读（/api/users/**）、带写副作用 GET（保存快照 persist!=false、/api/git/commits）与写操作：
+ *       匿名 401，普通成员 403，管理员 200（所有规则均按 RoutePaths 规范化路径匹配，防 ;params / %xx 绕过）。</li>
+ * </ul>
  */
 class AdminOnlyInterceptorTest {
 
@@ -29,7 +34,6 @@ class AdminOnlyInterceptorTest {
         interceptor = new AdminOnlyInterceptor();
     }
 
-    /** 用 Spring 自带的请求替身：拦截器按框架解析路由路径，需要替身提供 servlet 映射等信息（手写 mock 没有）。 */
     private HttpServletRequest request(String method, String uri, SecurityContext ctx) {
         MockHttpServletRequest req = new MockHttpServletRequest(method, uri);
         if (ctx != null) {
@@ -45,128 +49,183 @@ class AdminOnlyInterceptorTest {
     }
 
     @Test
-    @DisplayName("workflow GET 未登录：401 且拦截")
-    void workflowGetUnauthenticatedReturns401() throws Exception {
-        HttpServletRequest req = request("GET", "/api/workflow/sessions/s1/report", null);
-        HttpServletResponse resp = response();
-
-        boolean allowed = interceptor.preHandle(req, resp, new Object());
-
-        assertThat(allowed).isFalse();
-        verify(resp).setStatus(401);
+    @DisplayName("OPTIONS 预检：匿名放行")
+    void optionsPassesAnonymously() throws Exception {
+        assertThat(interceptor.preHandle(request("OPTIONS", "/api/workflow/start", null), response(), new Object())).isTrue();
     }
 
     @Test
-    @DisplayName("workflow GET 已登录（非管理员）：放行（读操作只要求登录）")
-    void workflowGetAuthenticatedNonAdminPasses() throws Exception {
-        HttpServletRequest req = request("GET", "/api/workflow/sessions/s1/report",
-                new SecurityContext("alice", "USER"));
-        HttpServletResponse resp = response();
-
-        assertThat(interceptor.preHandle(req, resp, new Object())).isTrue();
+    @DisplayName("纯读业务 GET（含 workflow/workbench/search/ram/kg/health 及编码写法）：匿名免登录放行")
+    void pureReadBusinessGetsPassAnonymously() throws Exception {
+        for (String uri : List.of(
+                "/api/ram/health",
+                "/api/ram/healt%68",
+                "/api/projects/list",
+                "/api/v2/knowledge-graph/projects",
+                "/api/search/semantic",
+                "/api/search/history",
+                "/api/search/histor%79",
+                "/api/search/history;x=1",
+                "/api/workbench/items",
+                "/api/workflow/sessions/s1/report",
+                "/api/v2/workflow/sessions/s1/report",
+                "/api/v2/workflow/definitions",
+                "/api/ram/sessions"
+        )) {
+            assertThat(interceptor.preHandle(request("GET", uri, null), response(), new Object()))
+                    .as("anon GET " + uri).isTrue();
+            assertThat(interceptor.preHandle(request("GET", uri, new SecurityContext("alice", "MEMBER")), response(), new Object()))
+                    .as("member GET " + uri).isTrue();
+        }
     }
 
     @Test
-    @DisplayName("workflow POST 已登录但非管理员：403")
-    void workflowPostNonAdminReturns403() throws Exception {
-        HttpServletRequest req = request("POST", "/api/workflow/start",
-                new SecurityContext("alice", "USER"));
-        HttpServletResponse resp = response();
-
-        boolean allowed = interceptor.preHandle(req, resp, new Object());
-
-        assertThat(allowed).isFalse();
-        verify(resp).setStatus(403);
+    @DisplayName("13 个严格纯读 POST 接口（含编码与矩阵参数写法）：匿名免登录放行")
+    void readOnlyPostEndpointsPassAnonymously() throws Exception {
+        SecurityContext member = new SecurityContext("alice", "MEMBER");
+        List<String> readOnlyPosts = List.of(
+                "/api/log/query",
+                "/api/vector-search/v2",
+                "/api/search/semantic/v2",
+                "/api/merge-analysis/diff",
+                "/api/prompts/extract-variables",
+                "/api/prompts/my_key/render",
+                "/api/chat/_list",
+                "/api/impact/analyze",
+                "/api/impact/testcases",
+                "/api/impact/risk",
+                "/api/impact/batch",
+                "/api/ops/analysis/impact",
+                "/api/ops/logs/download",
+                "/api/log/quer%79",
+                "/api/vector-search;x=1/v2"
+        );
+        for (String uri : readOnlyPosts) {
+            assertThat(interceptor.preHandle(request("POST", uri, null), response(), new Object()))
+                    .as("anon POST " + uri).isTrue();
+            assertThat(interceptor.preHandle(request("POST", uri, member), response(), new Object()))
+                    .as("member POST " + uri).isTrue();
+        }
     }
 
     @Test
-    @DisplayName("workflow POST 管理员：放行")
-    void workflowPostAdminPasses() throws Exception {
-        HttpServletRequest req = request("POST", "/api/workflow/start",
-                new SecurityContext("root", "ADMIN"));
-        HttpServletResponse resp = response();
+    @DisplayName("依赖身份/配置的只读 GET（/api/team/**、/api/settings/**，含编码写法）：匿名 401，已登录成员 200")
+    void loginRequiredReadGetsBlockAnonymousAndAllowMember() throws Exception {
+        SecurityContext member = new SecurityContext("alice", "MEMBER");
+        for (String uri : List.of(
+                "/api/team/projects",
+                "/api/team/projects;x=1",
+                "/api/team/project%73",
+                "/api/team/projects/p1/paths/resolve",
+                "/api/team/bind",
+                "/api/settings/config",
+                "/api/settings/proxy",
+                "/api/settings;x=1/config",
+                "/api/setting%73/config"
+        )) {
+            HttpServletResponse unauth = response();
+            assertThat(interceptor.preHandle(request("GET", uri, null), unauth, new Object()))
+                    .as("anon GET " + uri).isFalse();
+            verify(unauth).setStatus(401);
 
-        assertThat(interceptor.preHandle(req, resp, new Object())).isTrue();
+            assertThat(interceptor.preHandle(request("GET", uri, member), response(), new Object()))
+                    .as("member GET " + uri).isTrue();
+        }
     }
 
     @Test
-    @DisplayName("workflow OPTIONS 预检：放行（浏览器预检不携带 token）")
-    void workflowOptionsPasses() throws Exception {
-        HttpServletRequest req = request("OPTIONS", "/api/workflow/start", null);
-        HttpServletResponse resp = response();
+    @DisplayName("写操作、外部探活与算力生成 POST（含畸形多段路径）：匿名 401，成员 403，管理员放行")
+    void writeAndLlmPostEndpointsRequireAdmin() throws Exception {
+        SecurityContext member = new SecurityContext("alice", "MEMBER");
+        SecurityContext admin = new SecurityContext("root", "ADMIN");
+        for (String uri : List.of(
+                "/api/projects",
+                "/api/workflow/start",
+                "/api/v2/workflow/start",
+                "/api/v2/log/analyze",
+                "/api/knowledge-graph/test-suggestions",
+                "/api/v2/knowledge-graph/refactor-suggestions",
+                "/api/chat/ram",
+                "/api/prompts/a/b/render",
+                "/api/prompts//render",
+                "/api/workbench/intranet/test-connection/codehub"
+        )) {
+            HttpServletResponse unauth = response();
+            assertThat(interceptor.preHandle(request("POST", uri, null), unauth, new Object()))
+                    .as("anon POST " + uri).isFalse();
+            verify(unauth).setStatus(401);
 
-        assertThat(interceptor.preHandle(req, resp, new Object())).isTrue();
+            HttpServletResponse forbidden = response();
+            assertThat(interceptor.preHandle(request("POST", uri, member), forbidden, new Object()))
+                    .as("member POST " + uri).isFalse();
+            verify(forbidden).setStatus(403);
+
+            assertThat(interceptor.preHandle(request("POST", uri, admin), response(), new Object()))
+                    .as("admin POST " + uri).isTrue();
+        }
     }
 
     @Test
-    @DisplayName("非豁免 GET 未登录：401（v6.0 T1.4 读接口登录可见）")
-    void nonWorkflowGetUnauthenticatedReturns401() throws Exception {
-        HttpServletRequest req = request("GET", "/api/search/semantic", null);
-        HttpServletResponse resp = response();
-
-        assertThat(interceptor.preHandle(req, resp, new Object())).isFalse();
-        verify(resp).setStatus(401);
-    }
-
-    @Test
-    @DisplayName("健康检查 GET：匿名放行（前端重启探测）")
-    void healthGetAnonymousPasses() throws Exception {
-        HttpServletRequest req = request("GET", "/api/ram/health", null);
-        HttpServletResponse resp = response();
-
-        assertThat(interceptor.preHandle(req, resp, new Object())).isTrue();
-    }
-
-    @Test
-    @DisplayName("普通 GET 已登录（非管理员）：放行（读操作只要求登录）")
-    void generalGetAuthenticatedNonAdminPasses() throws Exception {
-        HttpServletRequest req = request("GET", "/api/search/semantic",
-                new SecurityContext("alice", "USER"));
-        HttpServletResponse resp = response();
-
-        assertThat(interceptor.preHandle(req, resp, new Object())).isTrue();
-    }
-
-    @Test
-    @DisplayName("非 workflow 的 POST 未登录：仍 401（零回归）")
-    void nonWorkflowPostUnauthenticatedStill401() throws Exception {
-        HttpServletRequest req = request("POST", "/api/projects", null);
-        HttpServletResponse resp = response();
-
-        boolean allowed = interceptor.preHandle(req, resp, new Object());
-
-        assertThat(allowed).isFalse();
-        verify(resp).setStatus(401);
-    }
-
-    // ───────── 规则里的路径按路由解析口径匹配（v6.0：/api/%75sers 曾绕过「/api/users 的 GET 需要 ADMIN」） ─────────
-
-    @Test
-    @DisplayName("/api/users 的 GET 需要 ADMIN：带路径参数或百分号编码的写法同样 403")
+    @DisplayName("/api/users 的 GET 需要 ADMIN：匿名 401，成员任何写法 403，管理员 200")
     void usersGetRequiresAdminOnEverySpelling() throws Exception {
         for (String uri : List.of("/api/users", "/api/users;x=1", "/api/%75sers", "/api/use%72s", "/api/users/7")) {
-            HttpServletResponse resp = response();
+            HttpServletResponse unauth = response();
+            assertThat(interceptor.preHandle(request("GET", uri, null), unauth, new Object()))
+                    .as("anon " + uri).isFalse();
+            verify(unauth).setStatus(401);
 
-            assertThat(interceptor.preHandle(request("GET", uri, new SecurityContext("alice", "MEMBER")), resp, new Object()))
-                    .as(uri).isFalse();
-            verify(resp).setStatus(403);
+            HttpServletResponse forbidden = response();
+            assertThat(interceptor.preHandle(request("GET", uri, new SecurityContext("alice", "MEMBER")), forbidden, new Object()))
+                    .as("member " + uri).isFalse();
+            verify(forbidden).setStatus(403);
         }
         for (String uri : List.of("/api/users", "/api/users;x=1", "/api/%75sers")) {
             assertThat(interceptor.preHandle(request("GET", uri, new SecurityContext("root", "ADMIN")), response(), new Object()))
-                    .as(uri).isTrue();
+                    .as("admin " + uri).isTrue();
         }
     }
 
     @Test
-    @DisplayName("健康检查的编码写法：匿名照常放行（路由解码后就是 /api/ram/health）；其它接口的编码写法照常要登录")
-    void healthSpellingStaysAnonymousAndOthersStayLoginRequired() throws Exception {
-        assertThat(interceptor.preHandle(request("GET", "/api/ram/healt%68", null), response(), new Object())).isTrue();
+    @DisplayName("带写副作用的 GET：保存快照（persist!=false）与 /api/git/commits 匿名 401、成员 403、管理员 200；persist=false 匿名放行")
+    void writeSideEffectGetsRequireAdminAndReadOnlyReportIsAnonymous() throws Exception {
+        SecurityContext member = new SecurityContext("alice", "MEMBER");
+        SecurityContext admin = new SecurityContext("root", "ADMIN");
 
-        for (String uri : List.of("/api/search/history", "/api/search/history;x=1", "/api/search/histor%79", "/api/workbench/items")) {
-            HttpServletResponse resp = response();
+        for (String persist : new String[]{null, "true", "TRUE"}) {
+            MockHttpServletRequest anonReq = new MockHttpServletRequest("GET", "/api/architecture-diagnosis/report");
+            if (persist != null) anonReq.setParameter("persist", persist);
+            HttpServletResponse unauth = response();
+            assertThat(interceptor.preHandle(anonReq, unauth, new Object())).as("anon persist=" + persist).isFalse();
+            verify(unauth).setStatus(401);
 
-            assertThat(interceptor.preHandle(request("GET", uri, null), resp, new Object())).as(uri).isFalse();
-            verify(resp).setStatus(401);
+            MockHttpServletRequest memberReq = new MockHttpServletRequest("GET", "/api/architecture-diagnosis/report");
+            if (persist != null) memberReq.setParameter("persist", persist);
+            memberReq.setAttribute(SecurityContext.ATTR_NAME, member);
+            HttpServletResponse forbidden = response();
+            assertThat(interceptor.preHandle(memberReq, forbidden, new Object())).as("member persist=" + persist).isFalse();
+            verify(forbidden).setStatus(403);
+
+            MockHttpServletRequest adminReq = new MockHttpServletRequest("GET", "/api/architecture-diagnosis/report");
+            if (persist != null) adminReq.setParameter("persist", persist);
+            adminReq.setAttribute(SecurityContext.ATTR_NAME, admin);
+            assertThat(interceptor.preHandle(adminReq, response(), new Object())).as("admin persist=" + persist).isTrue();
+        }
+
+        // 显式 persist=false 是纯实时只读，匿名免登录即可访问
+        MockHttpServletRequest anonReadReport = new MockHttpServletRequest("GET", "/api/architecture-diagnosis/report");
+        anonReadReport.setParameter("persist", "false");
+        assertThat(interceptor.preHandle(anonReadReport, response(), new Object())).isTrue();
+
+        for (String uri : List.of("/api/git/commits", "/api/git/commit%73", "/api/git;x=1/commits")) {
+            HttpServletResponse unauth = response();
+            assertThat(interceptor.preHandle(request("GET", uri, null), unauth, new Object())).as("anon " + uri).isFalse();
+            verify(unauth).setStatus(401);
+
+            HttpServletResponse forbidden = response();
+            assertThat(interceptor.preHandle(request("GET", uri, member), forbidden, new Object())).as("member " + uri).isFalse();
+            verify(forbidden).setStatus(403);
+
+            assertThat(interceptor.preHandle(request("GET", uri, admin), response(), new Object())).as("admin " + uri).isTrue();
         }
     }
 
@@ -183,42 +242,8 @@ class AdminOnlyInterceptorTest {
         for (String uri : List.of("/api/team/projects", "/api/team/projects/7", "/api/team/projects/7/members/../roles",
                 "/api/team/projects;x=1", "/api/team/bind/other")) {
             HttpServletResponse resp = response();
-
             assertThat(interceptor.preHandle(request("POST", uri, member), resp, new Object())).as(uri).isFalse();
             verify(resp).setStatus(403);
         }
-    }
-
-    // ───────── v2 工作流路由（/api/v2/workflow/**）与 v1 采用同一套规则 ─────────
-
-    @Test
-    @DisplayName("v2 workflow GET 未登录：401 且拦截")
-    void v2WorkflowGetUnauthenticatedReturns401() throws Exception {
-        HttpServletRequest req = request("GET", "/api/v2/workflow/sessions/s1/stream", null);
-        HttpServletResponse resp = response();
-
-        assertThat(interceptor.preHandle(req, resp, new Object())).isFalse();
-        verify(resp).setStatus(401);
-    }
-
-    @Test
-    @DisplayName("v2 workflow GET 已登录（非管理员）：放行")
-    void v2WorkflowGetAuthenticatedNonAdminPasses() throws Exception {
-        HttpServletRequest req = request("GET", "/api/v2/workflow/sessions/s1/report",
-                new SecurityContext("alice", "USER"));
-        HttpServletResponse resp = response();
-
-        assertThat(interceptor.preHandle(req, resp, new Object())).isTrue();
-    }
-
-    @Test
-    @DisplayName("v2 workflow POST 已登录但非管理员：403")
-    void v2WorkflowPostNonAdminReturns403() throws Exception {
-        HttpServletRequest req = request("POST", "/api/v2/workflow/start",
-                new SecurityContext("alice", "USER"));
-        HttpServletResponse resp = response();
-
-        assertThat(interceptor.preHandle(req, resp, new Object())).isFalse();
-        verify(resp).setStatus(403);
     }
 }

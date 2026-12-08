@@ -3,10 +3,12 @@ import { ref, onMounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { getDiff, startMergeAnalysis, type ImageContent } from '@/api/merge-analysis'
+import { useAuthStore } from '@/stores/auth'
 import type { DiffResult } from '@/types/merge-analysis'
 
 const route = useRoute()
 const router = useRouter()
+const authStore = useAuthStore()
 
 const projectPath = route.query.projectPath as string
 const sourceBranch = route.query.sourceBranch as string
@@ -68,7 +70,11 @@ async function handleStartAnalysis() {
 }
 
 function handleBack() {
-  router.push({ name: 'MergeAnalysisInput', query: { projectPath, sourceBranch, targetBranch } })
+  if (authStore.isAdmin) {
+    router.push({ name: 'MergeAnalysisInput', query: { projectPath, sourceBranch, targetBranch } })
+  } else {
+    router.push({ name: 'MergeAnalysisSessions' })
+  }
 }
 
 onMounted(async () => {
@@ -149,7 +155,7 @@ onMounted(async () => {
 
       <div class="action-bar">
         <el-button @click="handleBack">上一步</el-button>
-        <el-button type="primary" :loading="starting" @click="handleStartAnalysis">
+        <el-button v-write type="primary" :loading="starting" @click="handleStartAnalysis">
           开始分析
         </el-button>
       </div>

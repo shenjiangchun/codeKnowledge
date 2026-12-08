@@ -11,9 +11,11 @@ import lombok.extern.slf4j.Slf4j;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.stream.Stream;
 
 /**
  * 架构深度分析的 ReAct 节点：装配方式与契约都来自统一声明（{@code arch-review}），
@@ -75,14 +77,15 @@ public class PiReActAgentNode extends com.huawei.hisi.workflow.nodes.ArchReActAg
         }
 
         String systemPrompt = piSystemPrompt(diagrams, projectPaths);
-        // 全量证据包落盘、只把索引清单送进上下文：细节由 agent 按需用工具拉取（上下文超限的根治手段）
-        String fullEvidenceFile = archiveFullEvidence(workdir, sessionId, evidencePack);
+        // 全量证据包落盘到工具数据目录（~/.hisi-devtool/arch-evidence/），不污染被分析代码仓库；
+        // 报告与完整证据包本体仍持久化在 SQLite（agent_session / agent_event），此文件仅用于供 pi 按需 read 回看
+        String fullEvidenceFile = archiveFullEvidence(sessionId, evidencePack);
         String userPrompt = userPrompt(evidencePack, List.of(), fullEvidenceFile);
         sink.emit("pi 会话启动：按只读清单查证中…");
 
         AgentRegistry.ReactAgent agent = AgentRegistry.agent(AGENT_KEY).orElseThrow();
         ReActSession.Result result = session.run(agent, sessionId, workdir, systemPrompt, userPrompt,
-                event -> reportEvent(event, sink), cancelRegistry::isCurrentCancelled, null);
+                event -> reportEvent(event, sink), cancelRegistry::isCurrentCancelled);
 
         if (result.json() == null) {
             if ("已取消".equals(result.note())) {
@@ -131,18 +134,53 @@ public class PiReActAgentNode extends com.huawei.hisi.workflow.nodes.ArchReActAg
         return value instanceof Number n ? n.longValue() : 0L;
     }
 
-    /** 全量证据包落盘（项目目录 .hisi-devtool/arch-evidence/），返回绝对路径供 read 工具回看。 */
-    private String archiveFullEvidence(Path workdir, String sessionId, Map<?, ?> evidencePack) {
+    /** 工具自身数据目录下的架构证据包临时归档目录（不写入被分析项目目录）。 */
+    static final int MAX_ARCHIVED_EVIDENCE_FILES = 50;
+
+    static Path defaultArchiveDir() {
+        return Path.of(System.getProperty("user.home"), ".hisi-devtool", "arch-evidence");
+    }
+
+    /** 全量证据包落盘到工具自身数据目录（~/.hisi-devtool/arch-evidence/），返回绝对路径供 pi 的 read 工具回看。 */
+    private String archiveFullEvidence(String sessionId, Map<?, ?> evidencePack) {
+        return archiveFullEvidence(defaultArchiveDir(), sessionId, evidencePack, MAX_ARCHIVED_EVIDENCE_FILES);
+    }
+
+    static String archiveFullEvidence(Path dir, String sessionId, Map<?, ?> evidencePack, int maxKeep) {
         try {
-            Path dir = workdir.resolve(".hisi-devtool").resolve("arch-evidence");
             Files.createDirectories(dir);
             Path file = dir.resolve(sessionId + ".json");
             Files.writeString(file, new com.fasterxml.jackson.databind.ObjectMapper()
                     .writerWithDefaultPrettyPrinter().writeValueAsString(evidencePack));
+            pruneOldArchives(dir, maxKeep);
             return file.toAbsolutePath().toString();
         } catch (Exception e) {
             log.warn("[PiReActAgentNode] 证据包落盘失败(不影响分析,清单仍可用): {}", e.getMessage());
             return null;
+        }
+    }
+
+    /** 仅保留最近 maxKeep 份临时证据包，避免工具数据目录无限膨胀。 */
+    static void pruneOldArchives(Path dir, int maxKeep) {
+        if (maxKeep <= 0 || !Files.isDirectory(dir)) {
+            return;
+        }
+        try (Stream<Path> stream = Files.list(dir)) {
+            List<Path> jsonFiles = stream
+                    .filter(p -> Files.isRegularFile(p) && p.getFileName().toString().endsWith(".json"))
+                    .sorted(Comparator.comparingLong((Path p) -> {
+                        try {
+                            return Files.getLastModifiedTime(p).toMillis();
+                        } catch (Exception e) {
+                            return 0L;
+                        }
+                    }).reversed())
+                    .toList();
+            for (int i = maxKeep; i < jsonFiles.size(); i++) {
+                Files.deleteIfExists(jsonFiles.get(i));
+            }
+        } catch (Exception e) {
+            log.debug("[PiReActAgentNode] 清理过期证据包失败(忽略): {}", e.getMessage());
         }
     }
 

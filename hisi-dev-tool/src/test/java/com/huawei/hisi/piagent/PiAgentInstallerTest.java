@@ -32,23 +32,16 @@ class PiAgentInstallerTest {
     Path dir;
 
     @Test
-    @DisplayName("只读配置的 MCP 条目只有 type 与 url：绝不带令牌请求头（pi 解析不到会让整个服务连不上）")
-    void readOnlyMcpEntryNeverCarriesTheTokenHeader() {
-        Map<String, Object> entry = PiAgentInstaller.inprocServerEntry("http://localhost:8080/mcp", false);
+    @DisplayName("进程内 MCP 条目只有 type 与 url：绝不带令牌请求头或环境变量引用")
+    void inprocMcpEntryNeverCarriesTokenHeader() {
+        Map<String, Object> entry = PiAgentInstaller.inprocServerEntry("http://localhost:8080/mcp");
 
         assertThat(entry.keySet()).containsExactlyInAnyOrder("type", "url");
         assertThat(entry.get("url")).isEqualTo("http://localhost:8080/mcp");
-        assertThat(entry.toString()).as("只读流不带令牌，任何环境变量引用都会让 MCP 服务连接失败")
-                .doesNotContain("${");
-    }
-
-    @Test
-    @DisplayName("带令牌的配置目录：MCP 条目带令牌请求头的环境变量引用，磁盘上不出现真实令牌")
-    void actMcpEntryCarriesOnlyATokenReference() {
-        Map<String, Object> entry = PiAgentInstaller.inprocServerEntry("http://localhost:8080/mcp", true);
-
-        assertThat(entry.keySet()).containsExactlyInAnyOrder("type", "url", "headers");
-        assertThat(entry.get("headers")).isEqualTo(Map.of("X-Scope-Token", "${HISI_SCOPE_TOKEN}"));
+        assertThat(entry.toString()).as("无用户令牌管道，任何环境变量引用都会让 MCP 服务连接失败")
+                .doesNotContain("${")
+                .doesNotContain("X-Scope-Token")
+                .doesNotContain("HISI_SCOPE_TOKEN");
     }
 
     @Test

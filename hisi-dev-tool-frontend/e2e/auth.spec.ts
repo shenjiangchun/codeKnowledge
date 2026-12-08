@@ -2,9 +2,10 @@ import { test, expect } from '@playwright/test'
 import { e2ePassword, E2E_USERNAME } from './helpers/credentials'
 
 /**
- * 认证 E2E（当前契约）：
+ * 认证 E2E（当前契约 — 2026-12-08 按读写语义分级，纯读类业务接口匿名免登录）：
  * - 登录对话框：正确凭据成功、错误口令报错、不存在用户报错；
- * - 未登录访问受保护接口 → 401。
+ * - 纯读业务接口（GET + 严格纯读 POST）匿名可达（200）；
+ * - 受保护接口（/api/team/**、/api/settings/**、/api/users/**、带写副作用 GET、写操作）未登录 → 401。
  * 串行执行，避免并行 worker 互相干扰 localStorage。
  */
 test.describe.configure({ mode: 'serial' })
@@ -86,9 +87,33 @@ test.describe('认证', () => {
     await expect(dialog).toBeVisible()
   })
 
-  test('未登录访问受保护接口 → 401', async ({ request }) => {
-    // 实测受保护的读接口：工作流定义（KG 的 tasks/status 匿名返回空列表，不在此断言）
-    const response = await request.get('http://localhost:8080/api/v2/workflow/definitions')
-    expect(response.status()).toBe(401)
+  test('纯读业务接口匿名可达，受保护接口未登录 → 401', async ({ request }) => {
+    // 纯读业务 GET 与严格纯读 POST 匿名免登录可达
+    for (const url of [
+      'http://localhost:8080/api/v2/workflow/definitions',
+      'http://localhost:8080/api/projects/list',
+    ]) {
+      const resp = await request.get(url)
+      expect(resp.status(), `匿名纯读 GET ${url}`).toBe(200)
+    }
+    const purePost = await request.post('http://localhost:8080/api/prompts/extract-variables', {
+      data: { template: 'hello #{name}' },
+    })
+    expect(purePost.status(), '匿名纯读 POST /api/prompts/extract-variables').toBe(200)
+
+    // 团队/配置/用户管理读、带写副作用 GET、写接口未登录均返回 401
+    for (const url of [
+      'http://localhost:8080/api/team/projects',
+      'http://localhost:8080/api/settings/config',
+      'http://localhost:8080/api/users',
+      'http://localhost:8080/api/git/commits?path=.',
+    ]) {
+      const resp = await request.get(url)
+      expect(resp.status(), `未登录受保护 GET ${url}`).toBe(401)
+    }
+    const writeResp = await request.post('http://localhost:8080/api/ram/sessions', {
+      data: { rawInput: 'anon-check' },
+    })
+    expect(writeResp.status(), '未登录写接口 POST /api/ram/sessions').toBe(401)
   })
 })

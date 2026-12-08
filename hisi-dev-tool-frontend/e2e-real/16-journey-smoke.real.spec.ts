@@ -65,7 +65,7 @@ test('旧路径重定向到现路径', async ({ page, request }) => {
   }
 })
 
-test('未登录：页面框架可打开，第一个接口 401 后弹出登录框；侧栏没有「用户管理」', async ({ page }) => {
+test('未登录：纯读业务页免登录可浏览无 401，访问受保护配置页触发 401 并弹出登录框；侧栏没有「用户管理」', async ({ page }) => {
   await page.addInitScript(
     ([projects]) => {
       localStorage.removeItem('hisi-token')
@@ -75,12 +75,19 @@ test('未登录：页面框架可打开，第一个接口 401 后弹出登录框
   )
   const unauthorized: string[] = []
   page.on('response', (r) => { if (r.status() === 401) unauthorized.push(new URL(r.url()).pathname) })
+
+  // 纯读业务页 /workbench 匿名免登录正常加载，不触发 401、不强弹登录框
   await page.goto('/workbench')
-  await expect(page.getByRole('dialog', { name: '登录 / 注册' }), '未登录时应弹出登录框').toBeVisible({ timeout: 20_000 })
-  expect(unauthorized.length, '未登录的读请求应被后端拒绝').toBeGreaterThan(0)
+  await settle(page)
+  expect(unauthorized, '匿名访问纯读页 /workbench 不应出现 401').toEqual([])
+  await expect(page.getByRole('dialog', { name: '登录 / 注册' })).toHaveCount(0)
   await expect(page.locator('.app-sidebar').getByText('用户管理')).toHaveCount(0)
-  // 顶栏有「登录」入口（登录框里也有一个「登录」按钮，取顶栏那个）
   await expect(page.locator('.app-header').getByRole('button', { name: '登录' }).first()).toBeVisible()
+
+  // 访问需要登录态的系统配置页 /settings 时，受保护接口返回 401 并弹出登录框
+  await page.goto('/settings')
+  await expect(page.getByRole('dialog', { name: '登录 / 注册' }), '未登录访问受保护页 /settings 应弹出登录框').toBeVisible({ timeout: 20_000 })
+  expect(unauthorized.some((p) => p.startsWith('/api/settings/')), `应收到 /api/settings/* 401，实际: ${unauthorized.join(',')}`).toBeTruthy()
 })
 
 test('没选项目：代码图谱 / 架构诊断入口导回项目管理并提示', async ({ page, request }) => {

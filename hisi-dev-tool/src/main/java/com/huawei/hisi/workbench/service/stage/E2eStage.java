@@ -112,6 +112,13 @@ public class E2eStage implements StageHandler {
     @Value("${workbench.fix.e2e.merge-analysis.timeout-seconds:240}")
     int maTimeoutSeconds = 240;
 
+    /**
+     * 是否启用修复前基线对照（Spec 用例修复前预采 + 合入分析失败入口按需基线核验）。
+     * 避免被分析项目本身的既有 500 接口误杀本次修复，并在报告里明确给出修复前→修复后状态对照。
+     */
+    @Value("${workbench.fix.e2e.baseline:true}")
+    boolean baselineEnabled = true;
+
     @Override
     public String key() {
         return "e2e";
@@ -124,11 +131,10 @@ public class E2eStage implements StageHandler {
         List<Map<String, Object>> apiCases = TestsStage.testCases(spec, "api");
         List<Map<String, Object>> e2eCases = TestsStage.testCases(spec, "e2e");
         // 项目里没有 @SpringBootApplication 启动类时，「启动服务做接口验证」物理上无法执行：
-        // 与配置里关掉 start-service 等同，这一阶段只验证构建。不是失败——Spec 提示词同样告知过模型
-        // 「没有启动类、不要依赖容器」，Spec 不写 api/e2e 用例是符合约定的。
+        // 用局部变量而非改写单例字段 serviceE2e，避免污染同进程后续修复运行！
         boolean projectStartable = CommandRunner.hasSpringBootApplication(worktree);
-        if (!projectStartable) {
-            serviceE2e = false;
+        boolean runServiceE2e = this.serviceE2e && projectStartable;
+        if (this.serviceE2e && !projectStartable) {
             ctx.log("项目没有 @SpringBootApplication 启动类，E2E 阶段只验证构建，不启动服务");
         }
 
@@ -152,7 +158,7 @@ public class E2eStage implements StageHandler {
         // 失败/超时交模型兜底做影响分析，任何情况都不拖垮运行）
         List<Map<String, Object>> mergeCases = List.of();
         Map<String, Object> mergeInfo = Map.of();
-        if (serviceE2e && mergeAnalysis) {
+        if (runServiceE2e && mergeAnalysis) {
             MergePoints merge = mergeAnalysisTestPoints(ctx, worktree);
             mergeCases = merge.cases();
             mergeInfo = merge.info();
@@ -174,7 +180,7 @@ public class E2eStage implements StageHandler {
         steps.add("用例：api " + apiCasesAll.size() + " 条，e2e " + e2eCases.size() + " 条");
 
         // 双空才失败：Spec 与合入分析都没有可执行的测试点（关闭服务启动时 Spec 本来就不要求用例，见 SpecStage）
-        if (serviceE2e && apiCasesAll.isEmpty() && e2eCases.isEmpty()) {
+        if (runServiceE2e && apiCasesAll.isEmpty() && e2eCases.isEmpty()) {
             output.put("steps", steps);
             output.put("passed", false);
             output.put("reason", "Spec 未定义 api/e2e 用例，合入分析也没有算出可执行的测试点");
@@ -183,7 +189,7 @@ public class E2eStage implements StageHandler {
             return StageOutcome.failed("Spec 未定义 api/e2e 用例且合入分析没有可执行测试点，全链路 E2E 无从执行");
         }
 
-        if (!serviceE2e) {
+        if (!runServiceE2e) {
             // 不启动服务做接口验证（配置关闭，或项目没有 @SpringBootApplication 启动类）：这一阶段只验证构建与前端 E2E，
             // 并如实写明没有启动服务
             steps.add(projectStartable
@@ -211,8 +217,8 @@ public class E2eStage implements StageHandler {
         String sessionId = "wb-e2e-" + ctx.run().getId();
         AtomicReference<TargetProcessInfo> infoRef = new AtomicReference<>();
         AtomicReference<String> statusRef = new AtomicReference<>("LAUNCHING");
-        boolean allPassed = false;
-        String failure = "服务启动失败";
+        List<Map<String, Object>> apiResults = null;
+        boolean frontendOk = true;
         try {
             String startFailure = startService(worktree, sessionId, infoRef, statusRef, ctx);
             if (startFailure != null) {
@@ -232,14 +238,12 @@ public class E2eStage implements StageHandler {
             steps.add("健康检查：" + health);
             ctx.log(steps.get(steps.size() - 1));
 
-            List<Map<String, Object>> apiResults = runApiCases(apiCasesAll, port, worktree, ctx);
+            apiResults = runApiCases(apiCasesAll, port, worktree, ctx);
             long apiPassed = apiResults.stream().filter(r -> Boolean.TRUE.equals(r.get("passed"))).count();
-            boolean apiOk = apiPassed == apiResults.size();
             steps.add("API 用例：" + apiResults.size() + " 条，通过 " + apiPassed);
             output.put("apiResults", apiResults);
 
             Map<String, Object> frontend = runFrontendE2e(worktree, e2eCases, ctx);
-            boolean frontendOk;
             if (frontend == null) {
                 // 没跑就是没跑：Spec 定义了前端用例而项目没有 Playwright 套件时，不能算通过
                 frontendOk = e2eCases.isEmpty();
@@ -252,13 +256,21 @@ public class E2eStage implements StageHandler {
                 steps.add("前端 E2E：" + frontend.get("summary"));
                 output.put("frontendE2e", frontend);
             }
-
-            allPassed = apiOk && frontendOk;
-            failure = describeFailures(apiResults, frontendOk);
         } finally {
             processManager.shutdown(sessionId);
             steps.add("停止服务");
         }
+
+        // 6. 修复前基线对照（Spec 预采结果 + 合入分析失败入口按需懒核验）
+        E2eBaselineComparison.Report comparison = evaluateWithBaseline(ctx, apiCases, apiCasesAll, apiResults);
+        output.put("comparison", comparison.rows());
+        output.put("comparisonSummary", comparison.summary());
+        steps.add("基线对照：" + comparison.summaryLine());
+        ctx.log("基线对照：" + comparison.summaryLine());
+
+        boolean apiOk = comparison.allNonBlockingPassed();
+        boolean allPassed = apiOk && frontendOk;
+        String failure = describeComparisonFailures(comparison, frontendOk);
 
         output.put("steps", steps);
         output.put("passed", allPassed);
@@ -562,28 +574,216 @@ public class E2eStage implements StageHandler {
         return new MergePoints(cases, info);
     }
 
-    /** Spec 用例 ∪ 合入分析测试点：同「动词 + 路径」的 Spec 用例优先（它带了模型定的通过标准）。 */
+    /** Spec 用例 ∪ 合入分析测试点：同「动词 + 路径」的 Spec 用例优先（它带了模型定的通过标准），并打上 source 标签。 */
     static List<Map<String, Object>> unionApiCases(List<Map<String, Object>> apiCases,
                                                    List<Map<String, Object>> mergeCases) {
-        if (mergeCases.isEmpty()) {
-            return apiCases;
-        }
         Set<String> specKeys = new LinkedHashSet<>();
+        List<Map<String, Object>> out = new ArrayList<>();
         for (Map<String, Object> testCase : apiCases) {
+            Map<String, Object> copy = new LinkedHashMap<>(testCase);
+            copy.putIfAbsent("source", "spec");
+            out.add(copy);
             String[] request = SpecStage.parseRequest(String.valueOf(testCase.getOrDefault("target", "")));
             if (request != null) {
                 specKeys.add(request[0] + " " + request[1]);
             }
         }
-        List<Map<String, Object>> out = new ArrayList<>(apiCases);
+        if (mergeCases == null || mergeCases.isEmpty()) {
+            return out;
+        }
         for (Map<String, Object> mergeCase : mergeCases) {
             String[] request = SpecStage.parseRequest(String.valueOf(mergeCase.getOrDefault("target", "")));
             if (request != null && specKeys.contains(request[0] + " " + request[1])) {
                 continue;
             }
-            out.add(mergeCase);
+            Map<String, Object> copy = new LinkedHashMap<>(mergeCase);
+            copy.put("source", "merge-analysis");
+            out.add(copy);
         }
         return out;
+    }
+
+    // ──────────────────────────── 修复前基线采集与对照 ────────────────────────────
+
+    record BaselineProbe(boolean ok, String status, List<Map<String, Object>> apiResults, String note) {}
+
+    /**
+     * 在 DevelopStage 刚建完干净 worktree（纯 baseBranch 代码、尚未改任何文件）时调用一次，
+     * 采集 Spec 里 api 用例的修复前基线并持久化到 {@code baseline} CHECKPOINT，供后续所有重试轮次复用。
+     * 绝不抛出异常阻断开发阶段：即使基线自身构建/启动失败也仅记录原因。
+     */
+    public Map<String, Object> captureSpecBaseline(Path cleanWorktree, StageContext ctx) {
+        if (!baselineEnabled || !this.serviceE2e) {
+            return Map.of();
+        }
+        if (!CommandRunner.hasSpringBootApplication(cleanWorktree)) {
+            return Map.of();
+        }
+        List<Map<String, Object>> specApiCases = unionApiCases(
+                TestsStage.testCases(ctx.artifact("spec"), "api"), List.of());
+        Map<String, Object> baseline = new LinkedHashMap<>();
+        baseline.put("baseBranch", nz(ctx.run().getBaseBranch(), ""));
+        baseline.put("baseCommit", gitRevParseHead(cleanWorktree));
+        if (specApiCases.isEmpty()) {
+            baseline.put("status", "SKIPPED");
+            baseline.put("note", "Spec 未定义 api 用例，跳过修复前 Spec 基线采集");
+            baseline.put("apiResults", List.of());
+            ctx.publish("baseline", baseline);
+            return baseline;
+        }
+        ctx.log("开始采集修复前基线（Spec API 用例 " + specApiCases.size() + " 条，分支 " + baseline.get("baseBranch") + "）");
+        BaselineProbe probe = executeCasesOnDirectory(cleanWorktree, "wb-e2e-base-" + ctx.run().getId(), specApiCases, ctx, "基线");
+        baseline.put("status", probe.status());
+        baseline.put("apiResults", probe.apiResults());
+        if (probe.note() != null && !probe.note().isBlank()) {
+            baseline.put("note", probe.note());
+        }
+        ctx.publish("baseline", baseline);
+        ctx.log("修复前基线采集结束：" + probe.status()
+                + (probe.ok() ? "（" + probe.apiResults().size() + " 条）" : " — " + nz(probe.note(), "")));
+        return baseline;
+    }
+
+    /**
+     * 对照修复后结果与修复前基线；若合入分析新发现的非 Spec 入口出现失败且尚未有基线记录，
+     * 按需基于 baseBranch 临时只读 worktree 懒核验一次，区分「既有故障」与「本次引入回归」。
+     */
+    E2eBaselineComparison.Report evaluateWithBaseline(StageContext ctx,
+                                                      List<Map<String, Object>> specApiCases,
+                                                      List<Map<String, Object>> apiCasesAll,
+                                                      List<Map<String, Object>> afterResults) {
+        Map<String, Object> baselineArtifact = new LinkedHashMap<>(ctx.artifact("baseline"));
+        Map<String, Map<String, Object>> baselineByKey = E2eBaselineComparison.indexBaselineResults(baselineArtifact);
+        Set<String> specKeys = E2eBaselineComparison.caseKeysOf(specApiCases);
+        String baselineStatus = baselineArtifact.isEmpty() ? "NONE" : String.valueOf(baselineArtifact.getOrDefault("status", "NONE"));
+        String baselineNote = baselineArtifact.get("note") == null ? null : String.valueOf(baselineArtifact.get("note"));
+
+        // 找出修复后失败、且尚无基线记录的非 Spec（合入分析）用例，按需做一次懒基线核验
+        Map<String, Map<String, Object>> caseByKey = new LinkedHashMap<>();
+        for (Map<String, Object> tc : apiCasesAll) {
+            caseByKey.put(E2eBaselineComparison.caseKey(tc), tc);
+        }
+        List<Map<String, Object>> missingFailedMergeCases = new ArrayList<>();
+        for (Map<String, Object> r : afterResults) {
+            if (Boolean.TRUE.equals(r.get("passed"))) {
+                continue;
+            }
+            String key = E2eBaselineComparison.caseKey(r);
+            if (specKeys.contains(key) || "spec".equals(r.get("source")) || baselineByKey.containsKey(key)) {
+                continue;
+            }
+            Map<String, Object> tc = caseByKey.get(key);
+            if (tc != null) {
+                missingFailedMergeCases.add(tc);
+            }
+        }
+
+        if (!missingFailedMergeCases.isEmpty() && baselineEnabled) {
+            String baseRef = nz(baselineArtifact.get("baseCommit") == null ? null : String.valueOf(baselineArtifact.get("baseCommit")),
+                    ctx.run().getBaseBranch());
+            String projectPath = ctx.item() == null ? null : ctx.item().getProjectPath();
+            if (baseRef != null && !baseRef.isBlank() && projectPath != null && !projectPath.isBlank()) {
+                ctx.log("合入分析有 " + missingFailedMergeCases.size() + " 条入口失败且无基线记录，按需在基线 "
+                        + baseRef + " 上核验是否为既有故障");
+                BaselineProbe lazy = probeLazyBaseline(Path.of(projectPath), baseRef, missingFailedMergeCases, ctx);
+                if (lazy.ok()) {
+                    for (Map<String, Object> br : lazy.apiResults()) {
+                        String k = E2eBaselineComparison.caseKey(br);
+                        if (!k.isEmpty()) {
+                            baselineByKey.put(k, br);
+                        }
+                    }
+                    baselineArtifact.put("status", "CAPTURED");
+                    baselineArtifact.put("baseBranch", nz(ctx.run().getBaseBranch(), ""));
+                    baselineArtifact.put("baseCommit", baseRef);
+                    baselineArtifact.put("apiResults", new ArrayList<>(baselineByKey.values()));
+                    ctx.publish("baseline", baselineArtifact);
+                    baselineStatus = "CAPTURED";
+                } else if (lazy.note() != null && !lazy.note().isBlank()) {
+                    baselineNote = baselineNote == null ? lazy.note() : baselineNote + "；" + lazy.note();
+                }
+            }
+        }
+
+        return E2eBaselineComparison.compare(afterResults, baselineByKey, specKeys, baselineStatus, baselineNote);
+    }
+
+    /** 基于 baseRef 建临时 detached worktree 跑基线核验，结束时无条件清理临时 worktree。 */
+    BaselineProbe probeLazyBaseline(Path repoRoot, String baseRef,
+                                    List<Map<String, Object>> casesToProbe, StageContext ctx) {
+        Path tmpDir = Path.of(System.getProperty("java.io.tmpdir"),
+                "wb-baseline-" + ctx.run().getId() + "-" + UUID.randomUUID().toString().substring(0, 8));
+        boolean added = false;
+        try {
+            CommandRunner.Result add = runner.run(repoRoot,
+                    List.of("git", "worktree", "add", "--detach", tmpDir.toAbsolutePath().toString(), baseRef),
+                    line -> {}, 2, TimeUnit.MINUTES, null, null);
+            if (!add.ok()) {
+                return new BaselineProbe(false, "WORKTREE_FAILED", List.of(),
+                        "创建临时基线 worktree 失败：" + tail(add.output(), 300));
+            }
+            added = true;
+            return executeCasesOnDirectory(tmpDir, "wb-e2e-lazybase-" + ctx.run().getId(), casesToProbe, ctx, "合入基线");
+        } catch (Exception e) {
+            return new BaselineProbe(false, "ERROR", List.of(), "基线核验异常：" + e.getMessage());
+        } finally {
+            if (added) {
+                try {
+                    runner.run(repoRoot, List.of("git", "worktree", "remove", "--force", tmpDir.toAbsolutePath().toString()),
+                            line -> {}, 1, TimeUnit.MINUTES, null, null);
+                } catch (Exception ignored) {}
+            }
+            deleteQuietly(tmpDir);
+        }
+    }
+
+    /** 在指定目录上执行「构建 → 启服 → 健康检查 → API 用例 → 停服」，供基线采集与懒核验复用。 */
+    BaselineProbe executeCasesOnDirectory(Path dir, String sessionId,
+                                          List<Map<String, Object>> cases, StageContext ctx, String label) {
+        CommandRunner.Result build = build(dir, ctx);
+        if (!build.ok()) {
+            return new BaselineProbe(false, "BUILD_FAILED", List.of(), label + "构建失败");
+        }
+        AtomicReference<TargetProcessInfo> infoRef = new AtomicReference<>();
+        AtomicReference<String> statusRef = new AtomicReference<>("LAUNCHING");
+        try {
+            String startFailure = startService(dir, sessionId, infoRef, statusRef, ctx);
+            if (startFailure != null) {
+                return new BaselineProbe(false, "START_FAILED", List.of(), label + "服务启动失败：" + tail(startFailure, 300));
+            }
+            int port = infoRef.get().getTargetPort();
+            String health = healthCheck(port);
+            if (health == null) {
+                return new BaselineProbe(false, "HEALTH_FAILED", List.of(), label + "服务健康检查超时");
+            }
+            List<Map<String, Object>> results = runApiCases(cases, port, dir, ctx);
+            return new BaselineProbe(true, "CAPTURED", results, null);
+        } finally {
+            processManager.shutdown(sessionId);
+        }
+    }
+
+    private String gitRevParseHead(Path dir) {
+        try {
+            CommandRunner.Result r = runner.run(dir, List.of("git", "rev-parse", "HEAD"),
+                    line -> {}, 30, TimeUnit.SECONDS, null, null);
+            return r.ok() ? r.output().trim() : "";
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    private static void deleteQuietly(Path dir) {
+        if (dir == null || !Files.exists(dir)) {
+            return;
+        }
+        try (Stream<Path> walk = Files.walk(dir)) {
+            walk.sorted(java.util.Comparator.reverseOrder()).forEach(p -> {
+                try {
+                    Files.deleteIfExists(p);
+                } catch (IOException ignored) {}
+            });
+        } catch (IOException ignored) {}
     }
 
     private static String simpleName(String className) {
@@ -1058,6 +1258,9 @@ public class E2eStage implements StageHandler {
             String verify = String.valueOf(testCase.getOrDefault("verify", ""));
             Map<String, Object> result = new LinkedHashMap<>();
             result.put("name", name);
+            if (testCase.get("source") != null) {
+                result.put("source", testCase.get("source"));
+            }
             results.add(result);
 
             String[] request = SpecStage.parseRequest(String.valueOf(testCase.getOrDefault("target", "")));
@@ -1141,13 +1344,21 @@ public class E2eStage implements StageHandler {
                 "exitCode", result.exitCode(), "outputTail", tail(result.output(), 4000));
     }
 
-    private static String describeFailures(List<Map<String, Object>> apiResults, boolean frontendOk) {
+    private static String describeComparisonFailures(E2eBaselineComparison.Report comparison, boolean frontendOk) {
         List<String> parts = new ArrayList<>();
-        for (Map<String, Object> result : apiResults) {
-            if (Boolean.FALSE.equals(result.get("passed"))) {
-                parts.add(result.get("name") + "（" + result.getOrDefault("error", "期望 " + result.get("expected")
-                        + "，实际 " + result.get("status")) + "）");
-            }
+        for (Map<String, Object> row : comparison.blockingRows()) {
+            String verdict = String.valueOf(row.getOrDefault("verdict", ""));
+            String label = switch (verdict) {
+                case E2eBaselineComparison.VERDICT_REGRESSION -> "回归退化";
+                case E2eBaselineComparison.VERDICT_STILL_FAILING -> "仍未修复";
+                default -> "失败";
+            };
+            String detail = row.get("afterError") != null
+                    ? String.valueOf(row.get("afterError"))
+                    : (row.get("beforeStatus") != null
+                            ? "基线 " + row.get("beforeStatus") + " → 修复后 " + row.get("afterStatus") + "，期望 " + row.get("expected")
+                            : "期望 " + row.get("expected") + "，实际 " + row.get("afterStatus"));
+            parts.add(row.get("name") + " [" + label + "]（" + detail + "）");
         }
         if (!frontendOk) {
             parts.add("前端 E2E 存在失败用例");

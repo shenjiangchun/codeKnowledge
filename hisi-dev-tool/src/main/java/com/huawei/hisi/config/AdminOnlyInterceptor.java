@@ -10,9 +10,30 @@ import org.springframework.http.MediaType;
 import org.springframework.stereotype.Component;
 import org.springframework.web.servlet.HandlerInterceptor;
 
+import java.util.Set;
+
 @Slf4j
 @Component
 public class AdminOnlyInterceptor implements HandlerInterceptor {
+
+    /**
+     * 严格纯读的 POST 接口白名单（按读写语义而非 HTTP 方法区分权限，匿名免登录 200）：
+     * 只查询/检索/纯内存计算，不写库、不写盘、不触发长任务、不发起外部探活、不消耗 LLM 生成。
+     */
+    static final Set<String> READ_ONLY_POST_PATHS = Set.of(
+            "/api/log/query",
+            "/api/vector-search/v2",
+            "/api/search/semantic/v2",
+            "/api/merge-analysis/diff",
+            "/api/prompts/extract-variables",
+            "/api/chat/_list",
+            "/api/impact/analyze",
+            "/api/impact/testcases",
+            "/api/impact/risk",
+            "/api/impact/batch",
+            "/api/ops/analysis/impact",
+            "/api/ops/logs/download"
+    );
 
     private final ObjectMapper objectMapper = new ObjectMapper();
 
@@ -29,33 +50,24 @@ public class AdminOnlyInterceptor implements HandlerInterceptor {
             return true;
         }
 
+        // 2026-12-08 用户拍板：接口按读写语义区分，纯读类业务接口匿名免登录（普通业务 GET 与 13 个严格纯读 POST）。
+        // 团队身份读（/api/team/**）、系统配置读（/api/settings/**）、敏感管理读（/api/users/**）、
+        // 带写副作用 GET（保存快照 persist!=false、/api/git/commits）与全部写操作均落到下方登录与角色闸。
+        if (isAnonymousReadOnlyOperation(request, method, uri)) {
+            return true;
+        }
+
         SecurityContext ctx = (SecurityContext) request.getAttribute(SecurityContext.ATTR_NAME);
 
-        // /api/workflow/**、/api/v2/workflow/** 与 /api/workbench/** 的全部端点（含 GET 流式/报告读取）要求登录：
-        // 未携带有效 token 返回 401
-        if ((uri.startsWith("/api/workflow/") || uri.startsWith("/api/v2/workflow/")
-                || uri.startsWith("/api/workbench/")) && ctx == null) {
-            writeError(response, HttpStatus.UNAUTHORIZED, 401, "请先登录后再执行此操作");
-            return false;
-        }
-
-        // GET 请求：登录可见（v6.0 T1.4）。匿名放行仅限健康检查；
-        // /api/users/** 的 GET 仍要求 ADMIN（历史口径，落到下方统一检查）。
-        if ("GET".equals(method)) {
-            if (uri.startsWith("/api/users")) {
-                // fall through 到 ADMIN 检查
-            } else if (ctx == null && !uri.equals("/api/ram/health")) {
-                writeError(response, HttpStatus.UNAUTHORIZED, 401, "请先登录后再执行此操作");
-                return false;
-            } else {
-                return true;
-            }
-        }
-
-        // POST/PUT/DELETE 及 /api/users/** 的 GET — 检查 ADMIN 权限
+        // 需要身份上下文或写权限的接口：未登录统一返回 401
         if (ctx == null) {
             writeError(response, HttpStatus.UNAUTHORIZED, 401, "请先登录后再执行此操作");
             return false;
+        }
+
+        // 依赖登录身份的团队/配置只读 GET（/api/team/**、/api/settings/**）：任意已登录成员放行，具体项目归属由控制器裁决
+        if ("GET".equals(method) && isLoginRequiredReadGet(uri)) {
+            return true;
         }
 
         // v6.0 team-platform：项目成员管理写操作（/api/team/projects/{id}/members）登录即可进入，
@@ -66,7 +78,7 @@ public class AdminOnlyInterceptor implements HandlerInterceptor {
 
         // v6.0 team-platform：multica 账号绑定（POST /api/team/bind）登录即可进入，
         // 由 TeamBindingController 裁决（首次绑定自服务；换绑/解绑需 ADMIN）
-        if (uri.equals("/api/team/bind") && "POST".equals(method)) {
+        if ("/api/team/bind".equals(uri) && "POST".equals(method)) {
             return true;
         }
 
@@ -76,6 +88,64 @@ public class AdminOnlyInterceptor implements HandlerInterceptor {
         }
 
         return true;
+    }
+
+    /**
+     * 判断请求是否属于「纯读业务操作」（匿名免登录、免角色鉴权）。
+     */
+    static boolean isAnonymousReadOnlyOperation(HttpServletRequest request, String method, String uri) {
+        if ("GET".equals(method)) {
+            return !isAdminOnlyGet(request, uri) && !isLoginRequiredReadGet(uri);
+        }
+        if ("POST".equals(method)) {
+            return isReadOnlyPostPath(uri);
+        }
+        return false;
+    }
+
+    /**
+     * 虽为只读 GET 但依赖登录身份或涉及系统配置，不匿名暴露（未登录 401，已登录成员 200）。
+     */
+    private static boolean isLoginRequiredReadGet(String uri) {
+        // 团队项目注册表、路径翻译层（需按调用者校验 projectId 成员归属）、multica 绑定状态
+        if (uri.equals("/api/team") || uri.startsWith("/api/team/")) {
+            return true;
+        }
+        // 系统配置与代理设置（不匿名暴露）
+        return uri.equals("/api/settings") || uri.startsWith("/api/settings/");
+    }
+
+    /**
+     * 需要 ADMIN 权限的 GET 接口：敏感用户管理读 + 带写副作用的 GET（未登录 401，非管理员 403）。
+     */
+    private static boolean isAdminOnlyGet(HttpServletRequest request, String uri) {
+        // 敏感管理读：用户列表/用户详情仅管理员
+        if (uri.equals("/api/users") || uri.startsWith("/api/users/")) {
+            return true;
+        }
+        // 带写副作用的 GET：执行 git.fetch() 改写本地 .git/refs/remotes
+        if (uri.equals("/api/git/commits")) {
+            return true;
+        }
+        // 带写副作用的 GET：persist 默认为 true，向 SQLite 写入架构快照；仅显式 persist=false 为纯读
+        if (uri.equals("/api/architecture-diagnosis/report")) {
+            String persist = request.getParameter("persist");
+            return !"false".equalsIgnoreCase(persist);
+        }
+        return false;
+    }
+
+    static boolean isReadOnlyPostPath(String uri) {
+        if (READ_ONLY_POST_PATHS.contains(uri)) {
+            return true;
+        }
+        // POST /api/prompts/{key}/render（单段 key，纯内存模板渲染）
+        if (uri.startsWith("/api/prompts/") && uri.endsWith("/render")
+                && uri.length() > "/api/prompts/".length() + "/render".length()) {
+            String middle = uri.substring("/api/prompts/".length(), uri.length() - "/render".length());
+            return !middle.isEmpty() && !middle.contains("/");
+        }
+        return false;
     }
 
     private void writeError(HttpServletResponse response, HttpStatus status, int code, String message)

@@ -4,16 +4,21 @@
  * 布局采用选定的原型 C「清零指挥台」：总览 → 项目×来源 → 待办表格（批量）→ 修复流水线；
  * 单条待办的决策上下文用原型 A 的右侧抽屉（为什么重要 → 证据 → 建议 → 自动修复）。
  */
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onActivated, onMounted, onUnmounted, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { Monitor, Refresh, VideoPlay } from '@element-plus/icons-vue'
 import { workbenchApi } from '@/api/workbench'
+import { useAuthStore } from '@/stores/auth'
 import { useWorkbenchStore } from '@/stores/workbench'
 import type { WorkbenchItem, WorkbenchFixRun } from '@/types/workbench'
 import SparkLine from './components/SparkLine.vue'
 import ItemDetail from './components/ItemDetail.vue'
 import RunMonitor from './components/RunMonitor.vue'
 
+const route = useRoute()
+const router = useRouter()
+const authStore = useAuthStore()
 const store = useWorkbenchStore()
 const loading = ref(false)
 const syncing = ref(false)
@@ -173,19 +178,68 @@ function itemOf(run: WorkbenchFixRun) {
 
 function openMonitor(item: WorkbenchItem | undefined, run?: WorkbenchFixRun) {
   const target = run ?? (item?.currentRunId ? runs.value.find(r => r.id === item.currentRunId) : undefined)
-  // 找不到待办就不打开：监视器要用待办的标题和位置，传 undefined 会让整个页面渲染失败
+  const runId = target?.id ?? item?.currentRunId
+  // 找不到待办就不打开：监视器要用待办的标题和位置，传 undefined 会让整个页面渲染失败；
+  // 较早清零的待办其 currentRunId 可能已滚出 runs 列表，直接传 runId 让 RunMonitor 自行拉 runDetail
   const owner = item ?? (target ? itemOf(target) : undefined)
-  if (!target || !owner) return
-  monitor.value = { runId: target.id, item: owner }
+  if (!runId || !owner) return
+  monitor.value = { runId, item: owner }
+}
+
+/**
+ * 处理从日志报告详情页（经 store.pendingHandoff）或深链（?itemId=...&autofix=1）跳到工作台的衔接动作。
+ * 若带 query 进来，先转存到 store 再 replace 回纯 /workbench，让唯一的 keep-alive 实例消费，避免组件切走丢失弹窗状态。
+ */
+let handlingHandoff = false
+async function handlePendingHandoff() {
+  if (handlingHandoff) return
+  const qItemId = Number(route.query.itemId)
+  if (Number.isFinite(qItemId) && qItemId > 0) {
+    store.setPendingHandoff(qItemId, route.query.autofix === '1')
+    await router.replace({ path: '/workbench' })
+    return
+  }
+  const handoff = store.consumePendingHandoff()
+  if (!handoff) return
+  handlingHandoff = true
+  try {
+    // 强制刷新：报告页可能刚刚调过 workbenchApi.sync() 新增待办
+    await load(true)
+    const target = items.value.find(i => i.id === handoff.itemId)
+    if (!target) return
+    const existingRun = target.currentRunId ? runs.value.find(r => r.id === target.currentRunId) : undefined
+    const canStart = target.status === 'NEW' || target.status === 'FAILED'
+    if (handoff.autofix && authStore.isAdmin && canStart && existingRun?.status !== 'QUEUED') {
+      await autofix(target)
+      const latest = items.value.find(i => i.id === handoff.itemId)
+      if (latest) openMonitor(latest)
+    } else if (existingRun || target.currentRunId) {
+      openMonitor(target, existingRun)
+    } else {
+      openDetail(target)
+    }
+  } finally {
+    handlingHandoff = false
+  }
 }
 
 // 有运行在途时定时刷新列表与总览：流水线条和待办状态跟着变（确认、完成、失败），不用手动点刷新
 let pollTimer: ReturnType<typeof setInterval> | undefined
-onMounted(() => {
-  load()
+onMounted(async () => {
+  if (store.pendingHandoff || route.query.itemId) {
+    await handlePendingHandoff()
+  } else {
+    await load()
+  }
   pollTimer = setInterval(() => {
     if (activeRuns.value.length) store.load(true)
   }, 5000)
+})
+onActivated(() => {
+  if (store.pendingHandoff || route.query.itemId) handlePendingHandoff()
+})
+watch(() => store.pendingHandoff, (val) => {
+  if (val && route.path === '/workbench') handlePendingHandoff()
 })
 onUnmounted(() => clearInterval(pollTimer))
 </script>

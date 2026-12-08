@@ -102,4 +102,19 @@ test('技术债看板聚合待办，自动修复流在监视器里确认方案�
   // 8 个阶段全部完成
   await expect(monitor.locator('.mo-tl li')).toHaveCount(8)
   await expect(monitor.locator('.mo-tl li.done')).toHaveCount(8)
+
+  // 验证 E2E 修复前基线对照产物（baseline checkpoint + e2e.comparison + 页面对照表）
+  const detail = await api(request, await loginToken(request), 'GET', `/api/workbench/runs/${run.id}`)
+  const checkpoints = detail.body?.data?.checkpoints ?? {}
+  expect(checkpoints.baseline, '应已采集修复前基线 checkpoint').toBeTruthy()
+  expect(Array.isArray(checkpoints.e2e?.comparison), 'E2E 产物应包含基线对照表 comparison').toBe(true)
+  expect(checkpoints.e2e?.comparisonSummary, 'E2E 产物应包含基线对照汇总 comparisonSummary').toBeTruthy()
+  test.info().annotations.push({
+    type: 'e2e-baseline',
+    description: `baseline=${checkpoints.baseline?.status ?? '?'} summary=${JSON.stringify(checkpoints.e2e?.comparisonSummary)}`,
+  })
+  // 点开第 7 个阶段（E2E）确认页面渲染基线对照表
+  await monitor.locator('.mo-tl li').nth(6).click()
+  await expect(monitor).toContainText('基线对照（修复前 vs 修复后）')
+  await monitor.screenshot({ path: test.info().outputPath('03-e2e-baseline.png') })
 })

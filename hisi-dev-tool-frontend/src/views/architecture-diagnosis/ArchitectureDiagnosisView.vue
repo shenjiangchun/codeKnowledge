@@ -22,10 +22,10 @@
             <el-button type="primary" :loading="loading" :disabled="!hasProject" class="generate-btn" @click="generateReport(false)">
               {{ report ? '刷新报告' : '生成报告' }}
             </el-button>
-            <el-button type="primary" :loading="loading" :disabled="!report || viewingSnapshot" @click="saveSnapshot">
+            <el-button v-write type="primary" :loading="loading" :disabled="!report || viewingSnapshot" @click="saveSnapshot">
               保存快照
             </el-button>
-            <el-button v-write :disabled="!report" @click="exportMarkdown">
+            <el-button :disabled="!report" @click="exportMarkdown">
               导出 Markdown
             </el-button>
             <el-button v-write type="primary" plain :loading="deepRunning" :disabled="!hasProject" @click="startDeepAnalysis">

@@ -2,6 +2,7 @@ package com.huawei.hisi.piagent.context;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.huawei.hisi.piagent.ModelCapabilityResolver;
 import com.huawei.hisi.piagent.PiAgentProperties;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -108,15 +109,30 @@ class PromptBudgetTest {
     }
 
     @Test
-    @DisplayName("没有可压缩的结构：原文落盘，只保留放得下的开头，并如实说明")
-    void plainTextThatCannotBeCompactedKeepsOnlyTheHead() throws Exception {
-        String user = "x".repeat(9000);
+    @DisplayName("没有可压缩的结构：原文落盘，保留首尾关键内容（不丢末尾输出指令），并如实说明")
+    void plainTextThatCannotBeCompactedKeepsHeadAndTail() throws Exception {
+        String user = "HEAD_PART " + "x".repeat(8800) + " TAIL_JSON_INSTRUCTION";
         PromptBudget.Fitted fitted = new PromptBudget(config(1000)).fit(sessionDir, "", user);
 
         assertThat(fitted.report().compacted()).isTrue();
         assertThat(fitted.report().structured()).isFalse();
-        assertThat(fitted.userPrompt()).startsWith("xxxx").contains("只保留了开头").contains("完整原文");
+        assertThat(fitted.userPrompt()).startsWith("HEAD_PART").contains("TAIL_JSON_INSTRUCTION")
+                .contains("已保留首尾关键内容").contains("完整原文");
         assertThat(Files.readString(fitted.report().fullPromptFile())).isEqualTo(user);
+    }
+
+    @Test
+    @DisplayName("小上下文模型：PromptBudget 按探测到的模型窗口自动收紧有效输入上限")
+    void smallModelWindowTightensPromptBudget() {
+        ModelCapabilityResolver.Capabilities small = new ModelCapabilityResolver.Capabilities(8_192, 2_048, "gateway");
+        // 配置了 32000，但模型窗口只有 8192 → 有效上限收紧到 8192 - 2048 - 2048 = 4096
+        PromptBudget budget = new PromptBudget(config(32_000), () -> small);
+        String user = "y".repeat(18_000); // ~6000 tokens，高于 4096、低于 32000
+
+        PromptBudget.Fitted fitted = budget.fit(sessionDir, "", user);
+
+        assertThat(fitted.report().compacted()).isTrue();
+        assertThat(budget.effectiveMaxInputTokens()).isEqualTo(4_096);
     }
 
     @Test

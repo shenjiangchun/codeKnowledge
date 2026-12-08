@@ -185,7 +185,7 @@ const routes: RouteRecordRaw[] = [
     path: '/merge-analysis/diff',
     name: 'MergeAnalysisDiff',
     component: () => import('@/views/merge-analysis/DiffPreviewPage.vue'),
-    meta: { title: 'Diff 预览', requiresAdmin: true }
+    meta: { title: 'Diff 预览' }
   },
   {
     path: '/merge-analysis/result',

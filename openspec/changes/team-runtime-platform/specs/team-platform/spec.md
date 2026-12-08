@@ -16,19 +16,20 @@
 - **THEN** 该成员对本项目获得读/写/触发建图与修复/审批成员的权限
 - **并且** 非本项目成员查询该项目图谱时被拒绝（不落到图查询）
 
-### Requirement: 账号绑定与登录可见
+### Requirement: 账号绑定与按读写语义分级访问
 
-系统 MUST 支持成员将其 multica 账号与 HiSi 账号一次性绑定（提交 multica PAT 核验身份），并 MUST 将页面读接口收成登录可见（除登录/注册/健康检查）。
+系统 MUST 支持成员将其 multica 账号与 HiSi 账号一次性绑定（提交 multica PAT 核验身份），并 MUST 按**读写语义（而非 GET/POST HTTP 方法）**划分接口鉴权边界（2026-12-08 用户拍板修订）：纯读类业务接口（普通业务 GET 及严格纯读 POST 查询/检索/Diff 预览/模板渲染）匿名免登录可达；依赖登录身份或系统配置的只读接口（`/api/team/**`、`/api/settings/**`）要求登录（未登录 401）；敏感管理读（`/api/users/**`）、带写副作用的 GET（保存快照 `persist!=false`、会执行 `git fetch` 的 `/api/git/commits`）与所有写操作要求登录且 ADMIN 角色（未登录 401，非管理员 403）。
 
 #### Scenario: 绑定 multica 账号
 - **WHEN** 成员用 multica PAT 调用绑定接口
 - **THEN** 系统向 multica 核验该 PAT 属主并记录绑定关系（PAT 不落库明文）
 - **并且** 该成员此后以 HiSi 登录态操作时，其运行时登记/同步行为与该 multica 身份关联
 
-#### Scenario: 未登录读被拒
-- **WHEN** 未携带有效 JWT 的请求访问除登录/注册/健康检查外的页面读接口
-- **THEN** 返回 401
-- **并且** `/api/ram/**` 等此前被排除在拦截器之外的路径同样受此约束（写操作另需 ADMIN）
+#### Scenario: 纯读业务接口匿名可达、受保护接口未登录被拒
+- **WHEN** 未携带 JWT 的请求访问纯读类业务 GET 或严格纯读 POST（如 `/api/v2/knowledge-graph/projects`、`POST /api/vector-search/v2`、`POST /api/log/query`、`POST /api/merge-analysis/diff`、`GET /api/architecture-diagnosis/report?persist=false`）
+- **THEN** 请求被放行（不返回 401/403）
+- **WHEN** 未携带有效 JWT 的请求访问 `/api/team/**`、`/api/settings/**`、`/api/users/**`、带写副作用 GET（如 `GET /api/architecture-diagnosis/report?persist=true`、`GET /api/git/commits`）或任何写接口
+- **THEN** 返回 401（其中敏感管理读、带写副作用 GET 与写接口对普通成员返回 403）
 
 ### Requirement: 写操作一律经平台页面与 ADMIN 闸
 
@@ -53,8 +54,8 @@
 - **并且** act_* 等动作工具不可见、不可调用
 
 #### Scenario: 回环全量面不受影响
-- **WHEN** 平台内部分析流从回环地址调用 `/mcp` 并携带会话令牌
-- **THEN** 全量工具（含 act_*）可用，行为与改造前一致
+- **WHEN** 平台内部分析流从回环地址调用 `/mcp`
+- **THEN** 全量分析与观测工具（不含已整体下线的 `act_*`）可用，无用户令牌透传管道
 
 ### Requirement: 路径翻译层
 
@@ -66,9 +67,9 @@
 - **并且** 返回结果中的路径以仓库相对形式回译
 
 #### Scenario: 越权与恶意路径拒绝
-- **WHEN** 请求携带成员不可及的 projectId，或路径含 `..`/绝对路径/未归一化斜杠
-- **THEN** 系统拒绝该请求（不落到图查询）
-- **并且** 大小写变体、反斜杠变体在翻译后指向同一节点（同一文件不产生两个键）
+- **WHEN** 请求携带成员不可及的 projectId，或路径含 `..` 或绝对路径
+- **THEN** 系统在入口拒绝该请求（不落到图查询）
+- **并且** 大小写变体、反斜杠与重复斜杠变体在归一化与目录折叠后指向同一节点（同一文件不产生两个键）
 
 #### Scenario: 图谱缺失路径
 - **WHEN** 翻译后的规范路径在图谱中不存在

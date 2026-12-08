@@ -48,11 +48,11 @@ public class RamChatOrchestrator {
     });
 
     public TurnResult runTurn(long sessionId, String userText, String projectPath) {
-        return runTurn(sessionId, userText, List.of(projectPath), null);
+        return runTurn(sessionId, userText, List.of(projectPath));
     }
 
     public TurnResult runTurn(long sessionId, String userText, List<String> projectPaths) {
-        return runTurn(sessionId, userText, projectPaths, null);
+        return runTurnInternal(sessionId, UUID.randomUUID().toString(), userText, projectPaths);
     }
 
     /**
@@ -61,20 +61,14 @@ public class RamChatOrchestrator {
      * {@code STARTED} status; the actual streaming reaches the client via
      * WebSocket ({@code assistant_delta} / {@code tool_use_*} / {@code checkpoint}).
      *
-     * @param scopeToken 已不起作用：v6.0 T2.3 起 MCP 没有写工具、对话助手纯只读，用户令牌不再交给 pi；
-     *                   参数只为不改调用方而保留
      * @return the freshly assigned {@code turnId} (clients can use it to
      *         correlate incoming WebSocket events)
      */
     public String startTurnAsync(long sessionId, String userText, List<String> projectPaths) {
-        return startTurnAsync(sessionId, userText, projectPaths, null);
-    }
-
-    public String startTurnAsync(long sessionId, String userText, List<String> projectPaths, String scopeToken) {
         String turnId = UUID.randomUUID().toString();
         asyncExecutor.submit(() -> {
             try {
-                runTurnInternal(sessionId, turnId, userText, projectPaths, scopeToken);
+                runTurnInternal(sessionId, turnId, userText, projectPaths);
             } catch (RuntimeException e) {
                 log.error("[RamChatOrchestrator] async runTurn failed sessionId={} turnId={}: {}",
                         sessionId, turnId, e.getMessage(), e);
@@ -92,10 +86,6 @@ public class RamChatOrchestrator {
      * asynchronously.
      */
     public void injectAndContinue(long sessionId, String userContent, List<String> projectPaths) {
-        injectAndContinue(sessionId, userContent, projectPaths, null);
-    }
-
-    public void injectAndContinue(long sessionId, String userContent, List<String> projectPaths, String scopeToken) {
         log.info("[RamChatOrchestrator] inject sessionId={} contentLen={}", sessionId, userContent == null ? 0 : userContent.length());
         var interrupted = turnRegistry.interrupt(sessionId);
         if (interrupted.isPresent()) {
@@ -126,15 +116,11 @@ public class RamChatOrchestrator {
             wsPayload.put("createdAt", ev.getCreatedAt());
             wsHandler.pushEvent(sessionId, wsPayload);
         }
-        asyncExecutor.submit(() -> runTurn(sessionId, userContent, projectPaths, scopeToken));
-    }
-
-    public TurnResult runTurn(long sessionId, String userText, List<String> projectPaths, String scopeToken) {
-        return runTurnInternal(sessionId, UUID.randomUUID().toString(), userText, projectPaths, scopeToken);
+        asyncExecutor.submit(() -> runTurn(sessionId, userContent, projectPaths));
     }
 
     private TurnResult runTurnInternal(long sessionId, String turnId, String userText,
-                                       List<String> projectPaths, String scopeToken) {
+                                       List<String> projectPaths) {
         log.info("[RamChatOrchestrator] start turnId={} sessionId={} userText.len={}",
                 turnId, sessionId, userText.length());
 
@@ -185,9 +171,7 @@ public class RamChatOrchestrator {
                             ctx.systemPrompt(),
                             ctx.userPrompt(),
                             event -> forwardChatEvent(event, sessionId, turnId, partialTextBuf),
-                            () -> !isActive(sessionId, turnId),
-                            // v6.0 T2.3：不再把用户令牌交给 pi——对话助手没有动作工具
-                            null),
+                            () -> !isActive(sessionId, turnId)),
                     asyncExecutor)
                     .orTimeout(timeoutSeconds, TimeUnit.SECONDS)
                     .join();

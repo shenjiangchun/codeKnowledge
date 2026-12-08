@@ -7,10 +7,10 @@
       </div>
     </header>
     <el-tabs v-model="activeTab" type="border-card">
-      <!-- 日志查询与粘贴分析都走 POST（后端要管理员）：成员不出这个页签 -->
-      <el-tab-pane v-if="authStore.isAdmin" label="日志查询" name="query">
+      <!-- 日志查询（POST /api/log/query）为纯读，成员可用；页签内的「粘贴堆栈分析」写操作仅管理员可见 -->
+      <el-tab-pane label="日志查询" name="query">
         <!-- 粘贴堆栈直接分析:不依赖内网日志云,是离开 LogCloud 的用户进入诊断旅程的唯一入口 -->
-        <el-card shadow="never" class="paste-analyze-card">
+        <el-card v-if="authStore.isAdmin" shadow="never" class="paste-analyze-card">
           <template #header>
             <div class="dsl-builder-header">
               <span>粘贴异常堆栈，直接分析根因</span>
@@ -760,12 +760,6 @@ const selectedLog = ref<LogEntry | null>(null)
 
 // ========== Tab 状态 ==========
 const activeTab = ref('query')
-// 成员没有「日志查询」页签；登录态回来后发现当前页签不可见，就退到「分析报告」
-watch([activeTab, () => authStore.initialized, () => authStore.isAdmin], ([tab, ready, admin]) => {
-  if (ready && !admin && tab === 'query') {
-    activeTab.value = 'reports'
-  }
-}, { immediate: true })
 
 // ========== 配置管理 ==========
 const configLoading = ref(false)

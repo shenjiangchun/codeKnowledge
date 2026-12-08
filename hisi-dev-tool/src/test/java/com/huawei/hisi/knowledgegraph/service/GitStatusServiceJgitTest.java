@@ -47,6 +47,26 @@ class GitStatusServiceJgitTest {
     }
 
     @Test
+    @DisplayName("assertClean ignores untracked .hisi-devtool artifacts but rejects user untracked or modified tracked files")
+    void assertClean_syncsOwnArtifactPolicy(@TempDir Path tempDir) throws Exception {
+        try (Git git = Git.init().setDirectory(tempDir.toFile()).call()) {
+            Files.writeString(tempDir.resolve("hello.txt"), "hello");
+            git.add().addFilepattern("hello.txt").call();
+            git.commit().setMessage("init").call();
+
+            Files.createDirectories(tempDir.resolve(".hisi-devtool/arch-evidence"));
+            Files.writeString(tempDir.resolve(".hisi-devtool/arch-evidence/arch-1.json"), "{}");
+            // 只有工具自己的未跟踪产物：不应抛异常
+            service.assertClean(tempDir.toString());
+
+            // 再加一个用户未跟踪文件：必须抛异常
+            Files.writeString(tempDir.resolve("UserNew.java"), "class UserNew {}");
+            assertThatThrownBy(() -> service.assertClean(tempDir.toString()))
+                    .isInstanceOf(WorkingDirDirtyException.class);
+        }
+    }
+
+    @Test
     @DisplayName("getChangedFilesJgit returns changed paths between two commits")
     void getChangedFilesJgit_returnsChangedPaths(@TempDir Path tempDir) throws Exception {
         try (Git git = Git.init().setDirectory(tempDir.toFile()).call()) {

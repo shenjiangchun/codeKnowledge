@@ -6,6 +6,7 @@ import com.huawei.hisi.piagent.PiFlowClient;
 import com.huawei.hisi.workbench.service.StageContext;
 import com.huawei.hisi.workbench.service.exec.CommandRunner;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import java.nio.file.Path;
@@ -41,11 +42,20 @@ public class DevelopStage implements StageHandler {
 
     private final WorktreeService worktreeService;
     private final PiFlowClient piClient;
+    private final E2eStage e2eStage;
     private final CommandRunner runner = new CommandRunner();
 
     public DevelopStage(WorktreeService worktreeService, PiFlowClient piClient) {
+        this(worktreeService, piClient, null);
+    }
+
+    @Autowired
+    public DevelopStage(WorktreeService worktreeService,
+                        PiFlowClient piClient,
+                        @Autowired(required = false) E2eStage e2eStage) {
         this.worktreeService = worktreeService;
         this.piClient = piClient;
+        this.e2eStage = e2eStage;
     }
 
     @Override
@@ -73,6 +83,11 @@ public class DevelopStage implements StageHandler {
             ctx.run().setBranchName(branch);
             ctx.run().setBaseBranch(baseBranch);
             ctx.log("已创建 worktree：" + worktreePath + "（基于 " + baseBranch + "）");
+            // 刚建完干净 worktree（纯 baseBranch 代码、尚未改任何文件）：顺手采一次 Spec API 的修复前基线，
+            // 后续多轮回修与重启恢复直接复用 checkpoint，不重复启动基线服务
+            if (e2eStage != null && ctx.artifact("baseline").isEmpty()) {
+                e2eStage.captureSpecBaseline(Path.of(worktreePath), ctx);
+            }
         }
         Path worktree = Path.of(ctx.run().getWorktreePath());
         List<Map<String, Object>> tasks = mapsOf(ctx.artifact("tasks").get("tasks"));

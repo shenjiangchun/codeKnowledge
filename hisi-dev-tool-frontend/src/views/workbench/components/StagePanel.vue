@@ -20,6 +20,26 @@ const anchors = computed<any[]>(() => {
   const raw = props.output?.anchors
   return Array.isArray(raw) ? raw : []
 })
+const comparisonRows = computed<any[]>(() => {
+  const raw = props.output?.comparison
+  return Array.isArray(raw) ? raw : []
+})
+const verdictMeta: Record<string, { label: string; cls: string }> = {
+  FIXED: { label: '已修复', cls: 'ok' },
+  ALREADY_PASSED: { label: '基线已通过', cls: 'ok' },
+  NEW_PASSED: { label: '新增通过', cls: 'ok' },
+  PRE_EXISTING_FAILURE: { label: '既有故障（不阻断）', cls: 'warn' },
+  REGRESSION: { label: '回归退化', cls: 'bad' },
+  STILL_FAILING: { label: '仍未修复', cls: 'bad' },
+  FAILED_NO_BASELINE: { label: '无基线失败', cls: 'bad' },
+}
+function formatOutcome(status: unknown, error: unknown, passed: unknown): string {
+  if (status != null) return String(status)
+  if (error) return String(error).slice(0, 48)
+  if (passed === true) return '通过'
+  if (passed === false) return '失败'
+  return '-'
+}
 </script>
 
 <template>
@@ -140,19 +160,68 @@ const anchors = computed<any[]>(() => {
           </ul>
         </template>
       </div>
-      <div v-if="output.apiResults?.length" class="sub">API 用例</div>
-      <table v-if="output.apiResults?.length" class="tc">
-        <tbody>
-          <tr v-for="r in output.apiResults" :key="r.name">
-            <td class="tc-type" :class="r.passed ? 'ok' : 'bad'">{{ r.passed ? '✓' : '✗' }}</td>
-            <td>
-              {{ r.name }} <code>{{ r.request }}</code>
-              <template v-if="r.status">→ {{ r.status }}（期望 {{ r.expected }}）</template>
-              <span v-else class="bad"> · {{ r.error }}</span>
-            </td>
-          </tr>
-        </tbody>
-      </table>
+      <template v-if="comparisonRows.length">
+        <div class="sub">
+          基线对照（修复前 vs 修复后）
+          <template v-if="output.comparisonSummary">
+            · 已修复 {{ output.comparisonSummary.fixed ?? 0 }}
+            · 基线已通过 {{ output.comparisonSummary.alreadyPassed ?? 0 }}
+            <template v-if="output.comparisonSummary.newPassed">· 新增通过 {{ output.comparisonSummary.newPassed }}</template>
+            <template v-if="output.comparisonSummary.preExistingFailure">
+              · <span class="warn">既有故障 {{ output.comparisonSummary.preExistingFailure }}（不阻断）</span>
+            </template>
+            <template v-if="output.comparisonSummary.regression">
+              · <span class="bad">回归 {{ output.comparisonSummary.regression }}</span>
+            </template>
+            <template v-if="output.comparisonSummary.stillFailing">
+              · <span class="bad">仍未修复 {{ output.comparisonSummary.stillFailing }}</span>
+            </template>
+          </template>
+        </div>
+        <table class="tc">
+          <thead>
+            <tr>
+              <th>用例</th>
+              <th>修复前（基线）</th>
+              <th>修复后</th>
+              <th>对照结论</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="(r, idx) in comparisonRows" :key="r.request || r.name || idx">
+              <td>
+                {{ r.name }} <code>{{ r.request }}</code>
+                <span class="tc-src">{{ r.source === 'spec' ? 'Spec' : '合入分析' }}</span>
+              </td>
+              <td class="tc-stat" :class="r.beforePassed === true ? 'ok' : r.beforePassed === false ? 'bad' : 'sp-muted'">
+                {{ r.beforePassed == null ? '未采' : formatOutcome(r.beforeStatus, r.beforeError, r.beforePassed) }}
+              </td>
+              <td class="tc-stat" :class="r.afterPassed ? 'ok' : 'bad'">
+                {{ formatOutcome(r.afterStatus, r.afterError, r.afterPassed) }}
+                <span v-if="r.expected" class="sp-muted">（期望 {{ r.expected }}）</span>
+              </td>
+              <td class="tc-type" :class="verdictMeta[r.verdict]?.cls || ''">
+                {{ verdictMeta[r.verdict]?.label ?? r.verdict }}
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </template>
+      <template v-else-if="output.apiResults?.length">
+        <div class="sub">API 用例</div>
+        <table class="tc">
+          <tbody>
+            <tr v-for="r in output.apiResults" :key="r.name">
+              <td class="tc-type" :class="r.passed ? 'ok' : 'bad'">{{ r.passed ? '✓' : '✗' }}</td>
+              <td>
+                {{ r.name }} <code>{{ r.request }}</code>
+                <template v-if="r.status">→ {{ r.status }}（期望 {{ r.expected }}）</template>
+                <span v-else class="bad"> · {{ r.error }}</span>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </template>
       <p v-if="output.frontendE2e" class="sp-line">前端 E2E：{{ output.frontendE2e.summary }}</p>
     </div>
 
@@ -186,10 +255,14 @@ code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fo
 .metrics b { font-size: 16px; }
 .metrics span { color: var(--el-text-color-secondary); font-size: 12px; }
 .tc { width: 100%; border-collapse: collapse; margin-top: 4px; }
+.tc th { text-align: left; padding: 5px 8px; border-bottom: 1px solid var(--el-border-color-lighter); font-size: 12px; color: var(--el-text-color-secondary); font-weight: 500; white-space: nowrap; }
 .tc td { padding: 5px 8px; border-bottom: 1px solid var(--el-fill-color-light); vertical-align: top; }
-.tc-type { white-space: nowrap; color: var(--el-text-color-secondary); font-size: 12px; width: 90px; }
-.tc-type.ok { color: var(--color-success); }
+.tc-stat { white-space: nowrap; }
+.tc-type { white-space: nowrap; color: var(--el-text-color-secondary); font-size: 12px; width: 110px; }
+.tc-type.ok, .tc .ok { color: var(--color-success); }
+.tc-type.warn, .warn { color: var(--el-color-warning); }
 .tc-type.bad { color: var(--color-danger); }
+.tc-src { margin-left: 6px; font-size: 11px; color: var(--el-text-color-secondary); background: var(--el-fill-color-light); padding: 0 5px; border-radius: 3px; }
 .tc-target { font-size: 12px; color: var(--el-text-color-secondary); }
 .tc-verify { font-size: 12px; color: var(--el-text-color-regular); }
 .tasks li { display: flex; gap: 8px; align-items: baseline; }

@@ -45,9 +45,16 @@ public class StageContext {
         events.log(run.getSessionId(), run.getCurrentStage(), message);
     }
 
-    /** 写一份阶段产物，供报告页与后续阶段读取。 */
+    /** 写一份阶段产物，同时同步到当前运行的内存产物表，供报告页、后续阶段与同轮重试即时读取。 */
     public void publish(String stageKey, Map<String, Object> output) {
         events.checkpoint(run.getSessionId(), stageKey, output);
+        if (artifacts != null && output != null) {
+            try {
+                artifacts.put(stageKey, output);
+            } catch (UnsupportedOperationException ignored) {
+                // 仅用于兼容单测传入不可变 Map 的场景
+            }
+        }
     }
 
     public boolean cancelled() {

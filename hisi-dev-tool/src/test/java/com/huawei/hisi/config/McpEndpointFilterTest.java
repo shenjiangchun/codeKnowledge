@@ -5,7 +5,6 @@ import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.huawei.hisi.mcp.McpReadOnlyFaceConfig;
-import com.huawei.hisi.mcp.McpRequestContext;
 import com.huawei.hisi.mcp.McpSourceClassifier;
 import jakarta.servlet.RequestDispatcher;
 import jakarta.servlet.http.HttpServletRequest;
@@ -42,7 +41,6 @@ class McpEndpointFilterTest {
     private static final String INTRANET = "10.1.2.3";
     private static final String PUBLIC = "203.0.113.5";
 
-    private final McpRequestContext requestContext = new McpRequestContext();
     private final ListAppender<ILoggingEvent> appender = new ListAppender<>();
     private final Logger logger = (Logger) LoggerFactory.getLogger(McpEndpointFilter.class);
     /** 转发时传给 RequestDispatcher 的 (请求, 响应)。 */
@@ -55,7 +53,7 @@ class McpEndpointFilterTest {
 
     @BeforeEach
     void setUp() {
-        filter = new McpEndpointFilter(requestContext,
+        filter = new McpEndpointFilter(
                 new McpSourceClassifier(List.of("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7"),
                         List.of("127.0.0.0/8", "::1")),
                 new ObjectMapper());
@@ -110,17 +108,15 @@ class McpEndpointFilterTest {
     }
 
     @Test
-    void loopbackKeepsTheFullFaceAndStillBindsTheToken() throws Exception {
+    void loopbackKeepsTheFullFace() throws Exception {
         MockHttpServletRequest request = request("POST", McpEndpointFilter.FULL_ENDPOINT, LOOPBACK);
         request.addHeader("Mcp-Session-Id", "s1");
-        request.addHeader(McpEndpointFilter.TOKEN_HEADER, "user-token");
-        jsonRpc(request, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"act_start_status\"}}");
+        jsonRpc(request, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"kg_status\"}}");
 
         run(request);
 
         assertSame(request, chain.getRequest(), "回环请求不包装、不转发，原样进全量面");
-        assertEquals("user-token", requestContext.token("s1"));
-        assertEquals(List.of(), auditLines(), "全量面不写审计，行为与改造前一致");
+        assertEquals(List.of(), auditLines(), "全量面不写审计");
     }
 
     @Test
@@ -135,7 +131,6 @@ class McpEndpointFilterTest {
     void intranetIsForwardedToTheReadOnlyEndpointWithAReReadableBody() throws Exception {
         MockHttpServletRequest request = request("POST", McpEndpointFilter.FULL_ENDPOINT, INTRANET);
         request.addHeader("Mcp-Session-Id", "s2");
-        request.addHeader(McpEndpointFilter.TOKEN_HEADER, "should-not-be-bound");
         String body = "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"kg_status\","
                 + "\"arguments\":{\"projectPaths\":[\"D:/p\"]}}}";
         jsonRpc(request, body);
@@ -151,7 +146,6 @@ class McpEndpointFilterTest {
         assertArrayEquals(first, second, "而且可以再读");
         assertEquals(body.length(), forwarded[0].getContentLengthLong());
         assertEquals("application/json", forwarded[0].getContentType());
-        assertNull(requestContext.token("s2"), "内网面不验用户令牌");
         assertEquals(List.of("[McpAudit] face=readonly src=10.1.2.3 session=s2 method=tools/call tool=kg_status"), auditLines());
     }
 
@@ -197,14 +191,12 @@ class McpEndpointFilterTest {
     void loopbackOnTheReadOnlyEndpointOnlyGetsTheReadOnlyFace() throws Exception {
         MockHttpServletRequest request = request("POST", McpReadOnlyFaceConfig.READ_ONLY_ENDPOINT, LOOPBACK);
         request.addHeader("Mcp-Session-Id", "s9");
-        request.addHeader(McpEndpointFilter.TOKEN_HEADER, "tok");
         jsonRpc(request, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}");
 
         run(request);
 
         assertNotNull(chain.getRequest(), "回环直连只读端点：原样进只读服务端，不转回全量面");
         assertNull(forwarded[0]);
-        assertNull(requestContext.token("s9"), "只读面不绑定用户令牌");
         assertEquals(List.of(), auditLines());
     }
 
@@ -286,17 +278,15 @@ class McpEndpointFilterTest {
         assertTrue(auditLines().contains("[McpAudit] face=rejected src=" + PUBLIC + " uri=/mcp;x=1 peer=" + PUBLIC),
                 "拒绝的审计行记的是请求行里的原样 URI: " + auditLines());
 
-        // 回环经 /mcp;x=1 进来：仍按全量面处理，令牌照常按会话绑定
+        // 回环经 /mcp;x=1 进来：仍按全量面处理
         response = new MockHttpServletResponse();
         chain = new MockFilterChain();
         forwarded[0] = null;
         MockHttpServletRequest loopbackVariant = request("POST", "/mcp;x=1", LOOPBACK);
         loopbackVariant.addHeader("Mcp-Session-Id", "s7");
-        loopbackVariant.addHeader(McpEndpointFilter.TOKEN_HEADER, "tok-7");
         run(loopbackVariant);
         assertNotNull(chain.getRequest(), "回环的变体写法照常进全量面");
         assertNull(forwarded[0]);
-        assertEquals("tok-7", requestContext.token("s7"));
     }
 
     @Test

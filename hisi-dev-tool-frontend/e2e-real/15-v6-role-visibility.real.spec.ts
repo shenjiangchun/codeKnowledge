@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test'
 
-import { api, loginToken, openAsMember, openWithToken } from './helpers/real'
+import { api, loginToken, openAsMember, openWithToken, TARGET_PROJECTS } from './helpers/real'
 
 /**
  * v6「成员无法写 … 平台页面按角色隐藏相应操作入口」的页面验收（真实后端 + 真实库，不调模型）。
@@ -112,14 +112,19 @@ test('成员：各页面的具体写入口与「用户管理」入口不可见�
   await expect(page.getByRole('button', { name: /自动修复|批量自动修复|立即聚合/ }), '工作台写入口').toHaveCount(0)
 
   await page.goto('/log-analysis')
-  await expect(page.getByRole('tab', { name: '日志查询' }), '「日志查询」页签（查询走 POST）').toHaveCount(0)
-  await expect(page.getByRole('tab', { name: '分析报告' }), '成员默认落在「分析报告」').toBeVisible()
+  await expect(page.getByRole('tab', { name: '日志查询' }), '「日志查询」页签（纯读 POST 已放行成员）').toBeVisible()
+  await expect(page.locator('.paste-analyze-card'), '「粘贴堆栈分析」写卡片对成员不可见').toHaveCount(0)
+  await expect(page.getByRole('tab', { name: '分析报告' }), '「分析报告」页签照常').toBeVisible()
 
   await page.goto('/knowledge-graph')
-  await expect(page.getByRole('tab', { name: '语义搜索' }), '「语义搜索」页签（检索走 POST）').toHaveCount(0)
-  await expect(page.getByRole('tab', { name: '生成中心' }), '「生成中心」页签').toHaveCount(0)
+  await expect(page.getByRole('tab', { name: '语义搜索' }), '「语义搜索」页签（纯读 POST 已放行成员）').toBeVisible()
+  await expect(page.getByRole('tab', { name: '生成中心' }), '「生成中心」页签仍仅管理员').toHaveCount(0)
   await expect(page.getByRole('tab', { name: '代码理解' }), '「代码理解」页签照常').toBeVisible()
   await expect(page.getByRole('button', { name: /生成向量|全量生成|增量生成|管理分组|术语配置/ }), '图谱页写入口').toHaveCount(0)
+
+  await page.goto('/architecture')
+  await expect(page.getByRole('button', { name: '保存快照' }), '架构页「保存快照」（写操作）对成员不可见').toHaveCount(0)
+  await expect(page.getByRole('button', { name: '导出 Markdown' }), '架构页「导出 Markdown」（纯读）对成员可见').toBeVisible()
 
   await page.goto('/settings')
   await expect(page.getByRole('button', { name: '保存' }), '设置页「保存」').toHaveCount(0)
@@ -199,4 +204,42 @@ test('带 id 的详情页：成员只读可开、写入口不可见；管理员�
     expect(await hiddenByDirective(page), `管理员 ${name} 不应有被隐藏的入口`).toBe(0)
     expect(adminProblems, `管理员 ${name} 运行期错误`).toEqual([])
   }
+})
+
+test('匿名免登录浏览真实复杂只读业务页：数据正常加载、无 401/403/5xx、无写入口、不强弹登录窗', async ({ page }) => {
+  const anonRoutes = [
+    '/workbench', '/project', '/knowledge-graph', '/architecture', '/log-analysis',
+    '/merge-analysis', '/ram', '/ram/status', '/skill-market', '/glossary', '/prompt-config',
+  ]
+  const problems: string[] = []
+  page.on('pageerror', (e) => problems.push(`pageerror: ${e.message}`))
+  page.on('response', (r) => {
+    if (r.status() === 401 || r.status() === 403 || r.status() >= 500) {
+      const url = new URL(r.url())
+      problems.push(`HTTP ${r.status()} ${r.request().method()} ${url.pathname}`)
+    }
+  })
+
+  // 彻底清除登录态，仅写入当前选中项目以便项目相关纯读页直接加载真实数据
+  await page.goto('/workbench')
+  await page.evaluate((projects) => {
+    localStorage.clear()
+    localStorage.setItem('hisi-selected-projects', JSON.stringify(projects))
+  }, TARGET_PROJECTS)
+
+  for (const route of anonRoutes) {
+    await page.goto(route)
+    await settle(page)
+    await expect(page.locator('[data-write]:visible'), `匿名访问 ${route} 不应看到写入口`).toHaveCount(0)
+    await expect(page.getByRole('dialog', { name: /登录/ }), `匿名访问 ${route} 不应强制弹出登录框`).toHaveCount(0)
+  }
+
+  // 在架构诊断页验证匿名也能读到真实实时报告与导出按钮（纯读），而看不到「保存快照」（写操作）
+  await page.goto('/architecture')
+  await settle(page)
+  await expect(page.getByRole('button', { name: '导出 Markdown' }), '匿名可在架构页导出 Markdown').toBeVisible()
+  await expect(page.getByRole('button', { name: '保存快照' }), '匿名不可见保存快照').toHaveCount(0)
+
+  // 匿名访问需要登录的 /settings 仍会触发 401 保护；但上述纯读业务页全程应 0 错误
+  expect(problems, '匿名纯读业务页运行期不应出现 401/403/5xx 或脚本异常').toEqual([])
 })

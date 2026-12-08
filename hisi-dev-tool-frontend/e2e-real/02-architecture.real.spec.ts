@@ -1,18 +1,29 @@
-import { existsSync } from 'node:fs'
+import { existsSync, readdirSync } from 'node:fs'
+import { homedir } from 'node:os'
 import { join } from 'node:path'
 
 import { expect, test } from '@playwright/test'
 
 import { api, loginToken, openAsAdmin, TARGET_NAME, TARGET_PATH } from './helpers/real'
 
+function listJsonFiles(dir: string): string[] {
+  return existsSync(dir) ? readdirSync(dir).filter((f) => f.endsWith('.json')).sort() : []
+}
+
 /**
  * 架构诊断 agent 流（真实后端、真实模型调用）：对 java-spring-test 先生成实时诊断报告，再跑 AI 深度分析，
  * 断言深度分析跑完并给出结构化结果（问题卡片含标题/根因/建议，或明确给出「未发现问题」）；
- * 并断言深度分析跑完后项目仍是「无未提交的更改」（它写进项目的证据包归档是工具自己的产物）。
+ * 并断言深度分析不再往被分析项目写入临时证据包（改落工具数据目录 ~/.hisi-devtool/arch-evidence/），
+ * 项目 Git 状态保持「无未提交的更改」。
  *
  * 被分析项目换成有向量的 java-spring-test（v4.0 后端 0 向量，见 helpers/real.ts）。
  */
 test('架构诊断：对 java-spring-test 生成实时报告并完成 AI 深度分析', async ({ page, request }) => {
+  const projectArchiveDir = join(TARGET_PATH, '.hisi-devtool', 'arch-evidence')
+  const toolArchiveDir = join(homedir(), '.hisi-devtool', 'arch-evidence')
+  const projectArchivesBefore = listJsonFiles(projectArchiveDir)
+  const toolArchivesBefore = new Set(listJsonFiles(toolArchiveDir))
+
   await openAsAdmin(page, request, '/architecture')
 
   // 选中被分析项目（按完整名称精确匹配）
@@ -55,18 +66,19 @@ test('架构诊断：对 java-spring-test 生成实时报告并完成 AI 深度�
   }
   await page.screenshot({ path: test.info().outputPath('architecture-deep-analysis.png'), fullPage: true })
 
-  // 深度分析会把证据包归档进被分析项目目录（.hisi-devtool/arch-evidence/）。那是工具自己的产物，不能让项目
-  // 变成「有未提交的更改」——否则做过一次深度分析的项目就再也建不了图（2026-12-08 全量 E2E 发现并修复）
-  const archived = existsSync(join(TARGET_PATH, '.hisi-devtool', 'arch-evidence'))
+  // 深度分析的临时证据包现在落盘在工具数据目录 ~/.hisi-devtool/arch-evidence/，绝不再往被分析项目目录写文件；
+  // 同时验证被分析项目的 Git 状态保持「无未提交的更改」
+  const projectArchivesAfter = listJsonFiles(projectArchiveDir)
+  const newToolArchives = listJsonFiles(toolArchiveDir).filter((f) => !toolArchivesBefore.has(f))
+  expect(projectArchivesAfter, '深度分析不应往被分析项目 .hisi-devtool/arch-evidence/ 新增文件').toEqual(projectArchivesBefore)
+  expect(newToolArchives.length, '临时证据包应写入工具数据目录 ~/.hisi-devtool/arch-evidence/').toBeGreaterThanOrEqual(1)
   const gitStatus = await api(request, await loginToken(request), 'GET',
     `/api/knowledge-graph/git-status?projectPath=${encodeURIComponent(TARGET_PATH)}`)
   expect(gitStatus.status, '读取项目 Git 状态').toBe(200)
-  expect(gitStatus.body?.hasUncommittedChanges, archived
-    ? '深度分析往项目里写了证据包归档之后，项目不应被判定为「有未提交的更改」'
-    : '项目应无未提交的更改').toBe(false)
+  expect(gitStatus.body?.hasUncommittedChanges, '项目应无未提交的更改').toBe(false)
   test.info().annotations.push({
     type: 'git-status',
-    description: `证据包归档目录${archived ? '已存在' : '不存在（这条断言没被考验到）'}；hasUncommittedChanges=${gitStatus.body?.hasUncommittedChanges}`,
+    description: `工具目录新增归档=${newToolArchives.join(',')}；项目目录未新增；hasUncommittedChanges=${gitStatus.body?.hasUncommittedChanges}`,
   })
   // 这次深度分析的会话 id 记进注解：08（回放历史）要用环境变量 ARCH_HISTORY_HANDLE 指向一条已完成的会话，从这里取。
   // 注意它是 v2 工作流会话的 handle（完整 UUID），不是证据包归档文件名里那个 agent 会话 id（arch-xxxxxxxx-xxx）

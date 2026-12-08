@@ -8,10 +8,10 @@ import { api, BACKEND, loginToken, memberToken, openWithToken, TARGET_PATH } fro
  * v6 团队平台能力的接口级验收（真实后端 8080 + 真实库；不调模型、不建图）。
  * 协议级的细粒度用例（各种写法、重启恢复、PAT 不落库…）在 C:\tmp\hisi_kb\multica-poc\ 的隔离实例脚本里，
  * 这里只确认「真实部署形态下」这几件事成立：
- * - 未登录读 401、健康检查匿名可达（T1.4）
+ * - 按读写语义分级（2026-12-08 拍板）：纯读业务 GET 与严格纯读 POST 匿名可达（200）；
+ *   团队/配置/用户读、带写副作用 GET、外部探活与写操作未登录 401、普通成员写 403（T1.4）
  * - MCP 面：回环是全量面但不含 act_*；非回环来源拿不到全量面；带了管理员令牌也调不到动作工具（T2.2 / T2.3）
  * - 项目注册表 + 路径翻译层在真实库上往返一次（建临时项目，用完删除）（T1.2 / T2.1）
- * - 成员直接调写接口 403、读接口 200（「成员无法写」）
  * - WebSocket 五个端点的握手鉴权在浏览器原生连接下成立（页面里的实时通道靠它，见 03/04 的连接断言）
  */
 
@@ -72,13 +72,47 @@ function lanIp(): string | null {
   return null
 }
 
-test('未登录：读接口 401，健康检查匿名可达', async ({ request }) => {
-  const graph = await request.get(`${BACKEND}/api/v2/knowledge-graph/projects`)
-  expect(graph.status(), '未登录读图谱项目列表').toBe(401)
-  const team = await request.get(`${BACKEND}/api/team/projects`)
-  expect(team.status(), '未登录读项目注册表').toBe(401)
-  const health = await request.get(`${BACKEND}/api/ram/health`)
-  expect(health.status(), '健康检查匿名可达').toBe(200)
+test('未登录：纯读业务 GET 与严格纯读 POST 匿名可达，团队/配置/用户/带写副作用 GET/写操作 401', async ({ request }) => {
+  // 纯读业务 GET 匿名可达
+  for (const path of [
+    '/api/v2/knowledge-graph/projects',
+    '/api/projects/list',
+    '/api/workbench/items',
+    '/api/ram/health',
+    `/api/architecture-diagnosis/report?projectPaths=${encodeURIComponent(TARGET_PATH)}&persist=false`,
+  ]) {
+    const res = await request.get(`${BACKEND}${path}`)
+    expect(res.status(), `匿名纯读 GET ${path}`).toBe(200)
+  }
+
+  // 严格纯读 POST 匿名可达（不返回 401 / 403）
+  const anonVars = await request.post(`${BACKEND}/api/prompts/extract-variables`, { data: { template: 'hello #{name}' } })
+  expect(anonVars.status(), '匿名纯读 POST /api/prompts/extract-variables').toBe(200)
+  const anonChatList = await request.post(`${BACKEND}/api/chat/_list`)
+  expect(anonChatList.status(), '匿名纯读 POST /api/chat/_list').toBe(200)
+  const anonVec = await request.post(`${BACKEND}/api/vector-search/v2`, {
+    data: { query: 'UserController', projectPaths: [TARGET_PATH], topK: 3 },
+  })
+  expect(anonVec.status(), '匿名纯读 POST /api/vector-search/v2').not.toBe(401)
+  expect(anonVec.status(), '匿名纯读 POST /api/vector-search/v2').not.toBe(403)
+
+  // 依赖身份的团队读、系统配置读、敏感管理读、带写副作用 GET 未登录 401
+  for (const path of [
+    '/api/team/projects',
+    '/api/settings/config',
+    '/api/users',
+    `/api/architecture-diagnosis/report?projectPaths=${encodeURIComponent(TARGET_PATH)}&persist=true`,
+    `/api/git/commits?path=${encodeURIComponent(TARGET_PATH)}`,
+  ]) {
+    const res = await request.get(`${BACKEND}${path}`)
+    expect(res.status(), `未登录受保护 GET ${path}`).toBe(401)
+  }
+
+  // 写操作与外部探活 POST 未登录 401
+  const anonWrite = await request.post(`${BACKEND}/api/ram/sessions`, { data: { rawInput: 'anon', projectPath: TARGET_PATH } })
+  expect(anonWrite.status(), '未登录写 POST /api/ram/sessions').toBe(401)
+  const anonProbe = await request.post(`${BACKEND}/api/workbench/intranet/test-connection/codehub`, { data: {} })
+  expect(anonProbe.status(), '未登录外部探活 POST').toBe(401)
 })
 
 test('MCP 面：回环全量但不含 act_*，非回环拿不到全量面，带管理员令牌也调不到动作工具', async ({ request }) => {
@@ -237,4 +271,19 @@ test('成员直接调写接口 403、读接口 200', async ({ request }) => {
 
   expect((await api(request, member, 'GET', '/api/v2/knowledge-graph/projects')).status, '成员可读图谱项目列表').toBe(200)
   expect((await api(request, member, 'GET', '/api/ram/sessions?limit=1')).status, '成员可读需求会话').toBe(200)
+
+  // 按读写语义区分（而非按 GET/POST）：纯读 POST 成员放行，带写副作用 GET 成员 403
+  const extractVars = await api(request, member, 'POST', '/api/prompts/extract-variables', { template: 'hello #{name}' })
+  expect(extractVars.status, '成员可调纯读 POST /api/prompts/extract-variables').toBe(200)
+  const vecSearch = await api(request, member, 'POST', '/api/vector-search/v2', { query: 'UserController', projectPaths: [TARGET_PATH], topK: 3 })
+  expect(vecSearch.status, '成员可调纯读 POST /api/vector-search/v2').not.toBe(403)
+  const chatList = await api(request, member, 'POST', '/api/chat/_list')
+  expect(chatList.status, '成员可调纯读 POST /api/chat/_list').toBe(200)
+
+  const saveSnap = await api(request, member, 'GET', `/api/architecture-diagnosis/report?projectPaths=${encodeURIComponent(TARGET_PATH)}&persist=true`)
+  expect(saveSnap.status, '带写副作用的 GET 保存快照（persist=true）成员应 403').toBe(403)
+  const readReport = await api(request, member, 'GET', `/api/architecture-diagnosis/report?projectPaths=${encodeURIComponent(TARGET_PATH)}&persist=false`)
+  expect(readReport.status, '纯读 GET 架构诊断报告（persist=false）成员应放行').toBe(200)
+  const gitCommits = await api(request, member, 'GET', `/api/git/commits?path=${encodeURIComponent(TARGET_PATH)}`)
+  expect(gitCommits.status, '带 git fetch 副作用的 GET /api/git/commits 成员应 403').toBe(403)
 })

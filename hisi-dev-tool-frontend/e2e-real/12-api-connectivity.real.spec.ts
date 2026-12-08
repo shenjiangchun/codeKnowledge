@@ -98,11 +98,13 @@ test('五项拍板的接口连通性（无算力消耗）', async ({ request }) 
   expect(Array.isArray(running.body?.data), '运行中是数组').toBeTruthy()
 
   // ── 6) 旧终端路径已移除 ──
-  // v6.0 T1.4 之后未登录的读请求先被权限闸挡成 401；带上登录态才看得到「接口不存在」
+  // 纯读 GET 匿名直达路由 → 404；写方法 POST 仍先被权限闸拦成 401；带登录态 GET 同样 404
   for (const gone of ['/ws/terminal', '/api/sessions', '/api/workspace-sessions']) {
-    const anonymous = await request.fetch(`http://localhost:8080${gone}`)
-    expect(anonymous.status(), `${gone} 未登录应是 401（权限闸）`).toBe(401)
+    const anonGet = await request.fetch(`http://localhost:8080${gone}`)
+    expect(anonGet.status(), `${gone} 匿名 GET 应为 404（旧路径已移除）`).toBe(404)
+    const anonPost = await request.fetch(`http://localhost:8080${gone}`, { method: 'POST' })
+    expect(anonPost.status(), `${gone} 匿名 POST 应为 401（写操作先过权限闸）`).toBe(401)
     const resp = await api(request, token, 'GET', gone)
-    expect(resp.status, `${gone} 应已移除（404）`).toBe(404)
+    expect(resp.status, `${gone} 已登录 GET 应为 404`).toBe(404)
   }
 })

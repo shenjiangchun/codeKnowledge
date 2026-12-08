@@ -228,8 +228,8 @@
             <el-button type="primary" @click="router.push('/project')">去项目管理</el-button>
           </el-empty>
         </el-tab-pane>
-        <!-- 语义搜索（POST 检索）与生成中心（AI 生成建议）后端都要管理员：成员不出这两个页签 -->
-        <el-tab-pane v-if="authStore.isAdmin" label="语义搜索" name="semanticSearch">
+        <!-- 语义搜索（POST /api/vector-search/v2）为纯读，成员可用；生成中心（AI 生成建议）仅管理员 -->
+        <el-tab-pane label="语义搜索" name="semanticSearch">
           <SemanticSearchPanel
             v-if="projectPath"
             :project-path="projectPath"
@@ -1098,6 +1098,10 @@ const handleFullGenerate = async () => {
     const status = await knowledgeGraphApi.getGitStatus([projectPath.value])
     const gitStatusData = status as unknown as GitStatus
 
+    if (gitStatusData.checkError) {
+      ElMessage.error(`Git 状态检查失败：${gitStatusData.checkError}`)
+      return
+    }
     if (gitStatusData.hasUncommittedChanges) {
       ElMessage.warning('请先提交代码后再生成知识图谱')
       return
@@ -1117,9 +1121,10 @@ const handleFullGenerate = async () => {
     // 立即刷新状态并开始轮询
     startPolling()
     startVectorPolling()
-  } catch (error) {
+  } catch (error: any) {
     console.error('[KnowledgeGraph] Failed to start generate task:', error)
-    ElMessage.error('启动生成任务失败')
+    const msg = error?.response?.data?.message || error?.message || '启动生成任务失败'
+    ElMessage.error(msg)
   } finally {
     isGenerating.value = false
   }
@@ -1134,6 +1139,10 @@ const handleIncrementalGenerate = async () => {
     const status = await knowledgeGraphApi.getGitStatus([projectPath.value])
     const gitStatusData = status as unknown as GitStatus
 
+    if (gitStatusData.checkError) {
+      ElMessage.error(`Git 状态检查失败：${gitStatusData.checkError}`)
+      return
+    }
     if (gitStatusData.hasUncommittedChanges) {
       ElMessage.warning('请先提交代码后再生成知识图谱')
       return

@@ -7,10 +7,12 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * 「工作目录是否干净」对工具自己写进被分析项目的产物（.hisi-devtool/）的口径。
@@ -83,6 +85,55 @@ class GitStatusServiceCleanTest {
 
         Files.writeString(tempDir.resolve("App.java"), "class App { int changed; }");
         assertThat(service.isWorkingDirectoryClean(tempDir.toString())).isFalse();
+    }
+
+    @Test
+    @DisplayName("git status 非零退出时收紧为不干净，并在 GitStatus.checkError 透出原因（不再静默放行）")
+    void gitStatusNonZeroExit_failClosedWithError(@TempDir Path tempDir) throws Exception {
+        Files.createDirectories(tempDir.resolve(".git"));
+        GitStatusService failingService = new GitStatusService() {
+            @Override
+            CommandResult runGitCommand(String workingDirectory, String... command) {
+                return new CommandResult(128, "fatal: detected dubious ownership in repository");
+            }
+        };
+
+        assertThat(failingService.isWorkingDirectoryClean(tempDir.toString())).isFalse();
+        GitStatus status = failingService.getGitStatus(tempDir.toString());
+        assertThat(status.isClean()).isFalse();
+        assertThat(status.isHasUncommittedChanges()).isFalse();
+        assertThat(status.getCheckError())
+                .contains("退出码 128")
+                .contains("dubious ownership");
+    }
+
+    @Test
+    @DisplayName("git 命令抛 IOException 时收紧为不干净，并在 checkError 透出原因")
+    void gitStatusIoException_failClosedWithError(@TempDir Path tempDir) throws Exception {
+        Files.createDirectories(tempDir.resolve(".git"));
+        GitStatusService brokenService = new GitStatusService() {
+            @Override
+            CommandResult runGitCommand(String workingDirectory, String... command) throws IOException {
+                throw new IOException("git binary missing");
+            }
+        };
+
+        assertThat(brokenService.isWorkingDirectoryClean(tempDir.toString())).isFalse();
+        GitStatus status = brokenService.getGitStatus(tempDir.toString());
+        assertThat(status.isClean()).isFalse();
+        assertThat(status.getCheckError()).contains("git binary missing");
+    }
+
+    @Test
+    @DisplayName("损坏的 .git 目录（真实 git 进程返回非零）不再按干净放行")
+    void brokenGitDir_realProcessFailsClosed(@TempDir Path tempDir) throws Exception {
+        Assumptions.assumeTrue(cliGitAvailable(), "被测方法走 git 命令行，本机没有 git 时跳过");
+        Files.createDirectories(tempDir.resolve(".git"));
+        // 空 .git 目录不是合法仓库，git status 会返回退出码 128
+        assertThat(service.isWorkingDirectoryClean(tempDir.toString())).isFalse();
+        GitStatus status = service.getGitStatus(tempDir.toString());
+        assertThat(status.isClean()).isFalse();
+        assertThat(status.getCheckError()).isNotBlank().contains("退出码");
     }
 
     private static void initRepoWithOneCommit(Path dir) throws Exception {

@@ -81,8 +81,7 @@ public class AgentChatController {
                         config.getSystemPrompt() != null ? config.getSystemPrompt() : "",
                         request.message(),
                         event -> forwardDelta(event, emitter),
-                        () -> false,
-                        null);
+                        () -> false);
                 if (result.note() != null && (result.text() == null || result.text().isBlank())) {
                     emitter.send(SseEmitter.event().name("error").data(result.note()));
                 } else {
