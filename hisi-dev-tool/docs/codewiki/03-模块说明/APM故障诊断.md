@@ -227,7 +227,7 @@ sequenceDiagram
 | GET | `/api/apm/trace/{traceId}` | 按 trace 查看 span 树 |
 | GET | `/api/apm/report/{sessionId}` | 调试报告 |
 | GET | `/api/apm/process-output/{sessionId}` | 进程 stdout，`maxLines` 默认 100 |
-| POST | `/api/apm/dev/register-session` | 开发用：手动注册会话 |
+| POST | `/api/apm/dev/register-session` | 开发用：手动注册会话。属调试钩子，只在 `dev` profile 下开放，其它 profile 一律 404（P0 治理批次收口，此前任何环境都能调用）；开放时仍按写操作要求管理员，缺 `serviceName` 回 HTTP 200 + `code=400` |
 
 ### 6.2 诊断 `/api/apm/diagnose`
 

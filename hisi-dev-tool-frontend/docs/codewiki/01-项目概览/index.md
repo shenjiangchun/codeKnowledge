@@ -48,7 +48,6 @@
 | 图表 | ECharts | `^6.0.0` | 架构总览、DSM、架构诊断 |
 | 图 | Mermaid | `^11.15.0` | 技术方案、深度分析、对话里的图 |
 | 布局 | `@dagrejs/dagre` | `^1.1.8` | 影响 DAG 与调用链流程图的分层布局 |
-| 终端 | `@xterm/xterm`、`@xterm/addon-fit`、`@xterm/addon-web-links` | `^6.0.0` 等 | 浏览器内的 PTY 终端 |
 | Markdown | `marked` + `dompurify` | `^18.0.4` / `^3.4.11` | 渲染并净化 |
 | 工具 | `lodash-es` | `^4.18.1` | 只用到 `debounce` |
 
@@ -105,7 +104,7 @@ hisi-dev-tool-frontend/
 │   ├── router/               # 路由表与全局守卫
 │   ├── stores/               # 11 个 Pinia Store
 │   ├── styles/               # 全局样式与 Element Plus 覆盖
-│   ├── themes/               # 终端主题类型与 6 套预设
+│   ├── themes/               # 终端主题类型与预设（现已无引用）
 │   ├── types/                # 18 个类型文件（含汇总出口 index.ts）
 │   ├── utils/                # request、markdown、下载、日志解析等
 │   ├── views/                # 18 个功能目录

@@ -33,9 +33,9 @@
 
 | 存储 | 技术 | 内容 | 生命周期 |
 |------|------|------|---------|
-| 浏览器 | `localStorage` | 登录令牌、已选项目、主题、深度分析会话编号、步骤卡折叠偏好 | 持久，直到清除 |
+| 浏览器 | `localStorage` | 登录令牌、已选项目、深度分析会话编号、步骤卡折叠偏好 | 持久，直到清除 |
 | 浏览器 | `sessionStorage` | 合入分析上传的图片 | 标签页级，用完即删 |
-| 内存 | Pinia Store | 11 个 Store 的状态 | 页面刷新即失 |
+| 内存 | Pinia Store | 8 个 Store 的状态 | 页面刷新即失 |
 | 内存 | 组件与 Composable 的 `ref` | 页面私有状态、会话事件数组 | 随组件销毁 |
 
 `localStorage` 键一览：
@@ -44,9 +44,10 @@
 |----|------|--------|
 | `hisi-token` | JWT 字符串 | `useAuthStore` |
 | `hisi-selected-projects` | `SelectedProjectInfo[]` | `useAppStore` |
-| `claude-terminal-theme` | `{ themeId, customAccent }` | `useThemeStore` |
 | `arch-deep-analysis-session:{路径用竖线拼接}` | 工作流会话编号 | `AiDeepAnalysisPanel` |
 | `ram-chat-step-collapse-{turnId}` | `{ value, ts }`，7 天过期 | `StepCard` |
+
+> Claude 终端时代的主题键 `claude-terminal-theme` 已无读写方，只剩 `src/themes/types.ts` 里的常量 `THEME_STORAGE_KEY`。
 
 ---
 
@@ -54,24 +55,23 @@
 
 | 文件 | 行数 | 主要导出 | 状态 |
 |------|------|---------|------|
-| `api.ts` | 90 | `ApiResponse`、`UserInfo`、`AuthResponse`、`ValidationError`、`parseValidationErrors` | 在用 |
-| `workbench.ts` | 85 | `Severity`、`ItemStatus`、`ItemSource`、`RunStatus`、`WorkbenchSummary`、`WorkbenchItem`、`WorkbenchFixRun`、`FixRunDetail`、`ProposalOption` | 在用 |
+| `api.ts` | 91 | `ApiResponse`、`UserInfo`、`AuthResponse`、`ValidationError`、`parseValidationErrors` | 在用 |
+| `workbench.ts` | 87 | `Severity`、`ItemStatus`、`ItemSource`、`RunStatus`、`WorkbenchSummary`、`WorkbenchItem`、`WorkbenchFixRun`、`FixRunDetail`、`ProposalOption` | 在用 |
 | `architectureDiagnosis.ts` | 96 | `Severity`、`Grade`、`Deduction`、`Issue`、`DiagnosisReport`、`SnapshotItem` | 在用 |
 | `ram.ts` | 83 | `RamStatus`、`RamEvent`、`ClarifySchema`、`HitlSchema`、各类响应 | 在用 |
 | `workflow.ts` | 88 | `WorkflowStatus`、`WorkflowEvent`、`WorkflowDefinition`、`NodeInfo` | 在用 |
 | `apm.ts` | 288 | APM 全部类型 + 4 个工具函数 | 在用 |
-| `log.ts` | 206 | 日志查询、报告、追问相关类型 | 在用 |
-| `session.ts` | 99 | `Session`、`Message`、`PromptTemplate`、`SceneType`、`SCENE_NAMES`、`StreamCallbacks` | 在用 |
-| `session.ts`（类型） | 99 | `UniversalChatRequest`、`StreamCallbacks`、会话列表/详情/更新请求 | 在用 |
-| `merge-analysis.ts` | 69 | `FileDiff`、`DiffResult`、`ImpactResult`、`TestScopeResult` | 在用 |
-| `skill.ts` | 120 | `SkillCategory`、`SkillCategoryInfo`、`SkillDefinition`、`ProjectSkillStatus` | 在用 |
+| `log.ts` | 207 | 日志查询、报告、追问相关类型 | 在用 |
+| `session.ts` | 99 | `Session`、`Message`、`PromptTemplate`、`SceneType`、`SCENE_NAMES`、`UniversalChatRequest`、`StreamCallbacks`、会话列表 / 详情 / 更新请求 | 在用 |
+| `merge-analysis.ts` | 112 | `FileDiff`、`DiffResult`、`ImpactResult`、`TestScopeResult` | 在用 |
+| `skill.ts` | 121 | `SkillCategory`、`SkillCategoryInfo`、`SkillDefinition`、`ProjectSkillStatus` | 在用 |
 | `remote-project.ts` | 75 | `RemoteProject`、`KgSchedule` 及请求类型 | 在用 |
-| `callchain.ts` | 126 | `GitRepositoryInfo`、`CallChainNode`、`CallChainTask` | 在用 |
+| `callchain.ts` | 127 | `GitRepositoryInfo`、`CallChainNode`、`CallChainTask` | 在用 |
 | `glossary.ts` | 9 | `GlossaryTerm` | 在用 |
-| `agent.ts` | 112 | `AgentEvent`、`AgentEventType`、`FinalDiagnosticResult` | 仅未引用组件 |
-| `dialog.ts` | 197 | `DialogEventType`、对话消息类型 | 仅未引用组件 |
-| `intent.ts` | 121 | `IntentType`、`IntentResult`、`INTENT_NAMES` | 无引用 |
-| `index.ts` | 60 | 汇总出口 | 无引用 |
+| `agent.ts` | 113 | `AgentEvent`、`AgentEventType`、`FinalDiagnosticResult` | 无引用 |
+| `dialog.ts` | 198 | `DialogEventType`、对话消息类型 | 无引用 |
+
+> 订正（2026-12-09）：初版列出的 `intent.ts` 与汇总出口 `index.ts` 在 `src/types/` 下并不存在，已去掉；`agent.ts` 与 `dialog.ts` 没有任何导入方，状态由「仅未引用组件」改为「无引用」。各文件行数已按当前代码重算（初版的行数与代码不符）。
 
 > 两个同名类型并存且互不冲突：`Severity` 在 `workbench.ts` 里是 `P0 / P1 / P2`，在 `architectureDiagnosis.ts` 里是 `HIGH / MEDIUM / LOW`；`ImpactResult` 在 `merge-analysis.ts` 与 `callchain.ts` 里各有一个。
 
@@ -272,7 +272,7 @@ export type TerminalConnectionStatus = 'disconnected' | 'connecting' | 'connecte
 | `api/vectorSearch.ts` | `VectorSearchRequest`、`VectorSearchResultItem`、`VectorSearchResponse` |
 | `api/kgSkillsKit.ts` | `KgSkill`、`KgSkillsKitListResponse`、`InstallResult`、`BatchInstallResult`、`SkillGuide` |
 | `api/projectGroup.ts` / `projectNameGroup.ts` | `ProjectGroup`（`appId`、`appName`、`projectPaths`）、`ProjectNameGroup`（`groupName`、`groupPattern`、`projectNames`） |
-| `api/git.ts` | `GitStatus`、`GitCommit`、`CommitDiff`、`UpdateAllResponse` |
+| `api/git.ts` | `GitStatus`、`GitCommit`、`UpdateAllResponse`（原 `CommitDiff` 只被已删除的 `getCommitDiff` 使用） |
 | `api/logAnalysis.ts` | `AppLogConfig`：`appId`、`projectPath`、`dslQuery`、`pullIntervalMinutes`、`enabled`、`lastPullAt?` |
 | `api/sse-ticket.ts` / `api/center.ts` | `SseTicketResponse`（`ticket`、`expiresIn`）；`CenterItem`（待确认中心 / 运行托盘的统一条目：`kind`、`id`、`title`、`status`、`progress`、`url` 等，函数 `pendingItems()` / `runningItems()`）——均为 v6 新增 |
 
@@ -292,11 +292,10 @@ export type TerminalConnectionStatus = 'disconnected' | 'connecting' | 'connecte
 | `useRamStore` | `ram` | 组合式 | 无 |
 | `useRamChatStore` | `ramChat` | 组合式 | 无 |
 | `useWorkbenchStore` | `workbench` | 选项式 | 无 |
-| `useWorkspaceStore` | `workspace` | 组合式 | 无 |
-| `useSessionStore` | `session` | 组合式 | 无 |
 | `useSkillStore` | `skill` | 组合式 | 无 |
-| `useThemeStore` | `theme` | 组合式 | `claude-terminal-theme` |
 | `useApmStore` | `apm` | 组合式 | 无 |
+
+> 订正（2026-12-09）：初版还列了 `useWorkspaceStore`、`useSessionStore`、`useThemeStore` 并各有一张字段表；这三个 Store 在当前代码里已无定义，均已去掉，总数由 11 改为 8。
 
 ### 4.2 `useAppStore`
 
@@ -361,31 +360,7 @@ export type TerminalConnectionStatus = 'disconnected' | 'connecting' | 'connecte
 | `loaded` | `boolean` | `false` |
 | `loading` | `boolean` | `false` |
 
-### 4.8 `useWorkspaceStore`
-
-| 字段 | 类型 | 初始值 |
-|------|------|--------|
-
-| `currentSessionId` | `string \| null` | `null` |
-| `loading` | `boolean` | `false` |
-| `currentSession` | 计算属性 | — |
-| `activeSessions` / `archivedSessions` | 计算属性 | 按 `status` 过滤 |
-
-### 4.9 `useSessionStore`
-
-| 字段 | 类型 | 初始值 | 是否导出 |
-|------|------|--------|---------|
-| `sessions` | `Session[]` | `[]` | 是 |
-| `currentSessionId` | `string \| null` | `null` | 是 |
-| `messages` | `Message[]` | `[]` | 是 |
-| `loading` | `boolean` | `false` | 是 |
-| `total` | `number` | `0` | 是 |
-| `streamingSessionId` | `string \| null` | `null` | 是 |
-| `isStreaming` | `boolean` | `false` | 是 |
-| `messagesCache` | `Record<string, Message[]>` | `{}` | 否 |
-| `streamingContentCache` | `Record<string, string>` | `{}` | 是 |
-| `streamingStatusCache` | `Record<string, boolean>` | `{}` | 是 |
-
+### 4.8 `useSkillStore`
 ### 4.10 `useSkillStore`
 
 | 字段 | 类型 | 初始值 |
@@ -398,14 +373,7 @@ export type TerminalConnectionStatus = 'disconnected' | 'connecting' | 'connecte
 | `categoryStats` | `Record<SkillCategory, number>` | 五个分类均为 `0` |
 | `totalSkills` | `number` | `0` |
 
-### 4.11 `useThemeStore`
-
-| 字段 | 类型 | 初始值 |
-|------|------|--------|
-| `themeId` | `string` | `dark-tech` |
-| `customAccent` | `string \| null` | `null` |
-
-### 4.12 `useApmStore`
+### 4.9 `useApmStore`
 
 | 字段 | 类型 | 初始值 |
 |------|------|--------|
@@ -518,10 +486,8 @@ classDiagram
 | 数据 | 创建 | 更新 | 删除 / 过期 |
 |------|------|------|------------|
 | 登录令牌 | 登录或注册成功 | 重新登录 | 退出登录；`init()` 换取用户信息失败 |
-| 已选项目 | 勾选项目 | 增减项目；删除项目时自动剔除 | 取消勾选；清除浏览器存储 |
-| 主题 | 首次切换 | 切换主题或主色调 | 重置为默认 |
+| 已选项目 | 勾选项目 | 增减项目 | 取消勾选；清除浏览器存储 |
 | 对话会话（`Session`） | 新建对话 | 改标题 | 归档或删除 |
-| 工作空间会话 | 新建终端会话 | 绑定 Claude 会话码、归档 | 删除 |
 | RAM / 工作流事件 | 发起分析 | SSE 追加 | 离开页面后仅存于后端 |
 | 工作流会话编号（深度分析） | 启动分析 | 再次启动 | 未设过期，长期保留 |
 | 步骤卡偏好 | 用户展开 / 折叠 | 每次切换 | 7 天后忽略 |

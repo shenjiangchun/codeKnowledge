@@ -149,13 +149,13 @@ flowchart TD
 #### 服务层
 
 - **职责**：与后端通信。
-- **核心组成**：`utils/request.ts`（axios 实例 + 拦截器）；34 个 API 模块；WebSocket 连接工厂在 `composables/useApmWebSocket.ts`（APM 实时）与 `components/log-analysis/FollowupPanel.vue`（日志跟进）。
+- **核心组成**：`utils/request.ts`（axios 实例 + 拦截器）；30 个 API 模块；WebSocket 连接工厂在 `composables/useApmWebSocket.ts`（APM 实时）与 `components/log-analysis/FollowupPanel.vue`（日志跟进）。
 - **设计约束**：`baseURL` 固定 `/api`，拦截器负责令牌注入、响应解包与错误提示。
 
 #### 基础设施
 
 - **职责**：路由、类型、工具函数、主题。
-- **核心组成**：`router/index.ts`；`types/`；`utils/markdown.ts`、`download.ts`、`logParser.ts`；`themes/`。
+- **核心组成**：`router/index.ts`；`types/`；`utils/markdown.ts`、`download.ts`、`logParser.ts`、`formatEpoch.ts`（时间戳格式化）；`themes/`（终端主题预设，现已无引用）。
 
 ---
 
@@ -237,7 +237,8 @@ flowchart LR
 | `types/` | 全部 | 多数类型定义在 API 模块内部，`types/` 里是跨模块复用的那部分 |
 | `utils/markdown.ts` | 约 15 个组件 | 唯一的 Markdown 渲染入口，内置净化 |
 | `utils/download.ts` | 日志分析、RAM、合入分析 | Blob 下载（架构诊断页自己实现了一份下载） |
-| `themes/` | `themeStore` | 终端主题 |
+| `utils/formatEpoch.ts` | 需求分析列表页、项目现状列表页、合入分析列表页、项目管理的远端项目表 | 毫秒 / 秒级时间戳统一格式化；空值、非法值回退成占位符（P0 治理批次新增，此前各页直接 `new Date(字符串)`，会显示 `Invalid Date`） |
+| `themes/` | （无） | 终端主题预设；原唯一消费方 `themeStore` 已随 P0 治理批次删除，现为无引用目录 |
 | `constants/layerOrder.ts` | 知识图谱的架构总览 | 分层顺序 |
 
 ---
@@ -255,7 +256,6 @@ flowchart LR
 | P1 | 可维护性 | 模块边界清晰 | 按功能域分目录，每个域自带页面、组件、API |
 | P1 | 响应性 | 交互页面不卡顿 | 路由级懒加载、布局算法写成纯函数、轮询设上限 |
 | P2 | 可观测性 | 出问题能定位 | 关键 Composable 有 `console` 日志，RAM 会话有带前缀的诊断日志 |
-| P2 | 兼容性 | 适配 Windows | 终端指定 `conpty` 后端 |
 
 ### 4.2 架构权衡
 
@@ -344,7 +344,6 @@ flowchart LR
 | 构建 | Vite 8 | — | 同上 |
 | 实时通信 | SSE + `fetch` 流式 + WebSocket | — | 同上 |
 | 图形 | ECharts + Mermaid + dagre + 手写 SVG | `@vue-flow/*`、`cytoscape`（2026-08-31 移除） | 同上 |
-| 终端 | `@xterm/xterm` 6 | — | 同上 |
 
 ---
 

@@ -12,11 +12,11 @@
 
 | 类型 | 数量 | 基础路径 | 协议 | 调用方式 |
 |------|------|---------|------|---------|
-| HTTP（REST） | 264 个去重后的"方法 + 路径" | `/api` | HTTP | `utils/request.ts` 的 axios 实例；2 处用 `fetch`（`agentChat.ts` 流式对话、`architectureDiagnosis.ts` 导出） |
+| HTTP（REST） | 242 个去重后的"方法 + 路径" | `/api` | HTTP | `utils/request.ts` 的 axios 实例；2 处用 `fetch`（`agentChat.ts` 流式对话、`architectureDiagnosis.ts` 导出） |
 | SSE 流 | 4 个（3 个 `EventSource` 事件流 + 1 个 `fetch` 流式对话） | `/api` | `text/event-stream` | 事件流经一次性票据订阅（`sse-ticket.ts`），每次打开流前现换一张票；对话流用 `fetch` 带 Bearer 头 |
 | WebSocket | 4 个 | `/ws` | WebSocket | 4 个 Composable，统一经 `utils/wsUrl.ts` 携带 `?token=<JWT>` |
 
-数量为本页第 2 节各表按"方法 + 路径"去重后的行数（2026-12-09 复核；v6 已删除旧终端 / 旧诊断等模块，总数比上一版少）。唯一的跨模块重复是 `GET /callchain/projects`（两个未接线模块各定义了一次）。
+数量为本页第 2 节各表按"方法 + 路径"去重后的行数（2026-12-09 复核；v6 已删除旧终端 / 旧诊断等模块，总数比上一版少）。初版提到的跨模块重复 `GET /callchain/projects` 来自已删除的 `callChain.ts` / `ops.ts`（见 §2.17 订正），现已不存在。同日 P0 治理批次删除了 4 个无调用的封装函数、并订正了 §2.14 里 18 行并不存在的前端对象，去重行数由 264 降到 242。
 
 ### 1.2 状态标记
 
@@ -24,12 +24,12 @@
 
 | 标记 | 含义 | 数量 |
 |------|------|------|
-| （无标记） | 在用：从路由或入口可达的代码会调用 | 200 |
+| （无标记） | 在用：从路由或入口可达的代码会调用 | 185 |
 | 仅地址栏 | 调用方页面存在且可达，但没有任何导航入口，只能手输地址 | 5 |
-| 无调用 | 函数有定义，但没有任何文件调用 | 49 |
+| 无调用 | 函数有定义，但没有任何文件调用 | 42 |
 | 仅未引用组件 | 只被"存在但无人引用"的组件调用 | 10 |
 
-> 四类合计 285。数量由脚本对全仓库导入关系解析后按行归类得到。
+> 四类合计 242，等于 1.1 的去重行数（`5174365` 版本此处误写为 285，已订正）。数量由脚本对本页各表按行归类得到。
 
 ### 1.3 接口分组关系图
 
@@ -131,10 +131,8 @@ flowchart LR
 | POST | `/v2/workflow/sessions/{sessionId}/confirm` | `submitWorkflowConfirm` | `b {action, feedback?}` | |
 | POST | `/v2/workflow/sessions/{sessionId}/rerun-from/{nodeName}` | `rerunWorkflowFromNode` | — | |
 | POST | `/v2/workflow/sessions/{sessionId}/abort` | `abortWorkflow` | — | |
-| GET | `/v2/workflow/definitions` | `listWorkflowDefinitions` | — | 无调用 |
-| GET | `/v2/workflow/nodes` | `listWorkflowNodes` | — | 无调用 |
 
-前端使用的工作流类型：`arch-deep-analysis`（架构诊断）。
+前端使用的工作流类型：`arch-deep-analysis`（架构诊断）。`GET /v2/workflow/definitions` 与 `GET /v2/workflow/nodes` 的前端封装（`listWorkflowDefinitions`、`listWorkflowNodes`）没有任何调用方，已随 P0 治理批次删除，后端接口仍在。
 
 ### 2.4 架构诊断（`architectureDiagnosis.ts`）
 
@@ -254,7 +252,7 @@ flowchart LR
 
 span 与进程日志在运行期经 WebSocket 获得，所以对应的 REST 查询没有调用方。
 
-### 2.11 知识图谱：在用的接口（`knowledgeGraph.ts`、`binding.ts`、`vectorGeneration.ts`、`vectorSearch.ts`、`projectNameGroup.ts`）
+### 2.11 知识图谱：在用的接口（`knowledgeGraph.ts`、`vectorGeneration.ts`、`vectorSearch.ts`、`projectNameGroup.ts`）
 
 `projectPaths` 在多数接口里是必填的数组参数。
 
@@ -370,42 +368,26 @@ span 与进程日志在运行期经 WebSocket 获得，所以对应的 REST 查�
 | GET | `/kg-schedules` | `listKgSchedules` | — | |
 | POST | `/kg-schedules` | `createKgSchedule` | `b CreateKgScheduleRequest` | |
 | PUT | `/kg-schedules/{id}` | `updateKgSchedule` | `b UpdateKgScheduleRequest` | |
-| DELETE | `/kg-schedules/{id}` | `deleteKgSchedule` | — | 无调用 |
 | GET | `/git/status` | `gitApi.getStatus` | `q path` | |
 | POST | `/git/checkout` | `gitApi.checkout` | `b {path, branch}` | |
 | POST | `/git/pull` | `gitApi.pull` | `b {path}` | |
 | GET | `/git/logs` | `gitApi.getLogs` | `q path, limit` | |
 | GET | `/git/commits` | `gitApi.getCommits` | `q path, limit` | |
-| GET | `/git/commit-diff` | `gitApi.getCommitDiff` | `q path, commitId` | 无调用 |
 | POST | `/git/update-all` | `gitApi.updateAll` | `b {projectDir}` | |
 
-### 2.14 会话与对话（`session.ts`、`agentChat.ts`）
+`DELETE /kg-schedules/{id}` 与 `GET /git/commit-diff` 的前端封装（`deleteKgSchedule`、`gitApi.getCommitDiff`）同样没有调用方，已随 P0 治理批次删除；后端接口仍在。
+
+### 2.14 会话与对话（`agentChat.ts`）
 
 | 方法 | 路径 | 前端函数 | 参数 | 状态 |
 |------|------|---------|------|------|
-| GET | `/sessions` | `sessionApi.list` | `q status?, page?, pageSize?` | |
-| GET | `/sessions/{sessionId}` | `sessionApi.get` | — | |
-| PATCH | `/sessions/{sessionId}` | `sessionApi.update` | `b {title?}` | |
-| DELETE | `/sessions/{sessionId}` | `sessionApi.delete` | — | |
-| POST | `/sessions/{sessionId}/archive` | `sessionApi.archive` | — | |
-| GET | `/sessions/{sessionId}/export` | `sessionApi.export` | `q format`；返回 Blob | |
-| DELETE | `/sessions/{sessionId}/messages` | `sessionApi.clearMessages` | — | |
-| DELETE | `/claude/session/{sessionId}` | `claudeApi.endSession` | — | |
-| POST | `/claude/session/{sessionId}/resume` | `claudeApi.resumeSession` | — | |
-| GET | `/claude/session/{sessionId}/code` | `claudeApi.getSessionCode` | — | 无调用 |
-| POST | `/chat/{agentType}` | `claudeApi.universalChat` | `b {message, sessionId, context}`；`fetch` 流式 | |
-| POST | `/claude/chat` | `claudeApi.streamChat` | `b {sessionId, message}`；`fetch` 流式 | 无调用 |
-| GET | `/workspace-sessions` | `workspaceSessionApi.list` | `q status?` | |
-| POST | `/workspace-sessions` | `workspaceSessionApi.create` | `b {scene?, initialPrompt?, workingDirectory?}` | |
-| PUT | `/workspace-sessions/{id}` | `workspaceSessionApi.update` | `b {title?, status?}` | |
-| DELETE | `/workspace-sessions/{id}` | `workspaceSessionApi.delete` | — | |
-| POST | `/workspace-sessions/{id}/archive` | `workspaceSessionApi.archive` | — | |
-| POST | `/workspace-sessions/{id}/bind-claude-session` | `workspaceSessionApi.bindClaudeSession` | `b {claudeSessionId}` | |
-| GET | `/workspace-sessions/{id}` | `workspaceSessionApi.get` | — | 无调用 |
+| POST | `/chat/{agentType}` | `agentChatApi.universalChat` | `b {message, sessionId, context}`；`fetch` 流式 | |
+
+> 订正（2026-12-09，P0 治理批次）：本节原列有 `sessionApi`（`/sessions*`）、`claudeApi`（`/claude/*`）与 `workspaceSessionApi`（`/workspace-sessions*`）共 18 行，但这三个对象在前端源码里并不存在——它们属于早已删除的 Claude 终端会话模块（`session.ts`），只有 `src/types/session.ts` 里的类型还留着。这 18 行此前多数没有状态标记，被当成在用接口计入了总览；现已删除，总览数字相应下调（真实栈实测 `GET /api/sessions`、`GET /api/workspace-sessions` 返回 404）。
 
 `/chat/{agentType}` 的 `agentType` 由场景映射而来：`apm-diagnose`、`call-chain-analysis`、`log-analysis`、`code-analysis`、`dialog`。
 
-### 2.15 配置、提示词与术语（`config.ts`、`SettingsView.vue`、`prompt.ts`、`glossary.ts`）
+### 2.15 配置、提示词与术语（`config.ts`、`settings.ts`、`prompt.ts`、`glossary.ts`）
 
 | 方法 | 路径 | 前端函数 | 参数 | 状态 |
 |------|------|---------|------|------|
@@ -413,10 +395,10 @@ span 与进程日志在运行期经 WebSocket 获得，所以对应的 REST 查�
 | GET | `/config` | `configApi.getConfig` | `q key` | 无调用 |
 | PUT | `/config` | `configApi.updateConfig` | `b {key, value, updatedBy?}` | 经 `updateProjectDir` 调用 |
 | GET | `/config/selected-project` | `configApi.getSelectedProject` | — | 无调用 |
-| GET | `/settings/config` | `SettingsView.loadConfig` | — | |
-| POST | `/settings/config` | `SettingsView.saveConfig` | `b` 整份配置对象 | |
-| GET | `/settings/proxy` | `SettingsView.loadProxy` | — | |
-| POST | `/settings/proxy` | `SettingsView.saveProxy` | `b {enabled, host, port, type, username, password, nonProxyHosts, disableSslVerification}` | |
+| GET | `/settings/config` | `getServerConfig` | — | |
+| POST | `/settings/config` | `saveServerConfig` | `b` 整份配置对象 | |
+| GET | `/settings/proxy` | `getProxySettings` | — | |
+| POST | `/settings/proxy` | `saveProxySettings` | `b {enabled, host, port, type, username, password, nonProxyHosts, disableSslVerification}` | |
 | GET | `/prompts` | `promptApi.list` | — | |
 | PUT | `/prompts/{key}` | `promptApi.update` | `b {content, variables?}` | |
 | GET | `/prompts/{key}` | `promptApi.get` | — | 无调用 |
@@ -445,16 +427,9 @@ span 与进程日志在运行期经 WebSocket 获得，所以对应的 REST 查�
 | POST | `/kg-skills-kit/uninstall-all` | `uninstallAll` | — | |
 | GET | `/kg-skills-kit/guide` | `getGuide` | — | |
 
-### 2.17 整模块未接线（`callChain.ts`、`ops.ts`）
+### 2.17 已删除的模块（`callChain.ts`、`ops.ts`）
 
-这两个模块在代码中有定义，但从入口不可达，列在这里仅作登记。
-
-| 模块 | 方法与路径 |
-|------|-----------|
-| `callChain.ts` | `GET /callchain/projects`、`GET /callchain/uris`、`GET /callchain/calls`、`GET /callchain/search`、`GET /callchain/classes`、`GET /callchain/methods`、`GET /callchain/upstream`、`GET /callchain/downstream`、`GET /callchain/callers`、`GET /callchain/callees`、`POST /callchain/method-graph`、`POST /callchain/analyze`、`GET /callchain/analysis`、`DELETE /callchain/analysis/project/{projectName}` |
-| `ops.ts` | `GET /ops/health`、`POST /ops/analysis/impact`、`GET /callchain/projects`、`GET /ops/docs/interface`、`POST /ops/logs/download` |
-
-`callChain.ts` 的前两个只被两个旧页面组件调用，其余 12 个没有任何调用方。
+> 订正（2026-12-09）：本节初版把这两个模块写成「在代码中有定义、但从入口不可达」，这不成立——`src/api/callChain.ts` 与 `src/api/ops.ts` 已在提交 `ecc9370` 中删除，`src/` 下也没有任何对 `/callchain/*`、`/ops/*` 的引用。初版在此登记的 19 个端点属于「后端可能仍有、前端已无封装」，不再逐条列出，也不计入总览。
 
 ---
 

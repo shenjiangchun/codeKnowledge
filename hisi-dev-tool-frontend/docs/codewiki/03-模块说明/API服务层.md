@@ -5,7 +5,7 @@
 | 属性 | 值 |
 |------|-----|
 | **所属层** | 服务层（与后端通信的统一入口） |
-| **目录** | `src/utils/request.ts`、`src/api/`（29 个业务模块 + `index.ts`）、`src/types/api.ts` |
+| **目录** | `src/utils/request.ts`、`src/api/`（30 个业务模块 + `index.ts`）、`src/types/api.ts` |
 | **依赖模块** | [状态管理](./状态管理.md)（仅 401 时动态引用 `auth`）、[认证与系统管理](./认证与系统管理.md) |
 
 ---
@@ -30,8 +30,8 @@
 |------|------|------|------|
 | `src/utils/request.ts` | 请求封装 | axios 实例、两个拦截器、HTTP 状态码文案 | 191 |
 | `src/api/index.ts` | 入口 | 默认导出 `request` | 3 |
-| `src/types/api.ts` | 类型 | `ApiResponse`、`UserInfo`、`AuthResponse`、校验错误解析 | 90 |
-| `src/api/*.ts` | API 模块 | 34 个业务模块，见第 3 节 | 合计约 3300 |
+| `src/types/api.ts` | 类型 | `ApiResponse`、`UserInfo`、`AuthResponse`、校验错误解析 | 91 |
+| `src/api/*.ts` | API 模块 | 30 个业务模块，见第 3 节 | 合计约 2,700 |
 
 ---
 
@@ -99,43 +99,44 @@ flowchart TD
 | `architectureDiagnosis.ts` | 49 | 具名函数 | `/architecture-diagnosis` | 架构诊断页 |
 | `auth.ts` | 16 | 对象 `authApi` | `/auth` | `auth` Store |
 | `user.ts` | 12 | 对象 `userApi` | `/users` | 用户管理页 |
-| `config.ts` | 54 | 对象 `configApi` | `/config` | `app` Store |
+| `config.ts` | 55 | 对象 `configApi` | `/config` | `app` Store |
+| `settings.ts` | 41 | 具名函数（P0 治理批次新增） | `/settings` | 系统设置页（原先在 `SettingsView.vue` 里直调 `request`） |
 | `workbench.ts` | 53 | 对象 `workbenchApi` | `/workbench` | 工作台 |
-| `workflow.ts` | 94 | 具名函数 | `/v2/workflow` | `useWorkflow`、`useFixRunStream` |
-| `ram.ts` | 237 | 具名函数 | `/ram` | RAM 各页面、`useRamSession` |
+| `workflow.ts` | 78 | 具名函数 | `/v2/workflow` | `useWorkflow`、`useFixRunStream` |
+| `ram.ts` | 217 | 具名函数 | `/ram` | RAM 各页面、`useRamSession` |
 | `ramChat.ts` | 72 | 对象 `ramChatApi` | `/ram/chat` | `ramChat` Store |
 | `fix.ts` | 50 | 对象 `fixApi` | `/fix` | 异常修复页、日志报告页 |
-| `merge-analysis.ts` | 88 | 具名函数 | `/merge-analysis` | 合入分析各页面 |
-| `logAnalysis.ts` | 127 | 对象 `logAnalysisApi` | `/log`、`/v2/log` | 日志分析页 |
-| `knowledgeGraph.ts` | 875 | 对象 `knowledgeGraphApi` + 类型 | `/knowledge-graph`、`/v2/knowledge-graph` | 知识图谱页、项目管理页、`apmStore` |
+| `merge-analysis.ts` | 99 | 具名函数 | `/merge-analysis` | 合入分析各页面 |
+| `logAnalysis.ts` | 122 | 对象 `logAnalysisApi` | `/log`、`/v2/log` | 日志分析页 |
+| `knowledgeGraph.ts` | 891 | 对象 `knowledgeGraphApi` + 类型 | `/knowledge-graph`、`/v2/knowledge-graph` | 知识图谱页、项目管理页、`apmStore` |
 | `vectorSearch.ts` | 109 | 对象 `vectorSearchApi` | `/vector-search` | 语义搜索面板 |
 | `vectorGeneration.ts` | 101 | 具名函数 + 对象 `vectorGenerationApi` | `/vector-generation` | 知识图谱页、项目管理页 |
 | `knowledgeGraph.ts`（跨层边函数） | — | `relinkFrontendBackend`、`getFrontendBackendEdges`、`getFrontendBackendStats`、`relinkCrossService`、`getCrossServiceEdges` | `/knowledge-graph/frontend-backend/*`、`/knowledge-graph/cross-service/*` | 知识图谱跨层关联页签 |
-| `center.ts` | — | `centerApi`（v6 新增） | `/center` | 顶栏/工作台全局待办与运行态汇总 |
-| `sse-ticket.ts` | — | `mintSseTicket`、`ticketPathOf`、`withTicket`（v6 新增） | `/auth/sse-ticket` | 换取 60 秒一次性票据并拼到流地址上；调用方是 4 个 composable：`useFixRunStream`、`useMergeAnalysisSession`、`useRamSession`、`useWorkflow` |
-| `project.ts` | 33 | 对象 `projectApi` | `/projects` | 项目管理、RAM、合入分析、技能市场 |
+| `center.ts` | 22 | `centerApi`（v6 新增） | `/center` | 顶栏/工作台全局待办与运行态汇总 |
+| `sse-ticket.ts` | 31 | `mintSseTicket`、`ticketPathOf`、`withTicket`（v6 新增） | `/auth/sse-ticket` | 换取 60 秒一次性票据并拼到流地址上；调用方是 4 个 composable：`useFixRunStream`、`useMergeAnalysisSession`、`useRamSession`、`useWorkflow` |
+| `project.ts` | 19 | 对象 `projectApi`（3 个方法） | `/projects` | 项目管理、RAM、合入分析、技能市场 |
 | `remote-project.ts` | 26 | 具名函数 | `/remote-projects` | 项目管理、RAM、合入分析、知识图谱 |
-| `projectGroup.ts` | 37 | 对象 `projectGroupApi` | `/project-group` | 项目管理、日志分析、RAM 输入页 |
-| `projectNameGroup.ts` | 32 | 对象 `projectNameGroupApi` | `/project-name-group` | 知识图谱页 |
-| `kg-schedule.ts` | 18 | 具名函数 | `/kg-schedules` | 项目管理页 |
-| `git.ts` | 91 | 对象 `gitApi` | `/git` | 项目管理页、`GitOperations` |
-| `agentChat.ts` | 131 | 对象 `agentChatApi`（统一聊天 + 流式回调） | `/chat/{agentType}` | 内置 Agent 会话页、APM 诊断对话、方法引用图 |
+| `projectGroup.ts` | 29 | 对象 `projectGroupApi` | `/project-group` | 项目管理、日志分析、RAM 输入页 |
+| `projectNameGroup.ts` | 28 | 对象 `projectNameGroupApi` | `/project-name-group` | 知识图谱页 |
+| `kg-schedule.ts` | 14 | 具名函数 | `/kg-schedules` | 项目管理页 |
+| `git.ts` | 74 | 对象 `gitApi` | `/git` | 项目管理页、`GitOperations` |
+| `agentChat.ts` | 135 | 对象 `agentChatApi`（统一聊天 + 流式回调） | `/chat/{agentType}` | 内置 Agent 会话页、APM 诊断对话、方法引用图 |
 | `prompt.ts` | 39 | 对象 `promptApi` | `/prompts` | `prompt` Store |
 | `glossary.ts` | 22 | 对象 `glossaryApi` | `/glossary` | 术语管理页、知识图谱页、项目管理页 |
-| `skillMarket.ts` | 87 | 对象 `skillMarketApi` | `/skill-market` | `skill` Store |
+| `skillMarket.ts` | 88 | 对象 `skillMarketApi` | `/skill-market` | `skill` Store |
 | `kgSkillsKit.ts` | 74 | 对象 `kgSkillsKitApi` | `/kg-skills-kit` | KG Skills 套件页 |
 
 ### 3.2 写法约定
 
-- **导出形式不统一**：多数模块导出一个 `xxxApi` 对象（`apmApi`、`authApi` 等），`ram.ts`、`merge-analysis.ts`、`workflow.ts`、`remote-project.ts`、`kg-schedule.ts`、`architectureDiagnosis.ts`、`sse-ticket.ts` 则导出具名函数。
-- **导入方式**：除 `kgSkillsKit.ts` 从 `./index` 导入外，其余模块都直接 `import request from '@/utils/request'`。`SettingsView.vue` 仍有 4 处绕过 `src/api/` 直接调用 `request`。
+- **导出形式不统一**：多数模块导出一个 `xxxApi` 对象（`apmApi`、`authApi` 等），`ram.ts`、`merge-analysis.ts`、`workflow.ts`、`remote-project.ts`、`kg-schedule.ts`、`architectureDiagnosis.ts`、`sse-ticket.ts`、`settings.ts` 则导出具名函数。
+- **导入方式**：除 `kgSkillsKit.ts` 从 `./index` 导入外，其余模块都直接 `import request from '@/utils/request'`。页面不再绕过 `src/api/`：`5174365` 时 `SettingsView.vue` 还有 4 处直接调用 `request`，已随 P0 治理批次收进 `api/settings.ts`（全仓库 `src/views` 下对 `@/utils/request` 的导入为 0）。
 - **类型就近定义**：请求 / 响应类型大多定义在 API 模块内部并一并导出（如 `knowledgeGraph.ts` 891 行），少数放在 `src/types/`。
 - **文件命名**：大多数为小驼峰，`kg-schedule.ts`、`merge-analysis.ts`、`remote-project.ts`、`sse-ticket.ts` 为短横线。
 - **版本前缀**：`workflow.ts` 固定走 `/v2/workflow`；`logAnalysis.ts` 的分析流走 `/v2/log`，列表、导出、追问仍走 `/log`。
 
 ### 3.3 已清理的历史模块
 
-旧的运维、旧调用链、独立前后端及浏览器终端会话 API 模块已全部从代码库移除；当前 29 个 API 模块均被生产代码引用（仅剩 `deleteKgSchedule`、`listWorkflowDefinitions`、`listWorkflowNodes`、`gitApi.getCommitDiff` 4 个"有定义、无调用"的导出函数；`mapSceneToAgentType` 虽被导出，但同文件的 `universalChat` 在用）。
+旧的运维、旧调用链、独立前后端及浏览器终端会话 API 模块已全部从代码库移除；当前 30 个 API 模块均被生产代码引用。`5174365` 时还有 4 个"有定义、无调用"的导出函数（`deleteKgSchedule`、`listWorkflowDefinitions`、`listWorkflowNodes`、`gitApi.getCommitDiff`，连同只被 `getCommitDiff` 用到的 `CommitDiff` 类型），已随 P0 治理批次删除；它们对应的后端接口仍在，只是前端没有调用方。`mapSceneToAgentType` 虽被导出，但同文件的 `universalChat` 在用。
 
 ---
 
@@ -230,7 +231,7 @@ HTTP 状态码默认文案（`getHttpErrorMessage`）：400 请求参数错误�
 | 已知问题 | 导出形式、文件命名风格不统一 |
 | 已知问题 | `hisi-token` 键名在多处重复 |
 | 已知问题 | 流式请求的令牌传递见 `agentChat.ts`（`EventSource` 不能带自定义头时的约定同 `workflow.ts`） |
-| 已知问题 | 设置页的 4 个接口散落在视图里，没有对应的 `api/` 模块 |
+| 已处理 | 设置页的 4 个接口原先散落在视图里直调 `request`；已随 P0 治理批次收口到 `api/settings.ts` |
 | 扩展点 | 新增业务域：在 `src/api/` 下建模块，从 `@/utils/request` 导入 `request`，类型就近定义并导出 |
 
 ---

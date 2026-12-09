@@ -350,7 +350,7 @@ flowchart LR
 | GET | `/api/apm/trace/{traceId}` | 公开 | span 树 |
 | GET | `/api/apm/report/{sessionId}` | 公开 | 调试报告 |
 | GET | `/api/apm/process-output/{sessionId}` | 公开 | 进程输出，`maxLines` 默认 100 |
-| POST | `/api/apm/dev/register-session` | 管理 | 开发用：注册会话 |
+| POST | `/api/apm/dev/register-session` | 管理 | 开发用：注册会话。调试钩子，仅 `dev` profile 开放，其它 profile 一律 404 |
 | POST | `/api/apm/diagnose` | 管理 | 提交诊断；`traceId`、`projectPath` 必填 → `reportId` |
 | GET | `/api/apm/diagnose/{reportId}` | 公开 | 诊断报告 |
 | GET | `/api/apm/diagnose/{reportId}/status` | 公开 | 状态 |

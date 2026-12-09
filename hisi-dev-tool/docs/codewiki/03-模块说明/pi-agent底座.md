@@ -385,7 +385,8 @@ sequenceDiagram
 | `agentForNode` 未见调用方 | `AgentRegistry.agentForNode` 在主代码中无调用；工作台 develop 阶段直接调用 `PiFlowClient.run`，未经过 `wb-develop` 声明的 skill 装配 |
 | 10 个 agent 声明未被主代码按 key 取用 | 主代码经 `AgentRegistry.agent(key)` 取用的只有 `arch-review`、`ram-clarify`、`ram-design`、`ram-techplan`、`ram-chat`、`log-followup`、`chat` 七个；`wb-develop`、`wb-proposal`、`wb-spec`、`wb-tasks`、`ram-overview`、`ram-locate`、`log-hypothesis`、`merge-impact`、`merge-test-scope`、`oneshot` 目前只作为声明存在，对应业务直接调用 `AgentLlmClient` 或 `PiFlowClient` |
 | token 估算偏保守 | 固定 3 字符 / token，未按模型分词 |
-| `AnthropicHttpClient` 残留 | `ram/sdk/impl/AnthropicHttpClient.java` 仍在源码树中，但主代码中没有调用方：`ApmClaudeLlmClient` 与 `DeepseekJsonClient` 只在注释 / Javadoc 里引用它并沿用其 base-url 拼接约定，HTTP 调用各自用自建的 `RestTemplate`；测试代码中有直接实例化它的用例 |
+
+> 原「`AnthropicHttpClient` 残留」一项已随 P0 治理批次处理：`ram/sdk/` 整个包（6 个文件 374 行，含 `impl/AnthropicHttpClient.java`）在主代码中没有任何调用方，已删除；`ApmClaudeLlmClient` 与 `DeepseekJsonClient` 各自用自建的 `RestTemplate`，只沿用了「base-url 已含 `/v1` 时不再重复拼」的约定。
 
 | 扩展点 | 方式 |
 |-------|------|

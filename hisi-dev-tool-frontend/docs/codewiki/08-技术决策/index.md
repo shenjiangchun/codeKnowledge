@@ -180,7 +180,7 @@ flowchart LR
 |------|------|---------|
 | `EventSource`（SSE） | 服务端单向推送，GET 即可发起 | RAM、合入分析、工作流 |
 | `fetch` + `ReadableStream` | 需要 POST 请求体的流式回答 | `/api/chat/{agentType}` |
-| `WebSocket` | 需要客户端随时发消息或有动态订阅 | 终端、APM、对话、日志进度与追问 |
+| `WebSocket` | 需要客户端随时发消息或有动态订阅 | APM、对话、日志进度与追问 |
 
 ### 依据
 

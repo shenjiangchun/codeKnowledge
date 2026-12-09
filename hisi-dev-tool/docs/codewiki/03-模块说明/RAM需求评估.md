@@ -160,8 +160,8 @@ v2 把精准定位从「单报告」升级为「按调用链拆分的分层报�
 | `MethodTargetResolver` | 把澄清输出里的 `target_methods`（形如 `ClassName#methodName`）解析为带 Neo4j `nodeId` 的 `MethodTarget` |
 | `ScopeNarrowingService` | 把关：加载候选方法源码，由 LLM 判断是否与需求真正相关；LLM 不可用时返回原候选列表 |
 | `InvolvedRing` / `InvolvedRingResolver` | 最内层影响环：直接牵涉的节点（种子 + 入口 + 实现） |
-| `ModifiedRing` / `ModifiedRingResolver` | 中间层：沿各种子的被调树需要修改的方法 |
-| `ImpactRing` / `ImpactRingResolver` | 最外层：受修改影响的节点（上游、下游、桥接） |
+| `ModifiedRing` | 中间层：沿各种子的被调树需要修改的方法。原解析器 `ModifiedRingResolver` 在主代码中零引用，已随 P0 治理批次删除；`ImpactNode` 现以空列表构造该环，只为给 `RiskScorer` 提供入参 |
+| `ImpactRing` | 最外层：受修改影响的节点（上游、下游、桥接）。原解析器 `ImpactRingResolver` 同样零引用已删；`ImpactNode` 现只填 upstream，其余三路为空列表 |
 | `AffectedEntriesAnnotator` | 标注受影响入口 |
 | `RiskScorer`（`RiskLevel` / `RiskScore`） | 0–100 风险分：桥接权重 `min(100, (bridges + crossService) × 20)` 占 50%；扇入 `min(100, max(involved.entries, impact.upstream) × 5)` 占 30%；深度 `100 / max(1, depth)` 占 20% |
 | `DeterministicValidator` | 用图谱事实校验 LLM 声称的影响环：声称的入口必须以自身为根入口可达；每个牵涉的实现必须出现在修改环；SQL 字段一致性一项为占位 |

@@ -31,13 +31,13 @@
 
 | 文件 | 类型 | 职责 | 行数 |
 |------|------|------|------|
-| `src/views/ram/SessionListPage.vue` | 页面 | 历史会话列表（路由 `/ram`） | 191 |
-| `src/views/ram/InputPage.vue` | 页面 | 需求输入与项目选择（路由 `/ram/new`） | 535 |
-| `src/views/ram/DraftPage.vue` | 页面 | 会话主页面（路由 `/ram/draft/:sid`） | 1050 |
+| `src/views/ram/SessionListPage.vue` | 页面 | 历史会话列表（路由 `/ram`） | 212 |
+| `src/views/ram/InputPage.vue` | 页面 | 需求输入与项目选择（路由 `/ram/new`） | 544 |
+| `src/views/ram/DraftPage.vue` | 页面 | 会话主页面（路由 `/ram/draft/:sid`） | 1059 |
 | `src/views/ram/GraphPreviewPage.vue` | 页面 | 影响图谱（路由 `/ram/graph/:sid`） | 113 |
-| `src/composables/useRamSession.ts` | Composable | 会话状态机与 SSE | 434 |
-| `src/composables/useDagEventHandler.ts` | Composable | 事件 → 各节点输出 | 608 |
-| `src/components/ram/dagModel.ts` | 纯函数 | 事件流折叠为节点快照 | 269 |
+| `src/composables/useRamSession.ts` | Composable | 会话状态机与 SSE | 442 |
+| `src/composables/useDagEventHandler.ts` | Composable | 事件 → 各节点输出 | 609 |
+| `src/components/ram/dagModel.ts` | 纯函数 | 事件流折叠为节点快照 | 270 |
 | `src/components/ram/DagFlow.vue` | 组件 | 五张横向卡片的 DAG | 323 |
 | `src/components/ram/ClarifyModal.vue`、`clarify.ts` | 组件 | 澄清表单 | 149 + 41 |
 | `src/components/ram/ConfirmModal.vue` | 组件 | 节点确认弹窗 | 482 |
@@ -255,12 +255,14 @@ sequenceDiagram
 | 上游 | `utils/markdown.ts`、`utils/download.ts` | 渲染与导出 |
 | 下游 | 路由、侧边栏"需求分析大师" | `menuKey: 'ram-demand'` |
 
-### 存在于代码但未被引用的文件
+### 曾存在于代码但未被引用的文件（已随 P0 治理批次删除）
 
-| 文件 | 状态 |
+`5174365` 时本页范围内有三个无生产引用的文件，均已删除：
+
+| 文件 | 删除前的状态 |
 |------|------|
 | `components/ram/CostMeter.vue` | 只有测试引用；`DraftPage` 没有解构 `useRamSession` 的 `cost`，费用不显示 |
-| `components/ram/ImpactSankeyGraph.vue`、`impactSankeyTransform.ts` | 没有生产代码引用 |
+| `components/ram/ImpactSankeyGraph.vue`、`impactSankeyTransform.ts` | 没有生产代码引用（后者只被前者导入） |
 
 ---
 

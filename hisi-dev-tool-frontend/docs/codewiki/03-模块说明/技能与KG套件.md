@@ -40,12 +40,12 @@
 
 | 文件 | 类型 | 职责 | 行数 |
 |------|------|------|------|
-| `src/views/skill-market/SkillMarket.vue` | 页面 | 技能市场 | 684 |
-| `src/views/kg-skills-kit/KgSkillsKit.vue` | 页面 | KG Skills 套件 | 326 |
-| `src/stores/skillStore.ts` | Store | 技能列表、项目安装状态、筛选 | 280 |
-| `src/api/skillMarket.ts` | API | 7 个函数 | 87 |
+| `src/views/skill-market/SkillMarket.vue` | 页面 | 技能市场 | 689 |
+| `src/views/kg-skills-kit/KgSkillsKit.vue` | 页面 | KG Skills 套件 | 327 |
+| `src/stores/skillStore.ts` | Store | 技能列表、项目安装状态、筛选 | 281 |
+| `src/api/skillMarket.ts` | API | 7 个函数 | 88 |
 | `src/api/kgSkillsKit.ts` | API | 6 个函数 + 类型 | 74 |
-| `src/types/skill.ts` | 类型 | 技能定义、安装状态、分类 | 120 |
+| `src/types/skill.ts` | 类型 | 技能定义、安装状态、分类 | 121 |
 
 ---
 

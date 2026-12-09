@@ -5,7 +5,7 @@
 | 属性 | 值 |
 |------|-----|
 | **所属层** | 基础设施层（图模型与仓储）+ 领域服务层（检索） |
-| **目录** | `neo4j/`（60 个文件：`config` 3、`controller` 2、`model` 29、`repository` 15、`service` 11） |
+| **目录** | `neo4j/`（58 个文件：`config` 3、`controller` 2、`model` 27、`repository` 17、`service` 9） |
 | **核心类** | `Neo4jInitializer`、`Neo4jMethodNodeRepository`、`HybridSearchService`、`MultiQueryHybridSearchService`、`QueryTypeDetector`、`Neo4jVectorIndexService`、`EmbeddingService` |
 | **REST 基础路径** | `/api/vector-search`（2 个端点）、`/api/search`（5 个端点）；两段路径都不经过登录拦截 |
 | **存储** | Neo4j（图 + 原生向量索引） |
@@ -208,7 +208,7 @@ flowchart TD
 | 意图类型 `IntentType` 与权重 | `GENERAL` 1.0、`SCHEDULE` 2.0、`HTTP` 2.0、`SQL` / `EXCEPTION` / `LISTENER` / `CONFIG` / `AUTH` / `TRANSACTION` 各 1.8、`KEYWORD_SUPPLEMENT` 0.1（`application.yml` 注释给出的公式：`w_eff = 1 + α·ln(w_raw / w_base)`） |
 | 注解加分 | 方法节点含关联注解（如 `@Scheduled`）时加分 |
 | 被调方权重传播 | 入口方法的高权重按比例传给它调用的方法 |
-| 显式检索类型 `SearchType` | `METHOD`（`Method.descriptionEmbedding`）、`CLASS`（`Class.descriptionEmbedding`）、`SQL`（`Sql.sqlEmbedding`）、`ENTRY`（`EntryPoint.briefEmbedding`）、`ALL`（四路合并）；请求未给时回退 `QueryTypeDetector` |
+| 检索面判定 | 请求没有「显式检索类型」入参：原先列在这里的 `SearchType` 枚举在主代码中零引用，已随 P0 治理批次删除；实际检索面由 `QueryTypeDetector` 判定（`HybridSearchService` 与 `VectorSearchController` 使用） |
 
 `QueryDecomposer` 的模型调用顺序：`UnifiedTextService` → `AgentLlmClient`（经 pi）→ 规则切分。该类的 Javadoc 仍写「Claude 不可用时回退 GLM」，与实际顺序相反，属注释过期。
 
@@ -222,8 +222,8 @@ flowchart TD
 | `Neo4jVectorIndexService` | 检测 Neo4j 版本；≥ 5.11 建向量索引并等待上线（每 2 秒轮询、最多 120 秒）；否则标记不可用，查询降级为全表扫描。带 `@ConditionalOnProperty(name = "neo4j.uri")` |
 | `RerankService` | 调 OpenAI 兼容 `/rerank` 端点精排；连接超时 3 秒、读超时 5 秒；任何异常返回空结果，按 RRF 原序返回 |
 | `FrontendNodeSearchService` | 在沿 `CALLS_BACKEND` 展开后的路径集合内对 `Component` / `FrontendRoute` / `ApiClient` 做描述向量检索，映射为带 `nodeType` 的 `SearchResultItem`（阈值 0.3） |
-| `ProxyVectorService` | 为方法生成代理向量的输入文本（最长 500 字符） |
-| `GraphEmbeddingService` | 经 Neo4j GDS 训练 GraphSAGE 图嵌入：图名 `callGraph`、模型名 `callGraphSage`、默认维度 384 |
+
+原表另有两行 `ProxyVectorService`（代理向量输入文本）与 `GraphEmbeddingService`（经 GDS 训练 GraphSAGE 图嵌入）：两者在主代码中均无调用方，已随 P0 治理批次删除，「图嵌入依赖 GDS 插件」这一已知问题随之消失。
 
 ### 5.4 检索流程
 
@@ -317,7 +317,6 @@ sequenceDiagram
 | 检索接口不要求登录 | 两段路径被排除在拦截器之外 |
 | 仓储类体积大 | `Neo4jMethodNodeRepository` 约 2300 行、`HybridSearchService` 约 1850 行 |
 | 注释与枚举不一致 | `QueryTypeDetector` 注释写「9 种」，`QueryType` 枚举为 10 个 |
-| 图嵌入依赖 GDS 插件 | `GraphEmbeddingService` 需要 Neo4j GDS |
 | 向量模型与索引维度绑定 | 维度来自 `embedding.dimension`，切换模型需重建向量索引并重新生成向量 |
 
 | 扩展点 | 方式 |

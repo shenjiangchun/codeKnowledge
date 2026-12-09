@@ -13,7 +13,7 @@
 | Node.js | 未在 `package.json` 中声明（没有 `engines` 字段） | 需要满足 Vite 8 的要求；编写本手册时的开发机使用 Node 24 |
 | 包管理器 | `npm` 或 `pnpm` | 脚本与 Playwright 配置里写的是 `npm run …`；目录下只有 `pnpm-lock.yaml`，没有 `package-lock.json` |
 | 后端 | `hisi-dev-tool` | 默认监听 `localhost:8080` |
-| 浏览器 | 支持 WebSocket、EventSource、`ReadableStream` 的现代浏览器 | 终端功能在 Windows 上使用 `conpty` 后端 |
+| 浏览器 | 支持 WebSocket、EventSource、`ReadableStream` 的现代浏览器 | — |
 
 ### 1.2 操作系统
 
@@ -24,7 +24,7 @@
 
 ### 1.3 硬件
 
-代码与配置中没有硬件要求。终端组件把回滚行数限制在 5000 行，APM 日志缓冲限制在 2000 行，可视为内存占用的上界参考。
+代码与配置中没有硬件要求。APM 日志缓冲限制在 2000 行，可视为内存占用的上界参考之一。
 
 ---
 
@@ -207,7 +207,6 @@ flowchart TD
 | 提示"仅管理员可执行此操作" | HTTP 403 | 换管理员账号 |
 | 知识图谱页进不去 | 没有选中项目 | 到项目管理页勾选项目 |
 | 图谱生成按钮不可用 | 1 分钟冷却期内 | 稍后再点 |
-| 终端无输出 | WebSocket 未连通 | `Ctrl + R` 重连；检查 `/ws` 代理是否支持升级 |
 | `npm run build` 失败 | 多为类型检查不通过（未使用的变量、参数也会报错） | 按提示修正后重试 |
 | 单元测试里挂载的组件行为异常 | `happy-dom` 不是真实浏览器 | 把逻辑抽成纯函数测试，或改用 E2E |
 | 改了 `.env` 不生效 | 代码不读取自定义环境变量 | 改对应的源码配置 |

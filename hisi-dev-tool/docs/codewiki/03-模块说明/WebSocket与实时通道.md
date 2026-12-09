@@ -58,7 +58,8 @@ sequenceDiagram
 | `/api/v2/workflow/sessions/` | 架构 AI 深度分析、工作台 SDD 自动修复运行监视器事件流 |
 | `/api/ram/sessions/` | RAM 需求分析 / 项目现状分析会话事件流 |
 | `/api/merge-analysis/sessions/` | 合入分析节点事件流 |
-| `/api/workflow/sessions/` | 历史退役前缀（前端已全切 `/api/v2/workflow/sessions/`，仅保留兼容性白名单项） |
+
+白名单里原有第 4 项 `/api/workflow/sessions/`（v1 前缀，前端早已全切 `/api/v2/workflow`，后端 v1 基类也不再注册为控制器）：留着它只会让人误以为该路径还有流，已随 P0 治理批次删除。现在访问 `/api/workflow/sessions/{sid}/stream` 得到的是 404（无此接口），既换不到票也不会被本过滤器拦成 401。
 
 ---
 

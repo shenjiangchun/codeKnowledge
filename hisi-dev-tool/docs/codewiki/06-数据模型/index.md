@@ -10,12 +10,12 @@
 
 | 存储 | 技术 | 内容 | 建表 / 初始化 |
 |------|------|------|--------------|
-| SQLite | `sqlite-jdbc`，文件 `${user.home}/.hisi-devtool/devtool.db` | 会话、任务、报告、配置、待办、修复运行、团队项目、评测等 **31 张表** | 启动时由各模块的 SchemaInitializer 以 `CREATE TABLE IF NOT EXISTS` 创建 |
+| SQLite | `sqlite-jdbc`，文件 `${user.home}/.hisi-devtool/devtool.db` | 会话、任务、报告、配置、待办、修复运行、团队项目、评测等 **30 张表** | 启动时由各模块的 SchemaInitializer 以 `CREATE TABLE IF NOT EXISTS` 创建 |
 | Neo4j | 外部 Bolt 服务器或进程内 harness | 知识图谱：15 种节点标签、17 种关系、约束与索引 | `neo4j.config.Neo4jInitializer` 在 `ApplicationReadyEvent` 时创建 |
 | 进程内缓存 | Caffeine、`ConcurrentHashMap` | 诊断报告、异常 span 索引、去重缓存、查询向量、全局分析缓存 | 不持久化，重启丢失 |
 | 文件系统 | — | pi 的配置与 skills、日志文件、git worktree、架构深度分析证据包（`~/.hisi-devtool/arch-evidence/`，最多保留 50 份）、codegraph 数据库 | 由对应模块写入 |
 
-### 1.2 SQLite 建表归属（共 31 张表）
+### 1.2 SQLite 建表归属（共 30 张表）
 
 | 初始化类 | 表数 | 表名 |
 |---------|------|------|
@@ -25,9 +25,8 @@
 | `ram.config.RamSchemaInitializer` | 2 | `agent_session`、`agent_event` |
 | `workbench.config.WorkbenchSchemaInitializer` | 3 | `workbench_item`、`workbench_item_day`、`workbench_fix_run` |
 | `fixengine.config.FixSchemaInitializer` | 1 | `fix_session` |
-| `service.impl.CaseMatchingServiceImpl`（`@PostConstruct`） | 1 | `diagnosis_cases`（该服务在 `5174365` 中没有任何调用方，只是启动时建表） |
 
-合计 31 张。`sys_project` / `sys_project_member` 两张 v6 团队项目表也由 `SQLiteSchemaInitializer` 创建（没有独立的 Project 初始化类）。早期版本的 `claude_session` / `claude_message` / `workspace_session`（Claude 终端会话）与 `kg_project_binding` 表已随对应功能下线，`5174365` 不再建表；只在老库中可能残留。
+合计 30 张，DDL 全部在 6 个 `SchemaInitializer` 里。`5174365` 时还有第 31 张 `diagnosis_cases`，由没有任何调用方的 `service.impl.CaseMatchingServiceImpl` 在 `@PostConstruct` 里内联建表；该服务已随 P0 治理批次删除，此后不再建表（见 §2.4）。`sys_project` / `sys_project_member` 两张 v6 团队项目表也由 `SQLiteSchemaInitializer` 创建（没有独立的 Project 初始化类）。早期版本的 `claude_session` / `claude_message` / `workspace_session`（Claude 终端会话）与 `kg_project_binding` 表已随对应功能下线，`5174365` 不再建表；只在老库中可能残留。
 
 没有迁移框架：`pom.xml` 中没有 Flyway / Liquibase，`resources/db/migration/` 下的 SQL 文件不会被执行。老库的升级靠启动时的「尝试 `ALTER TABLE ... ADD COLUMN`，失败则忽略」和 `pragma_table_info` 判断。
 
@@ -281,16 +280,7 @@ erDiagram
 | `project_package_prefixes` | TEXT | 后补 | |
 | `created_at` / `updated_at` | INTEGER | 默认当前时间 | |
 
-**`diagnosis_cases`** — 历史诊断案例；由 `CaseMatchingServiceImpl` 建表，该服务在主代码中没有调用方。
-
-| 字段 | 类型 |
-|------|------|
-| `id` | TEXT PK |
-| `project_path` / `error_type` / `error_message` | TEXT |
-| `stack_trace_summary` / `root_cause_analysis` / `solution_description` | TEXT |
-| `verification_status` | TEXT |
-| `usage_count` | INTEGER，默认 0 |
-| `created_at` / `updated_at` | TIMESTAMP |
+**`diagnosis_cases`** — 已下线。原为「历史诊断案例」表，唯一的建表与读写方是 `service/impl/CaseMatchingServiceImpl`（`@PostConstruct` 内联 DDL）；该服务在主代码中没有任何调用方，已随 P0 治理批次删除，此后不再建表、也没有任何读写方。老库文件里可能残留这张表，原样保留即可；列有 `id`（TEXT PK）、`project_path` / `error_type` / `error_message`、`stack_trace_summary` / `root_cause_analysis` / `solution_description`、`verification_status`、`usage_count`（默认 0）、`created_at` / `updated_at`。`model/DiagnosisCase` 类仍在，但已无引用。
 
 ### 2.5 APM
 
@@ -598,7 +588,6 @@ erDiagram
 | 枚举 | 取值 |
 |------|------|
 | `QueryType` | `NATURAL_LANGUAGE`、`METHOD_NAME`、`FULL_QUALIFIED_NAME`、`FULL_QUALIFIED_CLASS_NAME`、`CLASS_NAME`、`SQL_SNIPPET`、`HTTP_URI`、`CODE_SNIPPET`、`ANNOTATION`、`EXCEPTION_TYPE` |
-| `SearchType` | `METHOD`、`CLASS`、`SQL`、`ENTRY`、`ALL` |
 | `IntentType`（括号内为默认权重） | `GENERAL`(1.0)、`SCHEDULE`(2.0)、`HTTP`(2.0)、`SQL`(1.8)、`EXCEPTION`(1.8)、`LISTENER`(1.8)、`CONFIG`(1.8)、`AUTH`(1.8)、`TRANSACTION`(1.8)、`KEYWORD_SUPPLEMENT`(0.1) |
 | `SearchErrorCode`（HTTP 状态） | `QUERY_TOO_SHORT`(400)、`EMBEDDING_SERVICE_UNAVAILABLE`(503)、`GRAPH_SERVICE_ERROR`(500)、`TIMEOUT`(504)、`UNKNOWN_ERROR`(500) |
 
@@ -630,7 +619,6 @@ erDiagram
 | `log_analysis_report` | | | | R | **C** R U D | | | R |
 | `log_error_embedding_map` | | | | | **C** R | | | |
 | `app_log_config` | | | | | **C** R U D | | | |
-| `diagnosis_cases` | | | | | （建表，无调用方） | | | |
 | `llm_call_log` | | ← | ← | ← | ← | | | ← |（统一模型网关 `LlmCallRecorder` 为各栏的模型调用各写一行；主代码无读取方）
 | `eval_case` / `eval_run` / `eval_case_result` / `eval_candidate` | | | **C** R U（评测台，不在这 8 栏内） | | | | | |
 | `apm_session` | | | | | | **C** R U | | |
@@ -645,7 +633,7 @@ erDiagram
 | `workbench_fix_run` | | | | **C** R U | | | | |
 | `fix_session` | | | | | | | **C** R U |
 
-Neo4j 侧：`knowledgegraph` 是全部业务节点的创建者；`archdiagnosis`、检索、RAM、日志、APM（映射）为只读消费者。`LogChunk` 节点的写入只出现在 `service.AnalysisPipelineService` 中，而该服务在主代码里没有调用方。
+Neo4j 侧：`knowledgegraph` 是全部业务节点的创建者；`archdiagnosis`、检索、RAM、日志、APM（映射）为只读消费者。`LogChunk` 节点原先只在 `service.AnalysisPipelineService` 里写入，而该服务在主代码里没有调用方，已随 P0 治理批次删除——现在没有任何代码写 `LogChunk`，`Neo4jLogChunkRepository` 也没有调用方，只有 `Neo4jInitializer` 启动时仍建它的唯一约束与向量索引。
 
 ---
 

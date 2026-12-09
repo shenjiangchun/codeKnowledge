@@ -31,21 +31,21 @@
 
 | 文件 | 类型 | 职责 | 行数 |
 |------|------|------|------|
-| `src/views/apm-debug/ApmDebugView.vue` | 页面 | 三栏布局与面板编排 | 306 |
-| `src/views/apm-debug/components/ProjectSelector.vue` | 组件 | 项目下拉、埋点模式、启动 / 停止 | 331 |
+| `src/views/apm-debug/ApmDebugView.vue` | 页面 | 三栏布局与面板编排 | 308 |
+| `src/views/apm-debug/components/ProjectSelector.vue` | 组件 | 项目下拉、埋点模式、启动 / 停止 | 334 |
 | `src/views/apm-debug/components/EntryList.vue` | 组件 | 入口列表（搜索、按类分组） | 357 |
 | `src/views/apm-debug/components/CallChainPreview.vue` | 组件 | 所选入口的图谱调用树与运行期 span 比对 | 571 |
-| `src/views/apm-debug/components/TestCaseManager.vue` | 组件 | 请求配置的保存与回放 | 495 |
+| `src/views/apm-debug/components/TestCaseManager.vue` | 组件 | 请求配置的保存与回放 | 499 |
 | `src/views/apm-debug/components/ParameterForm.vue` | 组件 | 按参数注解分组的表单 | 252 |
 | `src/views/apm-debug/components/BodySchemaForm.vue` | 组件 | 请求体表单的顶层包装 | 134 |
 | `src/views/apm-debug/components/SchemaObjectNode.vue`、`SchemaArrayNode.vue`、`SchemaPrimitiveInput.vue` | 组件 | 递归渲染 DTO 字段 | 172 + 123 + 104 |
-| `src/views/apm-debug/components/RequestEditor.vue` | 组件 | 方法、URL（带自动补全）、查询参数、请求头、原始请求体 | 502 |
+| `src/views/apm-debug/components/RequestEditor.vue` | 组件 | 方法、URL（带自动补全）、查询参数、请求头、原始请求体 | 507 |
 | `src/views/apm-debug/components/TraceView.vue` | 组件 | 按 trace 分组的链路瀑布图 | 828 |
 | `src/views/apm-debug/components/ProcessLogViewer.vue` | 组件 | 进程日志控制台 | 331 |
 | `src/views/apm-debug/components/ExecutionReport.vue` | 组件 | 执行摘要：匹配率、热点、错误点 | 174 |
 | `src/views/apm-debug/components/AiDiagnosisChat.vue` | 组件 | 可拖动的 AI 诊断对话浮窗 | 715 |
 | `src/stores/apmStore.ts` | Store | 全流程状态 | 701 |
-| `src/composables/useApmWebSocket.ts` | Composable | `/ws/apm` 连接 | 113 |
+| `src/composables/useApmWebSocket.ts` | Composable | `/ws/apm` 连接 | 112 |
 
 ---
 

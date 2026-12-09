@@ -69,7 +69,7 @@ flowchart TD
     end
     PI["pi 子进程<br/>每次模型调用一个"]:::ext
     NEO[("Neo4j")]:::data
-    SQL[("SQLite<br/>31 张表")]:::data
+    SQL[("SQLite<br/>30 张表")]:::data
     GW["模型网关 / 向量服务"]:::ext
     PIP[("pi 配置目录<br/>lib/pi-agent")]:::data
 
@@ -99,7 +99,7 @@ flowchart TD
 | pi 子进程 | `@earendil-works/pi-coding-agent`（Node） | 执行 agent 的模型调用与工具调用 | 无（stdio JSONL） | 会话目录在 pi 配置目录下 |
 | 进程内 MCP 服务 | Spring AI MCP server（webmvc，`@McpTool`） | 回环全量面（40 工具，零 `act_*`）与内网只读面（28 工具白名单 + `[McpAudit]`） | `/mcp` 与 `/mcp-readonly`（后端进程内） | — |
 | Neo4j | 5.11+ 或 harness | 知识图谱与向量索引 | 7687 或进程内 | 图数据 |
-| SQLite | `sqlite-jdbc` | 本地元数据 | 文件 | 31 张表 |
+| SQLite | `sqlite-jdbc` | 本地元数据 | 文件 | 30 张表 |
 
 ---
 
@@ -454,15 +454,15 @@ flowchart LR
 
 ## 10. 结构性的现状问题
 
-以下问题基于 `5174365` 静态全量扫描核实，详细根因与 P0–P2 治理方案见仓库《v6 架构全景诊断与腐化治理方案》：
+以下问题基于 `5174365` 静态全量扫描核实，详细根因与 P0–P2 治理方案见仓库《v6 架构全景诊断与腐化治理方案》；P0 治理批次（2026-12-09）已处理的部分在表内标明：
 
 | 现状 | 说明 |
 |------|------|
 | 17 域强连通环与 4 个包级环 | `ram` 兼具业务域与公共会话持久化底座、`config` 反向依赖业务处理器、`piagent`/`agentbase`/`workflow` 互引导致 17 个顶级域锁入同一 SCC，依赖 `allow-circular-references=true` 维持启动 |
 | 6 处反向依赖控制器层 | 5 个 MCP 工具类仍直调 `ApmController`/`KnowledgeGraphV2Controller`/`SemanticSearchController`/`RemoteProjectController`/`LogAnalysisController`；`PiFlowClient` 直调 `LlmProxyController` |
 | 超大类集中 | `KnowledgeGraphController`（4,252 行）、`KnowledgeGraphBuilder`（2,750 行）、`Neo4jMethodNodeRepository`（2,251 行）、`HybridSearchService`（1,850 行） |
-| 遗留双轨与零引用代码 | `fixengine` 旧 9 步流水线与工作台 SDD 并存；`ram/sdk/*`（含 `AnthropicHttpClient`，6 文件 374 行）与 11 个无生产调用 `@Service`（如 `GraphEmbeddingService`、`AIAnalysisPromptService`、`RootCauseAnalysisServiceImpl`、`CaseMatchingServiceImpl`、`GraphPanel` 等）仍留在树内；28 条遗留 REST 接口零前端调用 |
-| 基础设施碎片化 | 34 处手工 `new ObjectMapper()`、13 个无 `@PreDestroy` 销毁钩子的线程池、4 套并行 HTTP 客户端（OkHttp/RestTemplate/WebClient/HttpClient）、SQLite DDL 分散 7 处无版本化迁移 |
+| 遗留双轨与零引用代码 | `fixengine` 旧 9 步流水线与工作台 SDD 并存（不在 P0 范围）；`ram/sdk/*`（含 `AnthropicHttpClient`）与 `GraphEmbeddingService`、`AIAnalysisPromptService`、`RootCauseAnalysisServiceImpl`、`CaseMatchingServiceImpl` 等无生产调用方的类共 33 个文件 4,736 行，**已随 P0 治理批次删除**；28 条遗留 REST 接口零前端调用（不在 P0 范围） |
+| 基础设施碎片化 | 34 处手工 `new ObjectMapper()`、4 套并行 HTTP 客户端（OkHttp/RestTemplate/WebClient/HttpClient）、SQLite DDL 分散在 6 个初始化器里且无版本化迁移（均不在 P0 范围；原第 7 处内联 DDL 在已删除的 `CaseMatchingServiceImpl` 里，随删除消失）；线程池生命周期**已随 P0 治理批次收口**：`AgentChatController` 的 SSE 池由无界改为上限 64、打满返回 503，12 个类补了 `@PreDestroy`（11 个持池类，外加顺带关闭各通道限流器调度器的 `LlmGateway`），`ExecutorShutdownGuardTest` 防止再新增没有关闭路径的裸池 |
 
 ---
 

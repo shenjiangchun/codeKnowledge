@@ -97,7 +97,8 @@
 | 查询分解 | `QueryDecomposer` | 把需求拆成带意图的子查询 | `ram.nodes.impact.QueryDecomposer` | [RAM需求评估](../03-模块说明/RAM需求评估.md) |
 | **向量索引** | vector index | Neo4j 原生索引，cosine 相似度 | `Neo4jInitializer.VECTOR_INDEX_SPECS` | [Neo4j图存储与检索](../03-模块说明/Neo4j图存储与检索.md) |
 | 重排 | rerank | 可选的外部精排 | `neo4j.service.RerankService` | 同上 |
-| 检索类型 | `SearchType` | 显式指定检索面：`METHOD` / `CLASS` / `SQL` / `ENTRY` / `ALL` | `neo4j.model.SearchType` | 同上 |
+
+> 原有「检索类型 `SearchType`（`METHOD` / `CLASS` / `SQL` / `ENTRY` / `ALL`）」一行已移除：该枚举在主代码中零引用，已随 P0 治理批次删除；检索面实际由 `QueryTypeDetector` 判定。
 
 ---
 
@@ -278,12 +279,12 @@ flowchart TD
 |------|------|
 | Spring AI `ChatClient` | 主代码引用为 0；`pom.xml` 仍声明依赖并排除自动配置 |
 | `RamClaudeJsonClient`、`ClaudeSessionService`、`AgentTools` | 类已删除 |
-| `AnthropicHttpClient` | 源文件仍在，无调用方 |
+| `AnthropicHttpClient` 及整个 `ram/sdk` 包 | 类已删除（P0 治理批次：主代码零调用方） |
 | `service/intent`（意图识别、对话协调器） | 包已删除 |
 | `ExceptionPathService`、`RiskAnalysisService`、`SuggestionService`，及 `service/semantic`、`service/risk`、`service/suggestion` 三个子包 | 类名不存在；三个子包已随提交 `9906e1b` 作为无调用方死代码删除 |
 | `publicProjectPath`（公共图谱） | 属性已退役：启动时删除索引并移除该属性 |
 | 节点标签 `MethodNode` / `EntryPointNode` / `SqlNode` | 实际标签是 `Method` / `EntryPoint` / `Sql`；`*Node` 只是 Java 类名 |
-| Playwright 日志云兜底模式 | 主代码无 Playwright 引用 |
+| Playwright 日志云兜底模式 | 主代码无 Playwright 引用；`pom.xml` 里的 Playwright 依赖已随 P0 治理批次移除，只剩 `application.yml` 的 `logcloud.browser.*` 配置残留 |
 | `ram/safety`（熔断器、幂等守卫） | 包已删除（提交记录：2026-07-30「delete ram/safety zombie code」） |
 
 ---

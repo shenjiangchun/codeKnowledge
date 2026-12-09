@@ -32,15 +32,15 @@
 | 文件 | 类型 | 职责 | 行数 |
 |------|------|------|------|
 | `src/views/ram/RamChatView.vue` | 页面 | RAM 对话主页 | 128 |
-| `src/views/ram/chat/ChatSidebar.vue` | 组件 | 会话列表 | 128 |
+| `src/views/ram/chat/ChatSidebar.vue` | 组件 | 会话列表 | 129 |
 | `src/views/ram/chat/ChatMessageList.vue` | 组件 | 事件 → 轮次 → 消息 / 工具步骤 | 245 |
-| `src/views/ram/chat/ChatInputBox.vue` | 组件 | 输入框 | 67 |
+| `src/views/ram/chat/ChatInputBox.vue` | 组件 | 输入框 | 68 |
 | `src/views/ram/chat/ProjectPickerDialog.vue` | 组件 | 新建会话时的项目选择 | 113 |
 | `src/views/ram/chat/StepCard.vue` | 组件 | 一轮里的工具调用步骤 | 142 |
 | `src/views/ram/chat/MermaidBlock.vue` | 组件 | 回答中的 Mermaid 图 | 95 |
-| `src/views/fix/FixChatView.vue` | 页面 | 异常修复会话页 | 276 |
+| `src/views/fix/FixChatView.vue` | 页面 | 异常修复会话页 | 285 |
 | `src/stores/ramChatStore.ts` | Store | 会话、当前事件、流式状态 | 102 |
-| `src/composables/useRamChatWebSocket.ts` | Composable | `/ws/ram-chat` 连接 | 100 |
+| `src/composables/useRamChatWebSocket.ts` | Composable | `/ws/ram-chat` 连接 | 105 |
 | `src/api/ramChat.ts` | API | 8 个对话接口 | 72 |
 | `src/api/fix.ts` | API | 5 个修复会话接口 | 50 |
 

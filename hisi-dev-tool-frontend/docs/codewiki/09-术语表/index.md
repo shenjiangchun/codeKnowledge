@@ -40,7 +40,6 @@
 | **坏味道** | Smell | 架构层面的反模式，如大泥球、上帝类、枢纽类、幽灵类 | `ArchitectureDiagnosisView` |
 | **健康分** | Health score | 架构诊断给出的 0–100 分与 A–D 等级 | `DiagnosisReport` |
 | **快照** | Snapshot | 某次诊断报告的持久化版本，可回看 | `SnapshotItem` |
-| **伪终端** | PTY | 后端为每个终端会话维持的伪终端进程，浏览器里的终端通过它运行 Claude CLI | `createTerminalConnection` |
 | **工作空间会话** | Workspace session | （已随 Claude 终端移除） | — |
 | **技术债待办** | Workbench item | 由日志分析或架构分析产出、等待处理的条目 | `WorkbenchItem` |
 | **技术债清零** | Clear | 待办被修复并验证通过后的状态 | `ItemStatus` 的 `DONE` |
