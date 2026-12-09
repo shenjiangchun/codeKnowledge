@@ -202,16 +202,18 @@ async function handlePendingHandoff() {
   const handoff = store.consumePendingHandoff()
   if (!handoff) return
   handlingHandoff = true
+  // 后端把 id 序列化成字符串（"49545"），而深链分支把它转成了 number：两边都按字符串比，两种来源的 itemId 才都能命中
+  const isHandoffItem = (i: WorkbenchItem) => String(i.id) === String(handoff.itemId)
   try {
     // 强制刷新：报告页可能刚刚调过 workbenchApi.sync() 新增待办
     await load(true)
-    const target = items.value.find(i => i.id === handoff.itemId)
+    const target = items.value.find(isHandoffItem)
     if (!target) return
     const existingRun = target.currentRunId ? runs.value.find(r => r.id === target.currentRunId) : undefined
     const canStart = target.status === 'NEW' || target.status === 'FAILED'
     if (handoff.autofix && authStore.isAdmin && canStart && existingRun?.status !== 'QUEUED') {
       await autofix(target)
-      const latest = items.value.find(i => i.id === handoff.itemId)
+      const latest = items.value.find(isHandoffItem)
       if (latest) openMonitor(latest)
     } else if (existingRun || target.currentRunId) {
       openMonitor(target, existingRun)

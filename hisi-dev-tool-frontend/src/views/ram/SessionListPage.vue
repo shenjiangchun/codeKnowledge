@@ -7,6 +7,7 @@ import { onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { listRamSessions, type SessionSummary } from '@/api/ram'
+import { formatEpoch } from '@/utils/formatEpoch'
 
 const router = useRouter()
 
@@ -60,9 +61,8 @@ function statusLabel(status: string | null): string {
   }
 }
 
-function formatTime(ts: number): string {
-  if (!ts) return '—'
-  return new Date(ts).toLocaleString()
+function formatTime(ts: number | string | null): string {
+  return formatEpoch(ts)
 }
 
 function truncate(s: string | null, max = 80): string {

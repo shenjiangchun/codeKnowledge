@@ -29,7 +29,7 @@ class SseTicketServiceTest {
     @Test
     void consumeRejectsWrongPath() {
         String ticket = service.mint("alice", "MEMBER", PATH);
-        assertNull(service.consume(ticket, "/api/workflow/sessions/s1/stream"));
+        assertNull(service.consume(ticket, "/api/v2/workflow/sessions/s1/stream"));
     }
 
     @Test
@@ -40,9 +40,10 @@ class SseTicketServiceTest {
 
     @Test
     void allowedPathWhitelist() {
-        assertTrue(service.isAllowedPath("/api/workflow/sessions/s1/stream"));
         // 工作流前端只走 v2（v1 前缀已退役）：漏了它，页面换不到工作流流的票
         assertTrue(service.isAllowedPath("/api/v2/workflow/sessions/s1/stream"));
+        // 退役的 v1 前缀没有处理器，不再换票
+        assertFalse(service.isAllowedPath("/api/workflow/sessions/s1/stream"));
         assertTrue(service.isAllowedPath("/api/ram/sessions/s1/stream"));
         assertTrue(service.isAllowedPath("/api/merge-analysis/sessions/s1/stream"));
         // 前缀白名单：更长的后缀也允许换票，但消费时按路径精确匹配（见 consumeRejectsWrongPath）
