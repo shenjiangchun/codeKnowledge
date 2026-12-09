@@ -12,6 +12,8 @@ import org.springframework.stereotype.Component;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import jakarta.annotation.PreDestroy;
+
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
@@ -189,5 +191,10 @@ public class MultiQuerySearcher {
                 entry.setValue(cap);
             }
         }
+    }
+
+    @PreDestroy
+    void shutdown() {
+        searchExecutor.shutdownNow();
     }
 }

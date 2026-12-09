@@ -11,10 +11,17 @@ import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMock
 import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
 import org.springframework.boot.test.mock.mockito.MockBean;
 import org.springframework.http.MediaType;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.test.web.servlet.MockMvc;
-import java.util.Map;
 
+import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -25,6 +32,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class AgentChatControllerTest {
 
     @Autowired private MockMvc mockMvc;
+    @Autowired private AgentChatController controller;
 
     @MockBean private com.huawei.hisi.agentbase.ReActSession reactSession;
     @MockBean private JwtTokenProvider jwtTokenProvider;
@@ -136,6 +144,46 @@ class AgentChatControllerTest {
                             {"sessionId":"s1"}
                             """))
                 .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    @DisplayName("对话流执行池有上限（回归：原先是无界的 newCachedThreadPool）")
+    void sseExecutorIsBounded() {
+        Object executor = ReflectionTestUtils.getField(controller, "sseExecutor");
+        assertNotNull(executor);
+        var pool = (ThreadPoolExecutor) executor;
+        assertEquals(AgentChatController.MAX_CONCURRENT_STREAMS, pool.getMaximumPoolSize());
+    }
+
+    @Test
+    @DisplayName("在途对话流达到上限时返回 503，而不是继续建线程")
+    void saturatedExecutor_returns503() throws Exception {
+        var pool = (ThreadPoolExecutor) ReflectionTestUtils.getField(controller, "sseExecutor");
+        CountDownLatch release = new CountDownLatch(1);
+        CountDownLatch allStarted = new CountDownLatch(AgentChatController.MAX_CONCURRENT_STREAMS);
+        try {
+            for (int i = 0; i < AgentChatController.MAX_CONCURRENT_STREAMS; i++) {
+                pool.execute(() -> {
+                    allStarted.countDown();
+                    try {
+                        release.await();
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                });
+            }
+            assertTrue(allStarted.await(10, TimeUnit.SECONDS), "占位任务应全部拿到线程");
+
+            mockMvc.perform(post("/api/chat/dialog")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("""
+                                {"message":"帮我理解这个项目"}
+                                """))
+                    .andExpect(status().isServiceUnavailable());
+            assertEquals(AgentChatController.MAX_CONCURRENT_STREAMS, pool.getPoolSize(), "被拒绝的请求不应新建线程");
+        } finally {
+            release.countDown();
+        }
     }
 
     @Test

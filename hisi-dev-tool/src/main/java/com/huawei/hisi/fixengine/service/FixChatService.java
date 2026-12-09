@@ -14,6 +14,8 @@ import org.springframework.stereotype.Service;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.UUID;
+import jakarta.annotation.PreDestroy;
+
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -187,5 +189,10 @@ public class FixChatService {
 
     private static String idemKey(long sid, String kind, String turnId) {
         return "fix-" + sid + "-" + turnId + "-" + kind;
+    }
+
+    @PreDestroy
+    void shutdown() {
+        asyncExecutor.shutdownNow();
     }
 }

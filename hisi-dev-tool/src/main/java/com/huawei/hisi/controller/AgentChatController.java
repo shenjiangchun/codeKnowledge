@@ -4,6 +4,8 @@ import com.huawei.hisi.config.AgentTypeRegistry;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import com.huawei.hisi.agentbase.ReActSession;
+import jakarta.annotation.PreDestroy;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -18,7 +20,10 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.SynchronousQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Unified SSE endpoint for all LLM agent types.
@@ -33,10 +38,18 @@ import java.util.concurrent.Executors;
 @RequiredArgsConstructor
 public class AgentChatController {
 
+    /** 同时在途的对话流上限；满了以后新请求直接 503，而不是无界地继续建线程。 */
+    static final int MAX_CONCURRENT_STREAMS = 64;
+
     private final ReActSession reactSession;
     private final AgentTypeRegistry agentTypeRegistry;
 
-    private final ExecutorService sseExecutor = Executors.newCachedThreadPool(r -> {
+    /**
+     * 对话流的执行池：语义同 newCachedThreadPool（来一个请求起一个线程，空闲 60 秒回收），只是线程数有上限。
+     * 原先的缓存池没有上限，并发上来会无限建线程。
+     */
+    private final ExecutorService sseExecutor = new ThreadPoolExecutor(
+            0, MAX_CONCURRENT_STREAMS, 60L, TimeUnit.SECONDS, new SynchronousQueue<>(), r -> {
         Thread t = new Thread(r, "agent-chat-sse");
         t.setDaemon(true);
         return t;
@@ -69,37 +82,50 @@ public class AgentChatController {
         emitter.onTimeout(() -> log.warn("[AgentChat] SSE timeout: agentType={}", agentType));
         emitter.onCompletion(() -> log.debug("[AgentChat] SSE done: agentType={}", agentType));
 
-        sseExecutor.execute(() -> {
-            try {
-                emitter.send(SseEmitter.event().name("session").data(sessionId));
-
-                // 通用对话走统一运行时（声明 chat：只读图谱/日志/APM 工具），增量经会话事件流回
-                com.huawei.hisi.agentbase.ReActSession.Result result = reactSession.run(
-                        com.huawei.hisi.agentbase.AgentRegistry.agent("chat").orElseThrow(),
-                        "chat-" + UUID.randomUUID().toString().substring(0, 12),
-                        java.nio.file.Path.of(System.getProperty("user.dir")),
-                        config.getSystemPrompt() != null ? config.getSystemPrompt() : "",
-                        request.message(),
-                        event -> forwardDelta(event, emitter),
-                        () -> false);
-                if (result.note() != null && (result.text() == null || result.text().isBlank())) {
-                    emitter.send(SseEmitter.event().name("error").data(result.note()));
-                } else {
-                    emitter.send(SseEmitter.event().data("[DONE]"));
-                }
-                emitter.complete();
-            } catch (Exception e) {
-                log.error("[AgentChat] Fatal error: agentType={}", agentType, e);
-                try {
-                    emitter.send(SseEmitter.event().name("error").data(e.getMessage()));
-                    emitter.complete();
-                } catch (IOException ex) {
-                    emitter.completeWithError(ex);
-                }
-            }
-        });
+        try {
+            sseExecutor.execute(() -> streamChat(agentType, config, request, emitter));
+        } catch (RejectedExecutionException e) {
+            log.warn("[AgentChat] SSE stream rejected: agentType={}, in-flight limit={}", agentType, MAX_CONCURRENT_STREAMS);
+            return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).build();
+        }
 
         return ResponseEntity.ok(emitter);
+    }
+
+    private void streamChat(String agentType, AgentTypeRegistry.AgentTypeConfig config, ChatRequest request,
+                            SseEmitter emitter) {
+        try {
+            emitter.send(SseEmitter.event().name("session").data(request.sessionId() != null ? request.sessionId() : ""));
+
+            // 通用对话走统一运行时（声明 chat：只读图谱/日志/APM 工具），增量经会话事件流回
+            com.huawei.hisi.agentbase.ReActSession.Result result = reactSession.run(
+                    com.huawei.hisi.agentbase.AgentRegistry.agent("chat").orElseThrow(),
+                    "chat-" + UUID.randomUUID().toString().substring(0, 12),
+                    java.nio.file.Path.of(System.getProperty("user.dir")),
+                    config.getSystemPrompt() != null ? config.getSystemPrompt() : "",
+                    request.message(),
+                    event -> forwardDelta(event, emitter),
+                    () -> false);
+            if (result.note() != null && (result.text() == null || result.text().isBlank())) {
+                emitter.send(SseEmitter.event().name("error").data(result.note()));
+            } else {
+                emitter.send(SseEmitter.event().data("[DONE]"));
+            }
+            emitter.complete();
+        } catch (Exception e) {
+            log.error("[AgentChat] Fatal error: agentType={}", agentType, e);
+            try {
+                emitter.send(SseEmitter.event().name("error").data(e.getMessage()));
+                emitter.complete();
+            } catch (IOException ex) {
+                emitter.completeWithError(ex);
+            }
+        }
+    }
+
+    @PreDestroy
+    void shutdown() {
+        sseExecutor.shutdownNow();
     }
 
     /** 会话的文本增量 → SSE 的 OpenAI 风格 chunk。 */

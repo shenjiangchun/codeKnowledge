@@ -1,5 +1,6 @@
 package com.huawei.hisi.llmgateway;
 
+import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
@@ -94,6 +95,11 @@ public class LlmGateway {
 
     static boolean is429(Throwable t) {
         return t instanceof RestClientResponseException r && r.getStatusCode().value() == 429;
+    }
+
+    @PreDestroy
+    void shutdown() {
+        limiters.values().forEach(ChannelLimiter::shutdown);
     }
 
     private static int statusOf(Throwable t) {

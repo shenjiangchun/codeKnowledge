@@ -10,6 +10,7 @@ import com.huawei.hisi.ram.model.EventType;
 import com.huawei.hisi.ram.repository.AgentEventRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import jakarta.annotation.PreDestroy;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 import reactor.core.Disposable;
@@ -348,5 +349,10 @@ public class RamChatOrchestrator {
             enriched.put("createdAt", System.currentTimeMillis() / 1000L);
         }
         return enriched;
+    }
+
+    @PreDestroy
+    void shutdown() {
+        asyncExecutor.shutdownNow();
     }
 }
