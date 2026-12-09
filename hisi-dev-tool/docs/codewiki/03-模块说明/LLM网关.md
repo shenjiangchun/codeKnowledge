@@ -1,75 +1,66 @@
 # LLM 网关（进程内）
 
-> 自动生成于 2026-11-30，基于 `977cb9c`
+> 自动生成于 2026-12-09，基于 `5174365` 版本（v6.0）
 
 | 属性 | 值 |
 |------|-----|
 | **所属层** | 基础设施层 |
-| **目录** | `llmgateway/`（10 个文件） |
-| **核心类** | `LlmGateway`、`ChannelLimiter`、`CooldownState`、`LlmProxyController`、`LlmCallRecorder`、`LlmGatewayProperties` |
-| **REST** | `POST /api/llm-proxy/v1/messages`（pi 专用，回环+代理令牌）、`GET /api/llm-gateway/status` |
-| **存储** | SQLite `llm_call_log`（启动时清理 14 天前） |
+| **目录** | `llmgateway/`（7 个核心文件） |
+| **核心类** | `LlmGateway`、`ChannelLimiter`、`CooldownState`、`LlmProxyController`、`LlmCallRecorder`、`LlmGatewayProperties`、`LlmSchemaInitializer` |
+| **REST** | `POST /api/llm-proxy/**`（pi 专用，回环 + 代理令牌）、`GET /api/llm-gateway/status` |
+| **存储** | SQLite `llm_call_log`（启动时自动清理 14 天前记录） |
 
 ---
 
 ## 1. 模块概述
 
-### 1.1 职责定义
+**核心职责**：把进程内直连出口与 `pi` 子进程收敛为统一准入层——按上游账号分通道执行「冷却 → RPM 令牌 → 在途并发许可」三段式限流、429 指数冷却、`pi` 回环代理（真实密钥绝不离开 Java 进程）与调用落库。
 
-**核心职责**：把四条进程内直连出口与 pi 子进程收敛为统一准入——按上游账号分通道的「冷却 → RPM 令牌 → 在途许可」三段式限流、429 冷却、pi 回环代理、调用落库。根治上游账户级 429（智谱 1302 = 账户在途并发限制）。
+```mermaid
+flowchart LR
+    PI["pi 子进程<br/>(代理令牌 HISI_LLM_KEY)"]:::ext
+    DIR["直连业务出口<br/>UnifiedText / UnifiedEmbedding<br/>DeepseekJson / ApmClaude"]:::entry
+    PROXY["LlmProxyController<br/>回环 + 令牌校验 + 透传错误体"]:::proc
+    GW["LlmGateway<br/>①冷却 → ②RPM 令牌 → ③在途许可"]:::core
+    UP["上游模型网关 / 向量服务"]:::ext
+    DB[("SQLite<br/>llm_call_log")]:::data
+
+    PI --> PROXY --> GW --> UP
+    DIR --> GW
+    GW --> DB
+
+    classDef entry fill:#1565c0,stroke:#0d47a1,color:#fff
+    classDef core fill:#fff8e1,stroke:#f57c00,color:#e65100
+    classDef proc fill:#e3f2fd,stroke:#1976d2,color:#0d47a1
+    classDef data fill:#e8f5e9,stroke:#388e3c,color:#1b5e20
+    classDef ext fill:#fce4ec,stroke:#c62828,color:#b71c1c
+```
 
 | 本模块负责 | 本模块不负责 | 由谁负责 |
 |-----------|-------------|---------|
-| 准入（限流/冷却）、429 观测、调用落库 | 重试与业务语义 | 各调用方自己的重试循环（网关只准入，不重试，避免两层重试相乘） |
-| pi 的模型出口代理 | pi 进程本身 | `piagent/` |
-| 上游真实密钥保管 | — | 只留在本进程；pi 拿到的是每次启动随机生成的代理令牌 |
+| 准入（限流 / 冷却）、429 观测、调用落库 | 重试与业务语义 | 各调用方自己的重试循环（避免两层重试相乘） |
+| pi 的模型出口代理与真密钥保管 | pi 进程与上下文探测 | [pi-agent底座](./pi-agent底座.md) |
 
-### 1.2 通道划分（按上游账号，不按 Java 类）
+---
 
-| 通道 | 调用方 | 上游 |
+## 2. 通道划分与准入语义
+
+| 通道 | 调用方 | 说明 |
 |------|-------|------|
-| `glm-text` | `UnifiedTextService` | open.bigmodel.cn（GLM-4.7-Flash） |
-| `siliconflow-embedding` | `UnifiedEmbeddingService` | api.siliconflow.cn |
-| `gw-claude` | `DeepseekJsonClient` + pi 代理 | `anthropic.*`（1.95.145.190:8888） |
-| `dmxapi` | `ApmClaudeLlmClient` | dmxapi.cn |
+| `glm-text` | `UnifiedTextService` | 文本批量生成与 KG 描述 |
+| `siliconflow-embedding` | `UnifiedEmbeddingService` | 向量生成 |
+| `gw-claude` | `DeepseekJsonClient` + `LlmProxyController`（pi 代理） | Anthropic 兼容协议主通道 |
+| `dmxapi` | `ApmClaudeLlmClient` | APM / 修复引擎直连通道 |
 
-### 1.3 准入语义
+- 单一准入预算（默认 120s）覆盖冷却、RPM 与在途许可三段等待；批量流量先占批量车道，预留 `interactiveReserve` 个名额保障交互请求不被饿死。
+- `LlmProxyController` 流式逐块转发并在客户端断开时立即中止上游；对非 429 上游错误原样透传状态码与错误体（`d22c5a6`），不抛异常以免被 `GlobalExceptionHandler` 包成 500 诱发盲目重试。
 
-```
-请求 → ①等冷却结束（429 指数退避 20→40→80→120s，排住不快速失败）
-     → ②取 RPM 令牌（TokenBucketRateLimiter，取到即消耗）
-     → ③取在途许可（Semaphore，用完归还 = 1302 的真实口径；批量走批量车道，
-        给交互留 interactiveReserve 个名额）
-     → 发 HTTP → 归还
-```
+---
 
-- 单一准入预算（默认 120s）覆盖三段等待，不叠加；拿到许可后再查截止时间（僵尸请求防护）。
-- 网关**原样重抛** `RestClientResponseException` 子类型，各调用方的异常分支重试契约不变。
-- 批量请求先占批量车道再占总量名额——否则会抢走最后一个交互名额后卡在批量车道，饿死交互流量。
+## 3. 可观测与依赖
 
-## 2. pi 回环代理
-
-`PiAgentInstaller.provider()` 在 `llm.gateway.proxy-enabled=true` 时把 `models.json` 的
-baseUrl 写成 `http://localhost:{port}/api/llm-proxy`（pi 拼 `/v1/messages?beta=true`）；
-`PiFlowClient` 注入随机代理令牌为 `HISI_LLM_KEY` 并合并 `NO_PROXY=127.0.0.1,localhost,::1`。
-代理流式逐块转发（客户端断开即中止上游）、回环+令牌校验、上游 429 等冷却后自己重发一次、
-错误用显式状态码（403/401/429+Retry-After/502/504），不抛异常（`GlobalExceptionHandler`
-会包成 500，pi 视 500 为可重试）。
-
-## 3. 可观测
-
-- `GET /api/llm-gateway/status`：每通道在途/排队/冷却剩余/429 计数/累计准入。
-- `llm_call_log`：channel/model/purpose/status/http_status/latency_ms/queue_wait_ms/error_code，
-  有界队列+单刷写线程批量落库，fail-open；绝不记录密钥。
-
-## 4. 依赖关系
-
-| 方向 | 依赖 | 用途 |
-|------|------|------|
-| 上游 | `utils/TokenBucketRateLimiter` | RPM 节拍（复用） |
-| 上游 | `config/CorsConfig` 白名单 | `/api/llm-proxy/**` 免登录拦截器 |
-| 下游 | `service/Unified{Text,Embedding}Service`、`DeepseekJsonClient`、`ApmClaudeLlmClient` | 四个出口经网关准入 |
-| 下游 | `piagent/PiAgentInstaller`、`PiFlowClient` | 回环代理与代理令牌 |
+- `GET /api/llm-gateway/status`（纯读匿名可达）：展示各通道在途数、排队数、冷却剩余、429 计数与累计准入。
+- `llm_call_log`：有界队列 + 单刷写线程异步批量落库，绝不记录密钥。
 
 ---
 

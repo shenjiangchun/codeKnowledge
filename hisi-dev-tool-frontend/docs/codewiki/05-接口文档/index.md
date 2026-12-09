@@ -1,4 +1,4 @@
-> 自动生成于 2026-11-26，基于 `99d0037` 版本
+> 自动生成于 2026-12-09，基于 `5174365` 版本（v6.0）
 
 # 接口文档
 
@@ -12,11 +12,11 @@
 
 | 类型 | 数量 | 基础路径 | 协议 | 调用方式 |
 |------|------|---------|------|---------|
-| HTTP（REST） | 285 个去重后的"方法 + 路径" | `/api` | HTTP | `utils/request.ts` 的 axios 实例；3 处用 `fetch` |
-| SSE 流 | 4 个 | `/api` | `text/event-stream` | 4 个 Composable 用 `EventSource`；1 处 `EventSource` 无调用方 |
-| WebSocket | 7 个 | `/ws` | WebSocket | 6 个 Composable + 1 个连接工厂 |
+| HTTP（REST） | 264 个去重后的"方法 + 路径" | `/api` | HTTP | `utils/request.ts` 的 axios 实例；2 处用 `fetch`（`agentChat.ts` 流式对话、`architectureDiagnosis.ts` 导出） |
+| SSE 流 | 4 个（3 个 `EventSource` 事件流 + 1 个 `fetch` 流式对话） | `/api` | `text/event-stream` | 事件流经一次性票据订阅（`sse-ticket.ts`），每次打开流前现换一张票；对话流用 `fetch` 带 Bearer 头 |
+| WebSocket | 4 个 | `/ws` | WebSocket | 4 个 Composable，统一经 `utils/wsUrl.ts` 携带 `?token=<JWT>` |
 
-数量由脚本从 `src/api/*.ts` 与 `SettingsView.vue` 的调用语句中抽取并去重得到。唯一的跨模块重复是 `GET /callchain/projects`（两个未接线模块各定义了一次）。
+数量为本页第 2 节各表按"方法 + 路径"去重后的行数（2026-12-09 复核；v6 已删除旧终端 / 旧诊断等模块，总数比上一版少）。唯一的跨模块重复是 `GET /callchain/projects`（两个未接线模块各定义了一次）。
 
 ### 1.2 状态标记
 
@@ -26,8 +26,8 @@
 |------|------|------|
 | （无标记） | 在用：从路由或入口可达的代码会调用 | 200 |
 | 仅地址栏 | 调用方页面存在且可达，但没有任何导航入口，只能手输地址 | 5 |
-| 无调用 | 函数有定义，但没有任何文件调用 | 68 |
-| 仅未引用组件 | 只被"存在但无人引用"的组件调用 | 12 |
+| 无调用 | 函数有定义，但没有任何文件调用 | 49 |
+| 仅未引用组件 | 只被"存在但无人引用"的组件调用 | 10 |
 
 > 四类合计 285。数量由脚本对全仓库导入关系解析后按行归类得到。
 
@@ -347,7 +347,6 @@ span 与进程日志在运行期经 WebSocket 获得，所以对应的 REST 查�
 | GET | `/v2/knowledge-graph/api-consumers` | `frontendBackendApi.getApiConsumers` | 无调用 |
 | GET | `/v2/knowledge-graph/backend-deps` | `frontendBackendApi.getBackendDeps` | 无调用 |
 | GET | `/v2/knowledge-graph/frontend-backend/graph` | `frontendBackendApi.getFrontendBackendGraph` | 仅未引用组件 |
-| GET | `/project-name-group/{groupName}` | `projectNameGroupApi.getGroup` | 无调用 |
 
 ### 2.13 项目与 Git（`project.ts`、`remote-project.ts`、`projectGroup.ts`、`kg-schedule.ts`、`git.ts`）
 
@@ -368,8 +367,6 @@ span 与进程日志在运行期经 WebSocket 获得，所以对应的 REST 查�
 | GET | `/project-group` | `projectGroupApi.getGroups` | — | |
 | POST | `/project-group` | `projectGroupApi.saveGroup` | `b ProjectGroup` | |
 | DELETE | `/project-group/{appId}` | `projectGroupApi.deleteGroup` | — | |
-| GET | `/project-group/{appId}` | `projectGroupApi.getGroup` | — | 无调用 |
-| GET | `/project-group/by-path` | `projectGroupApi.getGroupByPath` | `q path` | 无调用 |
 | GET | `/kg-schedules` | `listKgSchedules` | — | |
 | POST | `/kg-schedules` | `createKgSchedule` | `b CreateKgScheduleRequest` | |
 | PUT | `/kg-schedules/{id}` | `updateKgSchedule` | `b UpdateKgScheduleRequest` | |
@@ -463,23 +460,17 @@ span 与进程日志在运行期经 WebSocket 获得，所以对应的 REST 查�
 
 ## 3. SSE 与流式接口
 
-### 3.1 `EventSource` 流（4 个）
+### 3.1 `EventSource` 流（3 个活跃端点）
 
 | 流地址 | 用途 | 使用方 | 状态 |
 |--------|------|--------|------|
-| `GET /api/ram/sessions/{sessionId}/stream?afterSeq=` | RAM 需求分析事件 | `useRamSession` | 在用 |
-| `GET /api/merge-analysis/sessions/{sessionId}/stream?afterSeq=` | 合入分析事件 | `useMergeAnalysisSession` | 在用 |
-| `GET /api/v2/workflow/sessions/{sessionId}/stream?afterSeq=&token=` | 通用工作流事件 | `useWorkflow`、`useFixRunStream` | 在用 |
-| `GET /api/claude/stream?errorMessage=&errorType=&…`（已移除） | 日志流式分析 | `claudeApi.streamAnalyze` | 无调用 |
+| `GET /api/ram/sessions/{sessionId}/stream?afterSeq=&ticket=` | RAM 需求分析事件 | `useRamSession` | 在用 |
+| `GET /api/merge-analysis/sessions/{sessionId}/stream?afterSeq=&ticket=` | 合入分析事件 | `useMergeAnalysisSession` | 在用 |
+| `GET /api/v2/workflow/sessions/{sessionId}/stream?afterSeq=&ticket=` | 通用工作流与工作台修复事件 | `useWorkflow`、`useFixRunStream` | 在用 |
 
 **消息格式**：每条消息是一个 `MessageEvent`，`data` 为 JSON 字符串 `{ seq, type, payload }`。三个在用的流都只用 `onmessage`，不监听具名事件。`seq` 可能是数字也可能是字符串。
 
-**续传与令牌**：
-
-| 流 | 续传 | 令牌 |
-|----|------|------|
-| RAM、合入分析 | `afterSeq` | 不带令牌 |
-| 工作流 | `afterSeq` | `token` 查询参数，取自 `localStorage` |
+**续传与一次性票据（v6）**：已登录态建立 `EventSource` 前先经 `mintSseTicket(ticketPathOf(url))`（`POST /api/auth/sse-ticket`）换取 60 秒单次票据，再用 `withTicket` 拼成 `?ticket=` 打开流，避免长期 JWT 进入 URL 日志。服务端只认票据：流地址带 `?token=` 或不带参数都会 401（匿名 likewise），所以未登录时页面不会去订阅事件流；其余只读列表无需票据即可匿名加载。
 
 **前端识别的事件类型**
 
@@ -491,7 +482,7 @@ span 与进程日志在运行期经 WebSocket 获得，所以对应的 REST 查�
 
 ### 3.2 `fetch` 流式（1 个在用）
 
-`POST /api/chat/{agentType}`：用 `fetch` 发 POST，再按行解析响应体。`event:` 行给出事件类型（`session` / `error`），`data:` 行是 `{"choices":[{"delta":{"content":"…"}}]}` 形式的增量、纯文本或 `[DONE]`。
+`POST /api/chat/{agentType}`：用 `fetch` 发 POST（携带 `Authorization: Bearer`），再按行解析响应体。`event:` 行给出事件类型（`session` / `error`），`data:` 行是 `{"choices":[{"delta":{"content":"…"}}]}` 形式的增量、纯文本或 `[DONE]`。
 
 ### 3.3 取舍说明
 
@@ -503,33 +494,18 @@ span 与进程日志在运行期经 WebSocket 获得，所以对应的 REST 查�
 
 ---
 
-## 4. WebSocket 接口（7 个）
+## 4. WebSocket 接口（4 个活跃端点）
 
-地址为 `{ws或wss}://{当前主机}{路径}`，开发环境经 Vite 的 `/ws` 代理转发。
+地址经 `src/utils/wsUrl.ts` 统一构造为 `{ws或wss}://{当前主机}{路径}?token=<JWT>`，开发环境经 Vite 的 `/ws` 代理转发，服务端统一由 `JwtHandshakeInterceptor` 校验握手令牌。
 
 | 路径 | 用途 | 使用方 | 状态 |
 |------|------|--------|------|
-| `/ws/terminal`（已移除） | PTY 终端 | `createTerminalConnection` | 已移除 |
 | `/ws/apm` | APM span 与进程日志 | `useApmWebSocket` | 在用 |
 | `/ws/ram-chat?sessionId=` | RAM 对话事件 | `useRamChatWebSocket` | 在用 |
 | `/ws/log-analysis?reportId=` | 日志分析节点进度 | `useLogAnalysisWebSocket` | 在用 |
 | `/ws/log-followup?sessionId=` | 日志追问 | `useLogFollowupWebSocket` | 在用 |
-| `/ws/diagnosis` | 多智能体诊断 | `useDiagnosis` | 仅未引用组件 |
-| `/ws/dialog` | 自然语言对话 | `useDialogWebSocket` | 仅未引用组件 |
 
-当前七处连接在代码中都未附带令牌。
-
-### 4.1 `/ws/terminal`
-
-| 方向 | 消息 |
-|------|------|
-| 发 | `{ action: 'start' \| 'resume', cols, rows, initialPrompt?, claudeSessionId? }` |
-| 发 | `{ action: 'input', data }`、`{ action: 'resize', cols, rows }`、`{ action: 'ping' }` |
-| 收 | `{ type: 'output', data }`、`{ type: 'session_info', claudeSessionId }`、`{ type: 'ready' }`、`{ type: 'claude_ready' }`、`{ type: 'pong' }`、`{ type: 'error', data }` |
-
-客户端每 30 秒发一次 `ping`。类型定义里客户端动作还有 `continue`，页面代码中没有发送它。
-
-### 4.2 `/ws/apm`
+### 4.1 `/ws/apm`
 
 | 方向 | 消息 |
 |------|------|
@@ -569,8 +545,8 @@ stateDiagram-v2
 
 | 关注点 | 现状 |
 |--------|------|
-| 认证 | JWT 放 `Authorization: Bearer`；工作流 SSE 用查询参数；WebSocket 不带令牌 |
-| 绕过 axios 的调用 | `exportReport` 自行拼 `Authorization`；`agentChat.ts` 的 `fetch` 流式调用不带 `Authorization` 头 |
+| 认证 | REST 与 `fetch` 流式调用把 JWT 放 `Authorization: Bearer`；3 个 SSE 事件流用 60 秒一次性票据（`?ticket=`，不接受 `?token=`）；WebSocket 由 `wsUrl.ts` 统一携带 `?token=<JWT>` 通过握手校验 |
+| 绕过 axios 的调用 | `exportReport` 自行拼 `Authorization`；`agentChat.ts` 的 `fetch` 流式调用同样自行从 `localStorage` 取令牌并带 `Authorization` 头 |
 | 限流 | 前端没有限流逻辑，只识别 429 的文案 |
 | CORS | 前端不配置；开发环境同源（经 Vite 代理），不涉及跨域 |
 

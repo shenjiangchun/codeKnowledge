@@ -1,4 +1,4 @@
-> 自动生成于 2026-11-26，基于 `99d0037` 版本
+> 自动生成于 2026-12-09，基于 `5174365` 版本（v6.0）
 
 # 技术决策记录
 
@@ -426,7 +426,18 @@ flowchart LR
 
 ---
 
-## 18. 决策原则（归纳）
+## 18. ADR-017 ~ ADR-020：v6.0 团队平台化与 V3 外壳决策（`5174365`）
+
+| 编号 | 决策 | 核心依据与实现 |
+|------|------|---------------|
+| **ADR-017** | V3 视觉改造：5 组侧栏 + 顶栏项目抽屉 + `Ctrl+K` 命令面板 | 统一由 `composables/useShell.ts` 管理外壳态；顶栏项目切换支持按名称分组勾选，无需跳转项目管理页即可跨页切换作用域 |
+| **ADR-018** | 读写语义匿名纯读 + 103 处 `v-write` 指令 + 4 条 `requiresAdmin` 守卫 | 匿名用户免登录即可浏览工作台、项目、图谱、架构诊断（`persist=false`）、日志与需求历史；`directives/write.ts` 自动在匿名 / `MEMBER` 态收起写按钮；`/ram/new`、`/ram/status/new`、`/merge-analysis/new`、`/admin/users` 经路由守卫拦回非管理员 |
+| **ADR-019** | SSE 一次性 60 秒票据（`sse-ticket.ts`：`mintSseTicket` / `ticketPathOf` / `withTicket`）+ WebSocket 统一 JWT 构造（`wsUrl.ts`） | 解决 `EventSource` 无法携带 `Authorization` 头且避免长期 JWT 暴露在服务端访问日志中的安全风险；票据绑定签发时的流路径、用完即焚，服务端流路径不再接受 `?token=`；4 个 composable（`useFixRunStream`、`useMergeAnalysisSession`、`useRamSession`、`useWorkflow`）经此换票；WebSocket 统一经 `wsUrl.ts` 携带 `?token=` 通过后端 `JwtHandshakeInterceptor` |
+| **ADR-020** | 工作台 SDD 渲染 E2E 基线对照表 + 跨模块 `pendingHandoff` 收敛 | `StagePanel.vue` 呈现修复前 clean worktree 基线与修复后逐用例对比（`IMPROVED`/`REGRESSED`/`UNCHANGED`）；日志详情「自动修复」一键带入工作台定位到对应待办 |
+
+---
+
+## 19. 决策原则（归纳）
 
 以下原则是从现有代码归纳的，不是成文规定。
 

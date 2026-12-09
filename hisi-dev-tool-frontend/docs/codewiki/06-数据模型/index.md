@@ -1,4 +1,4 @@
-> 自动生成于 2026-11-26，基于 `99d0037` 版本
+> 自动生成于 2026-12-09，基于 `5174365` 版本（v6.0）
 
 # 数据模型
 
@@ -274,7 +274,7 @@ export type TerminalConnectionStatus = 'disconnected' | 'connecting' | 'connecte
 | `api/projectGroup.ts` / `projectNameGroup.ts` | `ProjectGroup`（`appId`、`appName`、`projectPaths`）、`ProjectNameGroup`（`groupName`、`groupPattern`、`projectNames`） |
 | `api/git.ts` | `GitStatus`、`GitCommit`、`CommitDiff`、`UpdateAllResponse` |
 | `api/logAnalysis.ts` | `AppLogConfig`：`appId`、`projectPath`、`dslQuery`、`pullIntervalMinutes`、`enabled`、`lastPullAt?` |
-| （`api/terminal.ts`） | 已随 Claude 终端移除 |
+| `api/sse-ticket.ts` / `api/center.ts` | `SseTicketResponse`（`ticket`、`expiresIn`）；`CenterItem`（待确认中心 / 运行托盘的统一条目：`kind`、`id`、`title`、`status`、`progress`、`url` 等，函数 `pendingItems()` / `runningItems()`）——均为 v6 新增 |
 
 ---
 

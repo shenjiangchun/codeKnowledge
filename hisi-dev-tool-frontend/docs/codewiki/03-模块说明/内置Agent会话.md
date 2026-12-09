@@ -1,13 +1,13 @@
 # 内置 Agent 会话
 
-> 自动生成于 2026-11-26，基于 `99d0037` 版本；2026-11-29 按 `3be297e` 重写：Claude 终端（PTY + 外部 Claude Code CLI）已移除，统一为内置 Agent 会话。
+> 自动生成于 2026-12-09，基于 `5174365` 版本（v6.0）
 
 | 属性 | 值 |
 |------|-----|
 | **所属层** | 表现层 + 应用层 |
-| **目录** | `src/views/ram/RamChatView.vue`、`src/api/agentChat.ts`、`src/api/session.ts`、`src/stores/ramChatStore.ts`、`src/types/session.ts` |
-| **路由** | `/ram/chat`、`/ram/chat/:sid`（名称 `RamChat`，标题「Agent 会话」） |
-| **依赖模块** | [状态管理](./状态管理.md)、[RAM需求分析](./RAM需求分析.md)、[API服务层](./API服务层.md) |
+| **目录** | `src/views/ram/RamChatView.vue`、`src/api/agentChat.ts`、`src/api/ramChat.ts`、`src/stores/ramChatStore.ts`、`src/composables/useRamChatWebSocket.ts` |
+| **路由** | `/ram/chat`、`/ram/chat/:sid`（名称 `RamChat` / `RamChatSession`，标题「Agent 会话」） |
+| **依赖模块** | [状态管理](./状态管理.md)、[RAM需求分析](./RAM需求分析.md)、[API服务层](./API服务层.md)、[实时通信](./实时通信.md) |
 
 ---
 
@@ -15,26 +15,42 @@
 
 ### 1.1 职责定义
 
-**核心职责**：内置 Agent 会话页——会话列表 + 统一对话端点（`/api/chat/{agentType}`）的流式聊天，替代原先的浏览器 PTY 终端与外部 Claude Code CLI（后者已随 `3be297e` 移除）。
+**核心职责**：内置 Agent 会话页与统一嵌入式对话通道——在页面内提供会话列表、多轮流式对话与工具调用轨迹展示，并经 `agentChatApi.universalChat`（`POST /api/chat/{agentType}`）服务于调用链 AI 分析、APM 诊断对话等嵌入式面板。原浏览器 PTY 终端与外部 Claude Code CLI 及旧 `/api/sessions` 已全部移除。
 
 **职责边界**：
 
 | 本模块负责 | 本模块不负责 | 由谁负责 |
 |-----------|-------------|---------|
-| 会话列表、消息流式展示、场景到 Agent 类型的映射 | 会话持久化与 Agent 编排 | 后端 `/api/chat/**`、`/api/sessions/**` |
-| 会话的增删改查、归档、导出、清空消息 | — | 后端 |
+| 会话列表展示、流式增量渲染、工具步骤折叠、中断/插入消息 | 会话持久化与 `pi` Agent 编排 | 后端 `/api/ram/chat/**`、`/api/chat/**` |
+| 嵌入式面板到 `agentType` 的统一流式调用 | 图谱检索与日志取证实现 | 后端 `piagent` + 进程内 MCP |
 
 ### 1.2 核心文件
 
 | 文件 | 类型 | 职责 |
 |------|------|------|
-| `src/views/ram/RamChatView.vue` | 页面 | 会话列表 + 聊天界面（约 128 行，复用会话 Store） |
-| `src/api/agentChat.ts` | API | `agentChatApi`：统一聊天与流式回调；`mapSceneToAgentType` 把旧场景名（`APM_DIAGNOSIS`、`call-chain-analysis`、`log-analysis`、`code-analysis`、默认 `dialog`）映射到 `/api/chat/{agentType}` 的路径段 |
-| `src/api/session.ts` | API | `sessionApi`：`/sessions` 的 list / get / update(PATCH) / delete / archive / export(markdown·json) / clearMessages |
-| `src/stores/ramChatStore.ts` | Store | `useRamChatStore`（会话与消息状态） |
-| `src/types/session.ts` | 类型 | `UniversalChatRequest`、`StreamCallbacks`、会话列表/详情/更新请求 |
+| `src/views/ram/RamChatView.vue` | 页面 | 会话侧栏 + 流式聊天工作区，复用 `ramChatStore` 与 `useRamChatWebSocket` |
+| `src/api/ramChat.ts` | API | `ramChatApi`：`/ram/chat` 会话 CRUD、发送消息、插入（inject）与中断（interrupt） |
+| `src/api/agentChat.ts` | API | `agentChatApi`：统一 `fetch` 流式聊天 `POST /api/chat/{agentType}`（仅 ADMIN 触发）与 `POST /api/chat/_list` |
+| `src/stores/ramChatStore.ts` | Store | `useRamChatStore`（会话与轮次消息状态） |
+| `src/composables/useRamChatWebSocket.ts` | Composable | 连接 `/ws/ram-chat/{sid}`（经 `wsUrl.ts` 携带 JWT） |
 
-流式聊天的鉴权边界见 [API服务层](./API服务层.md)（`EventSource` 不能带自定义请求头时的 token 走查询参数约定）。
+### 1.3 架构流向
+
+```mermaid
+flowchart LR
+    VIEW["RamChatView.vue"]:::entry --> STORE["useRamChatStore"]:::proc
+    STORE --> API["api/ramChat.ts<br/>REST /api/ram/chat/**"]:::api
+    VIEW --> WS["useRamChatWebSocket<br/>wsUrl.ts + JWT"]:::api
+    PANEL["APM / 调用链 AI 面板"]:::entry --> CHAT["api/agentChat.ts<br/>fetch POST /api/chat/{agentType}"]:::api
+    API --> BE[("后端 pi-agent 底座")]:::data
+    WS --> BE
+    CHAT --> BE
+
+    classDef entry fill:#1565c0,stroke:#0d47a1,color:#fff
+    classDef proc fill:#e3f2fd,stroke:#1976d2,color:#0d47a1
+    classDef api fill:#fff8e1,stroke:#f57c00,color:#e65100
+    classDef data fill:#e8f5e9,stroke:#388e3c,color:#1b5e20
+```
 
 ---
 
@@ -42,10 +58,10 @@
 
 | 方向 | 依赖 | 用途 |
 |------|------|------|
-| 上游 | `api/session.ts`、`api/agentChat.ts` | 会话 CRUD 与统一对话 |
-| 上游 | `stores/ramChatStore.ts` | 会话状态 |
-| 下游 | [RAM需求分析](./RAM需求分析.md) | `/ram/chat` 是需求分析主流程的对话入口 |
-| 下游 | [实时通信](./实时通信.md) | 流式响应的前端读取方式 |
+| 上游 | `api/ramChat.ts`、`api/agentChat.ts` | 对话会话管理与统一 SSE 对话 |
+| 上游 | `stores/ramChatStore.ts`、`composables/useRamChatWebSocket.ts` | 会话状态与实时推送 |
+| 下游 | [RAM对话与异常修复](./RAM对话与异常修复.md) | 共享 `ChatMessageList` / `ChatInputBox` 组件 |
+| 下游 | [实时通信](./实时通信.md) | WebSocket JWT 握手与 `fetch` 流式解析 |
 
 ---
 

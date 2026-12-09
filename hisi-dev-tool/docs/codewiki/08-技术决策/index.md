@@ -1,6 +1,6 @@
 # 技术决策记录
 
-> 自动生成于 2026-11-26，基于 `99d0037` 版本
+> 自动生成于 2026-12-09，基于 `5174365` 版本（v6.0）
 
 > 每条决策的依据只有两类：代码里的注释，或 git 提交记录的标题。提交记录只引用日期与标题。凡属推断的备选方案与权衡，都标明「推断」；代码里找不到依据的，不写。
 
@@ -327,7 +327,20 @@ OTel Java Agent 2.x 只支持 grpc 与 http/protobuf；后端直接接收 protob
 
 ---
 
-## 18. 决策时间线
+## 18. ADR-017 ~ ADR-022：v6.0 团队平台化架构决策（`5174365`）
+
+| 编号 | 决策 | 核心依据与实现 |
+|------|------|---------------|
+| **ADR-017** | 读写语义匿名纯读 + 写操作一律 ADMIN | 纯读业务查询匿名免登录，降低团队内网查阅门槛；只读 GET 中仅 `/api/team/**` 与 `/api/settings/**` 需登录；所有写操作、算力触发、`/api/users/**`、`GET /api/git/commits` 及 `persist≠false` 的快照持久化统一由 `AdminOnlyInterceptor` + `RoutePaths`（防 `;params`/编码绕过）要求 `ADMIN` |
+| **ADR-018** | `/mcp` 双面隔离 + 拆除 `act_*` / `scopeToken` 写管道 | 对外只有 `/mcp` 一个地址：回环来源进全量面供本机 `pi` 子进程用（40 工具），内网段来源由 `McpEndpointFilter` + `McpSourceClassifier` 判定后转发到只读面 `McpReadOnlyFaceConfig`（28 个只读工具白名单 + 逐请求审计），其余来源 403；写型 `act_*` 工具全部页面化并拆除 `scopeToken` / `<agent-dir>-act` 死管道，防止外部 Agent 越权写操作 |
+| **ADR-019** | 显式浅层路径翻译与项目登记（`sys_project`） | 团队多成员本机路径不同，引入 `ProjectRegistryController` + `ProjectRepository` + `ProjectAccessService`（项目与成员治理）和 `ProjectPathController` + `PathTranslationService` + `RepoPathNormalizer`（路径翻译），在入口显式将 `projectId + 相对路径` 译为平台规范绝对路径，而非在 Neo4j 底层做隐式重映射 |
+| **ADR-020** | 工作台 SDD 引入 E2E 基线对照（clean worktree） | `E2eStage` 在修复前后基于同一 `E2eBaselineComparison` 做逐用例对照（`IMPROVED`/`REGRESSED`/`UNCHANGED`），避免把原本就能过的用例当成修复成果 |
+| **ADR-021** | 模型上下文预算 4 级自动探测，不强制关 thinking | `ModelCapabilityResolver` 按 配置 → `/v1/models` → 静态映射 → 200k 兜底 解析窗口；通过 `PromptBudget` 首尾保留 + `ReActSession` `stop=length` 自动修正轮保证结构化 JSON 完整输出 |
+| **ADR-022** | 临时证据包迁离被分析仓库 + Git 检查 fail-closed | 架构深度分析证据包统一写 `~/.hisi-devtool/arch-evidence/`（保留最近 50 份），绝不污染被分析代码仓；Git 检查异常改为 fail-closed 拒绝误判 |
+
+---
+
+## 19. 决策时间线
 
 ```mermaid
 timeline
@@ -340,13 +353,13 @@ timeline
     2026-08-06 : 增量刷新 v3
     2026-08-19 : 架构分析平台与仪表盘
     2026-10-13 : 架构诊断后端模块
-    2026-11-26 : 工作台自动修复与 pi agent 基建
-    2026-11-26 : 所有 LLM 流迁移到 pi 统一底座
+    2026-11-26 : 工作台自动修复与 pi agent 基建，全流迁入 pi
+    2026-12-08 : v6.0 团队平台化（读写语义匿名纯读、双面 MCP、act_* 页面化、E2E 基线对照、4 级上下文探测）
 ```
 
 ---
 
-## 19. 决策原则
+## 20. 决策原则
 
 从上述注释与提交记录里能归纳出的原则：
 

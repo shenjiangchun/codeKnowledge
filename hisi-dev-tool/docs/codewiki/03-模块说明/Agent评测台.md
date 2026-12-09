@@ -1,54 +1,60 @@
 # Agent 评测台
 
-> 自动生成于 2026-11-30，基于 `2b5fccc`
+> 自动生成于 2026-12-09，基于 `5174365` 版本（v6.0）
 
 | 属性 | 值 |
 |------|-----|
-| **所属层** | 领域服务层 |
-| **目录** | `eval/`（8 个文件） |
-| **核心类** | `EvalService`、`EvalRepository`、`EvalScorers`、`KgProbe`、`StableKeys`、`EvalSchemaInitializer` |
-| **REST** | `/api/eval/suites`、`/api/eval/runs[/{id}]`、`/api/eval/candidates[/{id}/approve|reject]` |
+| **所属层** | 应用层 + 领域服务层 |
+| **目录** | `eval/`（9 个文件） |
+| **核心类** | `EvalController`、`EvalService`、`EvalRepository`、`EvalScorers`、`KgProbe`、`StableKeys`、`EvalSchemaInitializer` |
+| **REST** | `/api/eval/suites`、`/api/eval/runs`、`/api/eval/runs/{id}`、`/api/eval/runs/{suite}`、`/api/eval/candidates`、`/api/eval/candidates/refresh`、`/api/eval/candidates/{id}/approve`、`/api/eval/candidates/{id}/reject` |
 | **存储** | SQLite `eval_case` / `eval_run` / `eval_case_result` / `eval_candidate` |
 
 ---
 
 ## 1. 模块概述
 
-### 1.1 职责定义
+**核心职责**：零算力回放模式的 Agent 输出体检——检测黄金集漂移、流水线自洽、verify 校验信号，以及从历史 `agent_event` 挑选黄金集候选供人工审批。
 
-**核心职责**：回放模式（零算力）的 Agent 输出体检——golden 漂移、流水线自洽、verify 信号，
-以及从历史会话挑黄金集候选供人工确认。**不是**质量裁判：指标命名如实，回放只证明有限的事。
+```mermaid
+flowchart LR
+    EVT[("SQLite<br/>agent_event / workbench_fix_run")]:::data
+    COL["EvalService.collectCandidates<br/>提取 HITL / 编辑后检查点"]:::proc
+    CAND["eval_candidate<br/>人工 approve / reject"]:::core
+    CASE["eval_case<br/>启用黄金集"]:::data
+    SC["EvalScorers + KgProbe<br/>3 项确定性回放打分"]:::proc
+    NEO[("Neo4j<br/>稳定键回查")]:::data
+    RUN[("eval_run / eval_case_result")]:::data
 
-| 本模块负责 | 本模块不负责 | 由谁负责 |
-|-----------|-------------|---------|
-| 回放打分与落库 | 重跑模式（消耗算力） | 暂未实现 |
-| 候选黄金集人工确认流转 | 自动登记 golden（approve 只代表放行不代表正确） | — |
-| 稳定键（FQCN#method）回查图谱 | nodeId 的稳定保证 | nodeId 含签名 hash，见 [知识图谱构建](./知识图谱构建.md) |
+    EVT --> COL --> CAND -->|approve| CASE --> SC --> RUN
+    SC --> NEO
 
-### 1.2 三个确定性打分器
+    classDef proc fill:#e3f2fd,stroke:#1976d2,color:#0d47a1
+    classDef core fill:#fff8e1,stroke:#f57c00,color:#e65100
+    classDef data fill:#e8f5e9,stroke:#388e3c,color:#1b5e20
+```
 
-| 指标 | 语义 | 阈值/判定 |
-|------|------|----------|
-| `golden_resolution_rate` | golden 稳定键在当前图谱的可解析比例 | < 70% → 用例标 `STALE_GOLDEN` 而非记 0 分 |
-| `verify_checks_pass_rate` | RAM_IMPACT 会话 verify 检查点六项通过率 | Phase 0 修复 verify 真空后才有信号 |
-| `pipeline_self_consistency` | WB_FIX 终态与 tests/e2e 客观结论一致率 | 测试用例与修复出自同一模型，只说明流程自洽 |
+### 三个确定性打分器
 
-### 1.3 候选黄金集
+| 指标 | 语义 | 阈值 / 判定 |
+|------|------|------------|
+| `golden_resolution_rate` | golden 稳定键（`FQCN#method`）在当前 Neo4j 图谱的可解析比例 | `< 70%` 标记 `STALE_GOLDEN` |
+| `verify_checks_pass_rate` | `RAM_IMPACT` 会话 verify 检查点六项通过率 | 检验确认门前验证有效性 |
+| `pipeline_self_consistency` | `WB_FIX` 终态与 tests / e2e 客观结论一致率 | 检验自动修复流程自洽性 |
 
-`collectCandidates` 扫历史 `agent_event`：HITL_RES approve 或 CHECKPOINT edited=true 的
-impact 输出 → 稳定键 golden + `is_e2e` 标注（项目路径含 test-projects，e2e 自动批准流量
-单独剔除）；人工 `approve` 后转成启用用例。
+---
 
 ## 2. 依赖关系
 
 | 方向 | 依赖 | 用途 |
 |------|------|------|
-| 上游 | `ram/repository/AgentEventRepository` | 事件回放（含跨会话 `findByType`） |
+| 上游 | `ram/repository/AgentEventRepository` | 跨会话事件回放 |
 | 上游 | `neo4j/repository/Neo4jMethodNodeRepository` | 稳定键回查图谱 |
-| 上游 | `workbench/repository/WorkbenchFixRunRepository` | WB_FIX 终态 |
+| 上游 | `workbench/repository/WorkbenchFixRunRepository` | 读取修复运行终态 |
 
 ---
 
 > **相关文档**：
 > - 架构总览 → [02-架构设计](../02-架构设计/index.md)
-> - 会话与事件 → [会话与工作区](./会话与工作区.md)
+> - 会话与事件表 → [数据模型](../06-数据模型/index.md)
+> - 工作台自动修复 → [工作台与自动修复](./工作台与自动修复.md)

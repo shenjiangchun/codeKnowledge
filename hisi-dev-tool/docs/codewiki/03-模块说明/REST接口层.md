@@ -1,14 +1,13 @@
 # REST 接口层
 
-> 自动生成于 2026-11-26，基于 `99d0037` 版本；2026-11-28 按 `ecc9370` 更新
+> 自动生成于 2026-12-09，基于 `5174365` 版本（v6.0）
 
 | 属性 | 值 |
 |------|-----|
 | **所属层** | 接入层 |
-| **目录** | `controller/`（18 个控制器）+ 各业务包内的控制器（31 个） |
-| **规模** | 49 个控制器，359 条方法与路径映射（358 个不同的「方法 + 路径」） |
-| **方法分布** | GET 226、POST 109、DELETE 14、PUT 8、PATCH 2 |
-| **鉴权分布** | 公开 235、需登录 21、需管理员 103 |
+| **目录** | `controller/` + 各业务包内的控制器（共 **53** 个 REST 控制器） |
+| **规模** | **53** 个控制器，**314** 条活跃 HTTP 映射（308 条直接注解 + `WorkflowV2Controller` 继承 `WorkflowController` 的 6 条 GET） |
+| **鉴权原则（v6 读写语义）** | 纯读类接口（含匿名只读 GET 与白名单纯读 POST）支持**匿名免登录**；只读 GET 中仅 `/api/team/**` 与 `/api/settings/**` 要求已登录；`/api/users/**`、`GET /api/git/commits` 与所有写操作/算力触发统一要求 **ADMIN**；`/v1/traces` 受 `OtlpLoopbackFilter` 回环保护 |
 
 ---
 
@@ -36,84 +35,87 @@
 | `ApiResponse<T>` | 绝大多数业务接口 |
 | 裸领域对象 | `ImpactPredictionController`（`ResponseEntity<ImpactReport>` 等）、`SemanticSearchController.semanticSearchV2`（`Map`）、`OtlpReceiverController` |
 | SSE | `AgentChatController.chat`、`RamController.stream`、`MergeAnalysisController.stream`、`WorkflowController.stream`（均为 `SseEmitter`，`produces = text/event-stream`） |
-| 文件下载 | `SessionController.exportSession`、`LogAnalysisController`（导出 md / zip）、`MergeAnalysisController.exportReportMd`、`RamController.exportSessionAsMd`、`ArchitectureDiagnosisController.exportReport`、`OpsController.downloadLogs` |
+| 文件下载 | `LogAnalysisController`（导出 md / zip）、`MergeAnalysisController.exportReportMd`、`RamController.exportSessionAsMd`、`ArchitectureDiagnosisController.exportReport`、`OpsController.downloadLogs` |
 
-SSE 与文件下载接口的协议细节见 [05-接口文档](../05-接口文档/index.md) 与 [终端与WebSocket](./终端与WebSocket.md)。
-
----
-
-## 3. 鉴权矩阵
-
-规则实现在 [应用启动与全局配置](./应用启动与全局配置.md)，此处只列对接口的影响：
-
-| 路径或方法 | 要求 | 端点数 |
-|-----------|------|-------|
-| 以 `/api/auth/`、`/api/search/`、`/api/vector-search/`、`/api/ram/` 开头 | 不经过拦截器 | 3 + 5 + 2 + 27 = 37 |
-| 以 `/api/workflow/`、`/api/v2/workflow/`、`/api/workbench/` 开头（全部方法） | 需登录 | 8 + 13 = 21 |
-| 其余 GET（`/api/users` 开头除外） | 放行 | 198 |
-| 其余非 GET，以及 `/api/users` 开头的 GET | 需管理员 | 103 |
-
-令牌来源：`Authorization: Bearer <token>`，或查询参数 `token`（SSE 用）。令牌无效时请求照常进入拦截器，只是没有身份。
+SSE 与文件下载接口的协议细节见 [05-接口文档](../05-接口文档/index.md) 与 [WebSocket与实时通道](./WebSocket与实时通道.md)。
 
 ---
 
-## 4. 控制器清单
+## 3. 鉴权矩阵（v6 读写语义）
 
-「公开 / 登录 / 管理」为该控制器下三类端点的数量。
+规则由 `config/AdminOnlyInterceptor` + `RoutePaths.of(request)` 统一施加（防 `;params` / 百分号编码绕过），实现细节见 [应用启动与全局配置](./应用启动与全局配置.md) 与 [团队平台与路径翻译](./团队平台与路径翻译.md)：
 
-| 控制器 | 前缀 | 端点 | 公开 / 登录 / 管理 | 模块文档 |
-|--------|------|-----|------------------|---------|
-| `KnowledgeGraphController` | `/api/knowledge-graph` | 58 | 53 / 0 / 5 | [知识图谱构建](./知识图谱构建.md) |
-| `KnowledgeGraphV2Controller` | `/api/v2/knowledge-graph` | 56 | 53 / 0 / 3 | [知识图谱构建](./知识图谱构建.md) |
-| `RamController` | `/api/ram` | 15 | 15 / 0 / 0 | [RAM需求评估](./RAM需求评估.md) |
-| `LogAnalysisController` | `/api/log` | 14 | 8 / 0 / 6 | [日志云与运维](./日志云与运维.md) |
-| `WorkbenchController` | `/api/workbench` | 13 | 0 / 13 / 0 | [工作台与自动修复](./工作台与自动修复.md) |
-| `ApmController` | `/api/apm` | 10 | 6 / 0 / 4 | [APM故障诊断](./APM故障诊断.md) |
-| `MergeAnalysisController` | `/api/merge-analysis` | 9 | 6 / 0 / 3 | [合并影响分析](./合并影响分析.md) |
-| `RamChatController` | `/api/ram/chat` | 8 | 8 / 0 / 0 | [RAM需求评估](./RAM需求评估.md) |
-| `VectorGenerationController` | `/api/vector-generation` | 8 | 5 / 0 / 3 | [知识图谱构建](./知识图谱构建.md) |
-| `GitController` | `/api/git` | 7 | 4 / 0 / 3 | [远程项目管理](./远程项目管理.md) |
-| `SessionController` | `/api/sessions` | 7 | 3 / 0 / 4 | [会话与工作区](./会话与工作区.md) |
-| `SkillMarketController` | `/api/skill-market` | 7 | 4 / 0 / 3 | [技能市场与提示词](./技能市场与提示词.md) |
-| `WorkspaceSessionController` | `/api/workspace-sessions` | 7 | 2 / 0 / 5 | [会话与工作区](./会话与工作区.md) |
-| `AppLogConfigController` | `/api/log/config` | 6 | 3 / 0 / 3 | [日志云与运维](./日志云与运维.md) |
-| `DiagnosisController` | `/api/diagnosis` | 6 | 2 / 0 / 4 | [智能诊断与对话](./智能诊断与对话.md) |
-| `ImpactPredictionController` | `/api/impact` | 6 | 2 / 0 / 4 | [影响分析与风险评估](./影响分析与风险评估.md) |
-| `KgSkillsKitController` | `/api/kg-skills-kit` | 6 | 2 / 0 / 4 | [技能市场与提示词](./技能市场与提示词.md) |
-| `RemoteProjectController` | `/api/remote-projects` | 6 | 1 / 0 / 5 | [远程项目管理](./远程项目管理.md) |
-| `ApmTestCaseController` | `/api/apm/test-cases` | 5 | 2 / 0 / 3 | [APM故障诊断](./APM故障诊断.md) |
-| `FixSessionController` | `/api/fix/sessions` | 5 | 3 / 0 / 2 | [修复引擎fixengine](./修复引擎fixengine.md) |
-| `ProjectGroupController` | `/api/project-group` | 5 | 3 / 0 / 2 | [远程项目管理](./远程项目管理.md) |
-| `PromptController` | `/api/prompts` | 5 | 2 / 0 / 3 | [技能市场与提示词](./技能市场与提示词.md) |
-| `SemanticSearchController` | `/api/search` | 5 | 5 / 0 / 0 | [Neo4j图存储与检索](./Neo4j图存储与检索.md) |
-| `SkillController` | `/api/skills` | 5 | 5 / 0 / 0 | [技能市场与提示词](./技能市场与提示词.md) |
-| `ArchitectureDiagnosisController` | `/api/architecture-diagnosis` | 4 | 4 / 0 / 0 | [架构诊断](./架构诊断.md) |
-| `AuthController` | `/api/auth` | 3 | 3 / 0 / 0 | [应用启动与全局配置](./应用启动与全局配置.md) |
-| `ConfigController` | `/api/config` | 4 | 3 / 0 / 1 | 本页第 6 节 |
-| `DiagnoseController` | `/api/apm/diagnose` | 4 | 2 / 0 / 2 | [APM故障诊断](./APM故障诊断.md) |
-| `GlossaryController` | `/api/glossary` | 4 | 1 / 0 / 3 | [远程项目管理](./远程项目管理.md) |
-| `KgScheduleController` | `/api/kg-schedules` | 4 | 1 / 0 / 3 | [远程项目管理](./远程项目管理.md) |
-| `LogAnalysisV2Controller` | `/api/v2/log` | 4 | 2 / 0 / 2 | [日志云与运维](./日志云与运维.md) |
-| `OpsController` | `/api/ops` | 4 | 2 / 0 / 2 | [日志云与运维](./日志云与运维.md) |
-| `FrontendBackendLinkController` | `/api/knowledge-graph/frontend-backend` | 3 | 1 / 2 / 0 | [知识图谱构建](./知识图谱构建.md) |
-| `CrossServiceLinkController` | `/api/knowledge-graph/cross-service` | 2 | 1 / 1 / 0 | [知识图谱构建](./知识图谱构建.md) |
-| `ProjectController` | `/api/projects` | 4 | 3 / 0 / 1 | [远程项目管理](./远程项目管理.md) |
-| `ProjectNameGroupController` | `/api/project-name-group` | 4 | 2 / 0 / 2 | [远程项目管理](./远程项目管理.md) |
-| `SettingsController` | `/api/settings` | 4 | 2 / 0 / 2 | 本页第 6 节 |
-| `WorkflowV2Controller` | `/api/v2/workflow` | 8 | 0 / 8 / 0 | [工作流引擎](./工作流引擎.md) |
-| `AgentChatController` | `/api/chat` | 2 | 0 / 0 / 2 | [智能诊断与对话](./智能诊断与对话.md) |
-| `GenerationController` | `/api/knowledge-graph` | 2 | 0 / 0 / 2 | [知识图谱构建](./知识图谱构建.md) |
-| `KgPathAdminController` | `/api/knowledge-graph/admin` | 2 | 1 / 0 / 1 | [知识图谱构建](./知识图谱构建.md) |
-| `RamPhase2V2Controller` | `/api/ram/status/phase2/v2` | 3 | 3 / 0 / 0 | [RAM需求评估](./RAM需求评估.md) |
-| `RamStatusController` | `/api/ram/status` | 2 | 2 / 0 / 0 | [RAM需求评估](./RAM需求评估.md) |
-| `UserController` | `/api/users` | 2 | 0 / 0 / 2 | [应用启动与全局配置](./应用启动与全局配置.md) |
-| `VectorSearchController` | `/api/vector-search` | 2 | 2 / 0 / 0 | [Neo4j图存储与检索](./Neo4j图存储与检索.md) |
-| `OtlpReceiverController` | `/v1/traces` | 2 | 0 / 0 / 2 | [APM故障诊断](./APM故障诊断.md) |
-| `CodeHubFetchController` | `/api/git/fetch` | 1 | 0 / 0 / 1 | [远程项目管理](./远程项目管理.md) |
-| `CrossServiceLinkController` | `/api/knowledge-graph/cross-service` | 2 | 1 / 1 / 0 | [知识图谱构建](./知识图谱构建.md) |
-| `RefreshController` | `/api/knowledge-graph/refresh` | 1 | 0 / 0 / 1 | [知识图谱构建](./知识图谱构建.md) |
+| 分类 | 代表路径 / 规则 | 访问要求 |
+|------|----------------|---------|
+| 不经拦截器 | `/api/auth/**`（登录 / 注册 / `me`；`sse-ticket` 由控制器自校验登录）、`/mcp`、`/mcp-readonly`（见 `McpEndpointFilter`）、`/api/llm-proxy/**`、`/v1/traces` | 各自的闸门 |
+| 公开认证与只读 GET | `/api/auth/login`、`/api/auth/register`、`/api/auth/me`、全部业务只读 GET（含 `/api/workbench/**`、`/api/ram/**`、`/api/v2/workflow/**`、`/api/center/**`、`/api/knowledge-graph/**`、`/api/config/**`、`/api/architecture-diagnosis/report?persist=false`） | **匿名可达**（免登录） |
+| 纯读 POST 白名单 | 12 个固定路径：`/api/log/query`、`/api/vector-search/v2`、`/api/search/semantic/v2`、`/api/merge-analysis/diff`、`/api/prompts/extract-variables`、`/api/chat/_list`、`/api/impact/{analyze,testcases,risk,batch}`、`/api/ops/analysis/impact`、`/api/ops/logs/download`；外加单段 key 的 `/api/prompts/{key}/render` | **匿名可达**（免登录） |
+| 登录可见 | `GET /api/team/**`、`GET /api/settings/**`、3 类 SSE 事件流 `/api/{ram,v2/workflow,merge-analysis}/sessions/{sid}/stream`（须经一次性票据）、`POST /api/auth/sse-ticket`；另有两类「拦截器放行、控制器裁决」的写操作：项目成员增删改（ADMIN 或该项目 LEAD）与 `POST /api/team/bind` | 有效 JWT（`MEMBER` / `ADMIN`） |
+| 管理员专属 | 其余全部写操作（POST/PUT/PATCH/DELETE）、`/api/users/**`（含 GET）、`GET /api/git/commits`（内部执行 `git fetch`）、`GET /api/architecture-diagnosis/report`（省略 `persist` 或 `persist≠false`） | 有效 JWT 且 `role=ADMIN` |
 
-`OtlpReceiverController` 的两条映射都是 `POST /v1/traces`，按请求体类型（protobuf / JSON）各有一个处理方法。
+令牌来源：`Authorization: Bearer <token>`；SSE 事件流无法带请求头，已登录后调 `POST /api/auth/sse-ticket` 换取 **60 秒**单次票据（绑定流路径），以 `?ticket=<ticket>` 打开，由 `SseTicketFilter` 核销；流路径不再接受 `?token=`（2026-12-09 真机实测带管理员令牌同样 401）。
+
+---
+
+## 4. 控制器清单（53 个）
+
+| 控制器 | 前缀 | 端点数 | 模块文档 |
+|--------|------|-------|---------|
+| `KnowledgeGraphV2Controller` | `/api/v2/knowledge-graph` | 36 | [知识图谱构建](./知识图谱构建.md) |
+| `KnowledgeGraphController` | `/api/knowledge-graph` | 34 | [知识图谱构建](./知识图谱构建.md) |
+| `RamController` | `/api/ram` | 15 | [RAM需求评估](./RAM需求评估.md) |
+| `WorkbenchController` | `/api/workbench` | 13 | [工作台与自动修复](./工作台与自动修复.md) |
+| `LogAnalysisController` | `/api/log` | 12 | [日志云与运维](./日志云与运维.md) |
+| `MergeAnalysisController` | `/api/merge-analysis` | 11 | [合并影响分析](./合并影响分析.md) |
+| `ApmController` | `/api/apm` | 10 | [APM故障诊断](./APM故障诊断.md) |
+| `EvalController` | `/api/eval` | 8 | [Agent评测台](./Agent评测台.md) |
+| `ProjectRegistryController` | `/api/team/projects` | 8 | [团队平台与路径翻译](./团队平台与路径翻译.md) |
+| `RamChatController` | `/api/ram/chat` | 8 | [RAM需求评估](./RAM需求评估.md) |
+| `WorkflowV2Controller` | `/api/v2/workflow` | 8（含继承 6 条 GET） | [工作流引擎](./工作流引擎.md) |
+| `GitController` | `/api/git` | 7 | [远程项目管理](./远程项目管理.md) |
+| `SkillMarketController` | `/api/skill-market` | 7 | [技能市场与提示词](./技能市场与提示词.md) |
+| `AppLogConfigController` | `/api/log/config` | 6 | [日志云与运维](./日志云与运维.md) |
+| `ImpactPredictionController` | `/api/impact` | 6 | [影响分析与风险评估](./影响分析与风险评估.md) |
+| `KgSkillsKitController` | `/api/kg-skills-kit` | 6 | [技能市场与提示词](./技能市场与提示词.md) |
+| `RemoteProjectController` | `/api/remote-projects` | 6 | [远程项目管理](./远程项目管理.md) |
+| `VectorGenerationController` | `/api/vector-generation` | 6 | [知识图谱构建](./知识图谱构建.md) |
+| `ApmTestCaseController` | `/api/apm/test-cases` | 5 | [APM故障诊断](./APM故障诊断.md) |
+| `FixSessionController` | `/api/fix/sessions` | 5 | [修复引擎fixengine](./修复引擎fixengine.md) |
+| `PromptController` | `/api/prompts` | 5 | [技能市场与提示词](./技能市场与提示词.md) |
+| `SemanticSearchController` | `/api/search` | 5 | [Neo4j图存储与检索](./Neo4j图存储与检索.md) |
+| `SkillController` | `/api/skills` | 5 | [技能市场与提示词](./技能市场与提示词.md) |
+| `ArchitectureDiagnosisController` | `/api/architecture-diagnosis` | 4 | [架构诊断](./架构诊断.md) |
+| `AuthController` | `/api/auth` | 4 | [应用启动与全局配置](./应用启动与全局配置.md) |
+| `ConfigController` | `/api/config` | 4 | 本页第 6 节 |
+| `DiagnoseController` | `/api/apm/diagnose` | 4 | [APM故障诊断](./APM故障诊断.md) |
+| `GlossaryController` | `/api/glossary` | 4 | [远程项目管理](./远程项目管理.md) |
+| `KgScheduleController` | `/api/kg-schedules` | 4 | [远程项目管理](./远程项目管理.md) |
+| `LogAnalysisV2Controller` | `/api/v2/log` | 4 | [日志云与运维](./日志云与运维.md) |
+| `OpsController` | `/api/ops` | 4 | [日志云与运维](./日志云与运维.md) |
+| `SettingsController` | `/api/settings` | 4 | 本页第 6 节 |
+| `CrossServiceLinkController` | `/api/knowledge-graph/cross-service` | 3 | [知识图谱构建](./知识图谱构建.md) |
+| `FrontendBackendLinkController` | `/api/knowledge-graph/frontend-backend` | 3 | [知识图谱构建](./知识图谱构建.md) |
+| `IntranetPlatformController` | `/api/workbench/intranet` | 3 | [工作台与自动修复](./工作台与自动修复.md) |
+| `ProjectController` | `/api/projects` | 3 | [远程项目管理](./远程项目管理.md) |
+| `ProjectGroupController` | `/api/project-group` | 3 | [远程项目管理](./远程项目管理.md) |
+| `ProjectNameGroupController` | `/api/project-name-group` | 3 | [远程项目管理](./远程项目管理.md) |
+| `RamPhase2V2Controller` | `/api/ram/status/phase2/v2` | 3 | [RAM需求评估](./RAM需求评估.md) |
+| `TeamBindingController` | `/api/team/bind` | 3 | [团队平台与路径翻译](./团队平台与路径翻译.md) |
+| `AgentChatController` | `/api/chat` | 2 | [智能诊断与对话](./智能诊断与对话.md) |
+| `CenterController` | `/api/center` | 2 | [工作台与自动修复](./工作台与自动修复.md) |
+| `GenerationController` | `/api/knowledge-graph` | 2 | [知识图谱构建](./知识图谱构建.md) |
+| `KgPathAdminController` | `/api/knowledge-graph/admin` | 2 | [知识图谱构建](./知识图谱构建.md) |
+| `OtlpReceiverController` | `/v1/traces` | 2 | [APM故障诊断](./APM故障诊断.md) |
+| `ProjectPathController` | `/api/team/projects/{projectId}/...` | 2 | [团队平台与路径翻译](./团队平台与路径翻译.md) |
+| `RamStatusController` | `/api/ram/status` | 2 | [RAM需求评估](./RAM需求评估.md) |
+| `UserController` | `/api/users` | 2 | [应用启动与全局配置](./应用启动与全局配置.md) |
+| `VectorSearchController` | `/api/vector-search` | 2 | [Neo4j图存储与检索](./Neo4j图存储与检索.md) |
+| `CodeHubFetchController` | `/api/git/fetch` | 1 | [远程项目管理](./远程项目管理.md) |
+| `LlmGatewayStatusController` | `/api/llm-gateway/status` | 1 | [LLM网关](./LLM网关.md) |
+| `LlmProxyController` | `/api/llm-proxy` | 1 | [LLM网关](./LLM网关.md) |
+| `RefreshController` | `/api/knowledge-graph/refresh` | 1 | [知识图谱构建](./知识图谱构建.md) |
+
+> 注：早期版本的浏览器终端会话控制器与旧诊断控制器已移除；`OtlpReceiverController` 两条映射同为 `POST /v1/traces`（protobuf / JSON）。
 
 ---
 

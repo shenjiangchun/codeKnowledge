@@ -1,6 +1,6 @@
 # 数据模型
 
-> 自动生成于 2026-11-26，基于 `99d0037` 版本
+> 自动生成于 2026-12-09，基于 `5174365` 版本（v6.0）
 
 ---
 
@@ -10,20 +10,24 @@
 
 | 存储 | 技术 | 内容 | 建表 / 初始化 |
 |------|------|------|--------------|
-| SQLite | `sqlite-jdbc`，文件 `${user.home}/.hisi-devtool/devtool.db` | 会话、任务、报告、配置、待办、修复运行等 28 张表 | 启动时由各模块的 SchemaInitializer 以 `CREATE TABLE IF NOT EXISTS` 创建 |
+| SQLite | `sqlite-jdbc`，文件 `${user.home}/.hisi-devtool/devtool.db` | 会话、任务、报告、配置、待办、修复运行、团队项目、评测等 **31 张表** | 启动时由各模块的 SchemaInitializer 以 `CREATE TABLE IF NOT EXISTS` 创建 |
 | Neo4j | 外部 Bolt 服务器或进程内 harness | 知识图谱：15 种节点标签、17 种关系、约束与索引 | `neo4j.config.Neo4jInitializer` 在 `ApplicationReadyEvent` 时创建 |
 | 进程内缓存 | Caffeine、`ConcurrentHashMap` | 诊断报告、异常 span 索引、去重缓存、查询向量、全局分析缓存 | 不持久化，重启丢失 |
-| 文件系统 | — | pi 的配置与 skills、日志文件、git worktree、codegraph 数据库 | 由对应模块写入 |
+| 文件系统 | — | pi 的配置与 skills、日志文件、git worktree、架构深度分析证据包（`~/.hisi-devtool/arch-evidence/`，最多保留 50 份）、codegraph 数据库 | 由对应模块写入 |
 
-### 1.2 SQLite 建表归属
+### 1.2 SQLite 建表归属（共 31 张表）
 
 | 初始化类 | 表数 | 表名 |
 |---------|------|------|
-| `config.SQLiteSchemaInitializer` | 21 | `app_config`、`claude_session`、`claude_message`、`workspace_session`、`prompt_template`、`generation_task`、`log_analysis_report`、`apm_session`、`apm_span`、`apm_test_case`、`glossary_term`、`kg_project_binding`、`log_error_embedding_map`、`app_log_config`、`remote_project`、`kg_schedule`、`sys_user`、`project_group`、`project_name_group`、`architecture_diagnosis_snapshot`、`vertical_domain_name` |
+| `config.SQLiteSchemaInitializer` | 19 | `app_config`、`prompt_template`、`generation_task`、`log_analysis_report`、`apm_session`、`apm_span`、`apm_test_case`、`glossary_term`、`log_error_embedding_map`、`app_log_config`、`remote_project`、`kg_schedule`、`sys_user`、`sys_project`、`sys_project_member`、`project_group`、`project_name_group`、`architecture_diagnosis_snapshot`、`vertical_domain_name` |
+| `eval.EvalSchemaInitializer` | 4 | `eval_case`、`eval_run`、`eval_case_result`、`eval_candidate` |
+| `llmgateway.LlmSchemaInitializer` | 1 | `llm_call_log` |
 | `ram.config.RamSchemaInitializer` | 2 | `agent_session`、`agent_event` |
 | `workbench.config.WorkbenchSchemaInitializer` | 3 | `workbench_item`、`workbench_item_day`、`workbench_fix_run` |
 | `fixengine.config.FixSchemaInitializer` | 1 | `fix_session` |
-| `service.impl.CaseMatchingServiceImpl`（`@PostConstruct`） | 1 | `diagnosis_cases` |
+| `service.impl.CaseMatchingServiceImpl`（`@PostConstruct`） | 1 | `diagnosis_cases`（该服务在 `5174365` 中没有任何调用方，只是启动时建表） |
+
+合计 31 张。`sys_project` / `sys_project_member` 两张 v6 团队项目表也由 `SQLiteSchemaInitializer` 创建（没有独立的 Project 初始化类）。早期版本的 `claude_session` / `claude_message` / `workspace_session`（Claude 终端会话）与 `kg_project_binding` 表已随对应功能下线，`5174365` 不再建表；只在老库中可能残留。
 
 没有迁移框架：`pom.xml` 中没有 Flyway / Liquibase，`resources/db/migration/` 下的 SQL 文件不会被执行。老库的升级靠启动时的「尝试 `ALTER TABLE ... ADD COLUMN`，失败则忽略」和 `pragma_table_info` 判断。
 
@@ -32,8 +36,9 @@
 ```mermaid
 erDiagram
     SYS_USER ||--o{ AGENT_SESSION : "user_id"
-    WORKSPACE_SESSION |o..o| CLAUDE_SESSION : "设计上绑定（未落库）"
-    CLAUDE_SESSION ||--o{ CLAUDE_MESSAGE : "session_id"
+    SYS_USER ||--o{ SYS_PROJECT_MEMBER : "user_id"
+    SYS_PROJECT ||--o{ SYS_PROJECT_MEMBER : "project_id"
+    SYS_USER }o--o| SYS_PROJECT : "created_by"
     AGENT_SESSION ||--o{ AGENT_EVENT : "session_id"
     LOG_ANALYSIS_REPORT ||--o{ LOG_ERROR_EMBEDDING_MAP : "report_id"
     APP_LOG_CONFIG ||--o{ LOG_ANALYSIS_REPORT : "config_id"
@@ -79,7 +84,7 @@ erDiagram
     }
 ```
 
-> 图中 `PROJECT_PATH` 只是示意（多张表用 `project_path` 文本列指向同一个项目目录，没有独立的项目表）。`WORKSPACE_SESSION` 与 `CLAUDE_SESSION` 之间是虚线：模型上有 `claudeSessionId`，表里没有对应列，见 [会话与工作区](../03-模块说明/会话与工作区.md)。
+> 图中 `PROJECT_PATH` 只是示意（既有图谱与任务表多以 `project_path` 文本列关联项目目录，v6 新增 `sys_project` / `sys_project_member` 承接团队级项目登记与 `projectId` 逻辑路径翻译，见 [团队平台与路径翻译](../03-模块说明/团队平台与路径翻译.md)）。早期版本的浏览器终端会话表已随终端模块退役。
 
 ---
 
@@ -97,6 +102,8 @@ erDiagram
 | `username` | TEXT | NOT NULL，UNIQUE | 用户名 |
 | `password` | TEXT | NOT NULL | BCrypt 哈希 |
 | `role` | TEXT | NOT NULL，默认 `MEMBER` | `ADMIN` / `MEMBER` |
+| `multica_user_id` | TEXT | 启动时 `addColumnIfAbsent` 补列 | v6 multica 账号绑定后的平台用户名 |
+| `multica_pat_hash` | TEXT | 启动时 `addColumnIfAbsent` 补列 | multica PAT 的哈希（不存明文） |
 | `created_at` / `updated_at` | INTEGER | 默认当前时间 | |
 
 **`app_config`** — 运行时键值配置。
@@ -107,38 +114,29 @@ erDiagram
 | `value` | TEXT | |
 | `updated_at` | INTEGER | 默认当前时间 |
 
-**`claude_session`** — 浏览器终端里与 `claude` CLI 的对话。
+**`sys_project`** — v6 团队项目登记表：为每个仓库分配稳定 `projectId`，与成员本机路径解耦（见 [团队平台与路径翻译](../03-模块说明/团队平台与路径翻译.md)）。
 
 | 字段 | 类型 | 约束 | 说明 |
 |------|------|------|------|
-| `id` | TEXT | PK | |
-| `title` | TEXT | | |
-| `scene` | TEXT | | 场景 |
-| `status` | TEXT | 默认 `active` | 归档后为 `archived` |
-| `metadata` | TEXT | | |
-| `working_directory` | TEXT | | |
-| `claude_session_code` | TEXT | | CLI 的会话 ID |
+| `id` | TEXT | PK | `projectId` |
+| `name` | TEXT | NOT NULL | |
+| `codehub_url` | TEXT | | |
+| `canonical_root` | TEXT | | 平台规范根路径（路径翻译的目标） |
+| `git_branch_default` | TEXT | 默认 `master` | |
+| `created_by` | TEXT | | |
 | `created_at` / `updated_at` | INTEGER | 默认当前时间 | |
 
-**`claude_message`** — 终端对话消息。
-
-| 字段 | 类型 | 约束 |
-|------|------|------|
-| `id` | INTEGER | PK，自增 |
-| `session_id` | TEXT | NOT NULL，外键 → `claude_session(id)` |
-| `role` | TEXT | NOT NULL |
-| `content` | TEXT | NOT NULL |
-| `created_at` | INTEGER | 默认当前时间 |
-
-**`workspace_session`** — 工作区会话。
+**`sys_project_member`** — 项目成员与角色（`MEMBER` / `LEAD`）。
 
 | 字段 | 类型 | 约束 | 说明 |
 |------|------|------|------|
-| `id` | TEXT | PK | |
-| `project_path` | TEXT | | 实际存的是 `workingDirectory` |
-| `initial_prompt` | TEXT | | |
-| `status` | TEXT | 默认 `active` | |
+| `id` | INTEGER | PK，自增 | |
+| `project_id` | TEXT | NOT NULL | → `sys_project(id)`（逻辑外键） |
+| `user_id` | INTEGER | NOT NULL | → `sys_user(id)`（逻辑外键） |
+| `role` | TEXT | NOT NULL，默认 `MEMBER` | |
 | `created_at` | INTEGER | 默认当前时间 | |
+
+约束：`UNIQUE(project_id, user_id)`。
 
 **`prompt_template`** — 提示词模板，变量语法 `#{name}`。
 
@@ -201,7 +199,7 @@ erDiagram
 
 约束：`uk_agent_event_idem(idempotency_key)`、`uk_agent_event_seq(session_id, seq)`。索引：`idx_agent_event_session_tokens`、`idx_agent_event_session_seq`、`idx_agent_event_turn_id`。
 
-### 2.3 知识图谱任务与绑定
+### 2.3 知识图谱任务与术语
 
 **`generation_task`** — 图谱构建、向量生成、架构分析的统一任务表。
 
@@ -216,17 +214,6 @@ erDiagram
 | `error_message` | TEXT | | |
 | `started_at` / `finished_at` | INTEGER | | |
 | `created_at` | INTEGER | 默认当前时间 | |
-
-**`kg_project_binding`** — 前后端项目绑定。
-
-| 字段 | 类型 | 约束 |
-|------|------|------|
-| `id` | INTEGER | PK，自增 |
-| `backend_path` | VARCHAR(500) | NOT NULL |
-| `frontend_path` | VARCHAR(500) | NOT NULL |
-| `created_at` / `updated_at` | INTEGER | 默认当前时间 |
-
-约束：`UNIQUE(backend_path, frontend_path)`。
 
 **`glossary_term`** — 领域术语表。
 
@@ -464,6 +451,32 @@ erDiagram
 
 索引：`item_key`、`status`。
 
+### 2.9 模型网关调用记录
+
+**`llm_call_log`** — 每次经统一模型网关发起的模型调用记一行（写入方 `llmgateway.LlmCallRecorder`；主代码里没有读取方，属于留痕 / 排障用表）。索引 `idx_llm_call_log_channel_time(channel, created_at)`；`LlmSchemaInitializer` 每次启动时删除 14 天前的行（全量建图一天数万行，不设保留策略会无限膨胀）。
+
+| 字段 | 类型 | 约束 | 说明 |
+|------|------|------|------|
+| `id` | INTEGER | PK，自增 | |
+| `created_at` | INTEGER | NOT NULL | |
+| `channel` | VARCHAR(64) | NOT NULL | 通道 |
+| `model` | VARCHAR(128) | | |
+| `purpose` | VARCHAR(64) | | 用途 |
+| `status` | VARCHAR(32) | NOT NULL | |
+| `http_status` | INTEGER | | |
+| `latency_ms` / `queue_wait_ms` | INTEGER | | 耗时与排队等待 |
+| `error_code` | VARCHAR(64) | | |
+
+### 2.10 评测台
+
+**`eval_case`** — 评测用例库：`case_key`（VARCHAR(256) NOT NULL UNIQUE）、`suite`、`kind`、`title`、`project_path`、`golden_json`（NOT NULL）、`source_session_id`、`golden_version`（默认 1）、`status`（默认 `ACTIVE`）、`enabled`（默认 0）、`created_at`。
+
+**`eval_run`** — 一次评测运行：`suite`、`mode`（默认 `REPLAY`）、`started_at`、`finished_at`、`status`、`models_json`、`config_json`。
+
+**`eval_case_result`** — 用例结果：`run_id`、`case_id`、`score_json`、`passed`、`status`、`created_at`；`UNIQUE(run_id, case_id)`。
+
+**`eval_candidate`** — 从会话产物里沉淀出的候选用例：`session_id`、`node_name`、`kind`、`title`、`golden_json`、`is_edited`、`is_e2e`、`status`（默认 `NEW`）、`created_at`。对应接口 `POST /api/eval/candidates/{id}/approve`（审核通过后 `evalRepository.insertCase` 转成正式用例）与 `/reject`。
+
 ---
 
 ## 3. Neo4j 图模型
@@ -609,17 +622,17 @@ erDiagram
 |----|-----------|---------|------------|-------|------|-----|---------|---------|
 | `sys_user` | **C** R U（启动种 root、登录注册、改角色） | | | | | | | |
 | `app_config` | R **C** U | | | | | | R | |
-| `claude_session` / `claude_message` | **C** R U D | | | | | | | |
-| `workspace_session` | **C** R U D | | | | | | | |
+| `sys_project` / `sys_project_member` | **C** R U D（团队项目管理与成员治理，登录成员可读） | | | | | | | |
 | `prompt_template` | **C** R U | | | | | | | |
 | `agent_session` / `agent_event` | | | **C** R U | **C** R U | **C** R U | | | **C** R U |
 | `generation_task` | | **C** R U | | | | | R（调度触发） | |
-| `kg_project_binding` | | **C** R U D | | | | | | |
 | `glossary_term` | | R | | | | | **C** R U D | |
 | `log_analysis_report` | | | | R | **C** R U D | | | R |
 | `log_error_embedding_map` | | | | | **C** R | | | |
 | `app_log_config` | | | | | **C** R U D | | | |
 | `diagnosis_cases` | | | | | （建表，无调用方） | | | |
+| `llm_call_log` | | ← | ← | ← | ← | | | ← |（统一模型网关 `LlmCallRecorder` 为各栏的模型调用各写一行；主代码无读取方）
+| `eval_case` / `eval_run` / `eval_case_result` / `eval_candidate` | | | **C** R U（评测台，不在这 8 栏内） | | | | | |
 | `apm_session` | | | | | | **C** R U | | |
 | `apm_span` | | | | | | **C** R U D | | |
 | `apm_test_case` | | | | | | **C** R U D | | |
@@ -665,7 +678,7 @@ Neo4j 侧：`knowledgegraph` 是全部业务节点的创建者；`archdiagnosis`
 | 用户令牌（请求侧） | 高 | — | SSE 走查询参数；全局异常处理写日志前掩码 |
 | 源码与方法体 | 中 | Neo4j `methodBody`、被分析仓库 | 本机或内网存储 |
 | 日志原文与堆栈 | 中 | `log_analysis_report` | 持久化原始消息与堆栈 |
-| 对话与终端历史 | 中 | `claude_message`、`agent_event` | 本地 SQLite |
+| 对话历史 | 中 | `agent_event`、pi 会话目录 | 本地 SQLite |
 | 提示词与模型输出 | 低–中 | `agent_event`、pi 会话目录 | 完整原文在上下文压缩时落盘 |
 
 ---

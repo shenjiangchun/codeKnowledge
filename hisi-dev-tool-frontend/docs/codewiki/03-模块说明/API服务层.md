@@ -1,12 +1,11 @@
 # API服务层
 
-> 自动生成于 2026-11-26，基于 `99d0037` 版本；2026-11-28 按 `ecc9370` 更新
+> 自动生成于 2026-12-09，基于 `5174365` 版本（v6.0）
 
 | 属性 | 值 |
 |------|-----|
 | **所属层** | 服务层（与后端通信的统一入口） |
-| **目录** | `src/utils/request.ts`、`src/api/`、`src/types/api.ts` |
-| **文件数** | 34 个 API 模块 + 1 个入口文件 + 1 个请求封装 + 1 个测试文件 |
+| **目录** | `src/utils/request.ts`、`src/api/`（29 个业务模块 + `index.ts`）、`src/types/api.ts` |
 | **依赖模块** | [状态管理](./状态管理.md)（仅 401 时动态引用 `auth`）、[认证与系统管理](./认证与系统管理.md) |
 
 ---
@@ -111,44 +110,32 @@ flowchart TD
 | `knowledgeGraph.ts` | 875 | 对象 `knowledgeGraphApi` + 类型 | `/knowledge-graph`、`/v2/knowledge-graph` | 知识图谱页、项目管理页、`apmStore` |
 | `vectorSearch.ts` | 109 | 对象 `vectorSearchApi` | `/vector-search` | 语义搜索面板 |
 | `vectorGeneration.ts` | 101 | 具名函数 + 对象 `vectorGenerationApi` | `/vector-generation` | 知识图谱页、项目管理页 |
-| `knowledgeGraph.ts`（新增函数） | — | `relinkFrontendBackend`、`getFrontendBackendEdges`、`getFrontendBackendStats` | `/knowledge-graph/frontend-backend/*` | 「重算前后端关联」按钮与跨层边查看 |
-| `frontendBackend.ts` | 53 | 对象 `frontendBackendApi` | `/v2/knowledge-graph` | `FrontendBackendTab`（见 3.3） |
-| `callChain.ts` | 83 | 对象 `callChainApi` | `/callchain` | 见 3.3 |
+| `knowledgeGraph.ts`（跨层边函数） | — | `relinkFrontendBackend`、`getFrontendBackendEdges`、`getFrontendBackendStats`、`relinkCrossService`、`getCrossServiceEdges` | `/knowledge-graph/frontend-backend/*`、`/knowledge-graph/cross-service/*` | 知识图谱跨层关联页签 |
+| `center.ts` | — | `centerApi`（v6 新增） | `/center` | 顶栏/工作台全局待办与运行态汇总 |
+| `sse-ticket.ts` | — | `mintSseTicket`、`ticketPathOf`、`withTicket`（v6 新增） | `/auth/sse-ticket` | 换取 60 秒一次性票据并拼到流地址上；调用方是 4 个 composable：`useFixRunStream`、`useMergeAnalysisSession`、`useRamSession`、`useWorkflow` |
 | `project.ts` | 33 | 对象 `projectApi` | `/projects` | 项目管理、RAM、合入分析、技能市场 |
 | `remote-project.ts` | 26 | 具名函数 | `/remote-projects` | 项目管理、RAM、合入分析、知识图谱 |
 | `projectGroup.ts` | 37 | 对象 `projectGroupApi` | `/project-group` | 项目管理、日志分析、RAM 输入页 |
 | `projectNameGroup.ts` | 32 | 对象 `projectNameGroupApi` | `/project-name-group` | 知识图谱页 |
 | `kg-schedule.ts` | 18 | 具名函数 | `/kg-schedules` | 项目管理页 |
-| `git.ts` | 91 | 对象 `gitApi` | `/git` | 项目管理页、终端侧栏、`GitOperations` |
-| `session.ts` | 60 | 对象 `sessionApi` | `/sessions` | `session` Store |
-| `agentChat.ts` | 131 | 对象 `agentChatApi`（统一聊天 + 流式回调 + 场景→Agent 类型映射） | `/chat/{agentType}`、`/sessions` | 内置 Agent 会话页、APM 诊断对话、方法引用图 |
-| `workspaceSession.ts` | 65 | 对象 `workspaceSessionApi` | `/workspace-sessions` | `workspace` Store |
-| `session.ts` | 60 | 对象 `sessionApi`（list/get/update/delete/archive/export/clearMessages） | `/sessions` | 内置 Agent 会话页 |
+| `git.ts` | 91 | 对象 `gitApi` | `/git` | 项目管理页、`GitOperations` |
+| `agentChat.ts` | 131 | 对象 `agentChatApi`（统一聊天 + 流式回调） | `/chat/{agentType}` | 内置 Agent 会话页、APM 诊断对话、方法引用图 |
 | `prompt.ts` | 39 | 对象 `promptApi` | `/prompts` | `prompt` Store |
 | `glossary.ts` | 22 | 对象 `glossaryApi` | `/glossary` | 术语管理页、知识图谱页、项目管理页 |
 | `skillMarket.ts` | 87 | 对象 `skillMarketApi` | `/skill-market` | `skill` Store |
 | `kgSkillsKit.ts` | 74 | 对象 `kgSkillsKitApi` | `/kg-skills-kit` | KG Skills 套件页 |
-| `ops.ts` | 27 | 对象 `opsApi` | `/ops` | 见 3.3 |
 
 ### 3.2 写法约定
 
-- **导出形式不统一**：多数模块导出一个 `xxxApi` 对象（`apmApi`、`authApi` 等），`ram.ts`、`merge-analysis.ts`、`workflow.ts`、`remote-project.ts`、`kg-schedule.ts`、`architectureDiagnosis.ts` 则导出具名函数。
-- **导入方式**：除 `kgSkillsKit.ts` 从 `./index` 导入外，其余模块都直接 `import request from '@/utils/request'`。
-- **类型就近定义**：请求 / 响应类型大多定义在 API 模块内部并一并导出（如 `knowledgeGraph.ts` 的几十个接口类型），少数放在 `src/types/`。
-- **文件命名**：大多数为小驼峰，`kg-schedule.ts`、`merge-analysis.ts`、`remote-project.ts` 三个为短横线。
-- **版本前缀**：`workflow.ts` 固定走 `/v2/workflow`；`logAnalysis.ts` 的分析流走 `/v2/log`，列表、导出、追问仍走 `/log`。两处都有注释说明回滚时改回旧前缀即可。
+- **导出形式不统一**：多数模块导出一个 `xxxApi` 对象（`apmApi`、`authApi` 等），`ram.ts`、`merge-analysis.ts`、`workflow.ts`、`remote-project.ts`、`kg-schedule.ts`、`architectureDiagnosis.ts`、`sse-ticket.ts` 则导出具名函数。
+- **导入方式**：除 `kgSkillsKit.ts` 从 `./index` 导入外，其余模块都直接 `import request from '@/utils/request'`。`SettingsView.vue` 仍有 4 处绕过 `src/api/` 直接调用 `request`。
+- **类型就近定义**：请求 / 响应类型大多定义在 API 模块内部并一并导出（如 `knowledgeGraph.ts` 891 行），少数放在 `src/types/`。
+- **文件命名**：大多数为小驼峰，`kg-schedule.ts`、`merge-analysis.ts`、`remote-project.ts`、`sse-ticket.ts` 为短横线。
+- **版本前缀**：`workflow.ts` 固定走 `/v2/workflow`；`logAnalysis.ts` 的分析流走 `/v2/log`，列表、导出、追问仍走 `/log`。
 
-### 3.3 存在于代码但当前无人引用的模块
+### 3.3 已清理的历史模块
 
-以下结论来自对全仓库导入关系的检索：
-
-| 模块 | 状态 |
-|------|------|
-| `ops.ts` | 没有任何文件导入（`ecc9370` 已删除） |
-| `callChain.ts` | 曾仅被 `views/call-chain/ProjectList.vue` 与 `UriList.vue` 导入；这些旧调用链视图删除后成为零导入，`ecc9370` 一并删除 |
-| `frontendBackend.ts` | 仅被 `views/knowledge-graph/components/FrontendBackendTab.vue` 导入，该组件本身没有父组件引用 |
-
-剩余未接线模块的接口路径见 [05-接口文档](../05-接口文档/index.md)，其中标注了"未接线"。
+旧的运维、旧调用链、独立前后端及浏览器终端会话 API 模块已全部从代码库移除；当前 29 个 API 模块均被生产代码引用（仅剩 `deleteKgSchedule`、`listWorkflowDefinitions`、`listWorkflowNodes`、`gitApi.getCommitDiff` 4 个"有定义、无调用"的导出函数；`mapSceneToAgentType` 虽被导出，但同文件的 `universalChat` 在用）。
 
 ---
 

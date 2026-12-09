@@ -1,141 +1,94 @@
 # 进程内MCP工具
 
-> 自动生成于 2026-11-26，基于 `99d0037` 版本；MCP 迁入进程内（`4b6cbca`）后逐点核对
+> 自动生成于 2026-12-09，基于 `5174365` 版本（v6.0）
 
 | 属性 | 值 |
 |------|-----|
 | **所属层** | 接入层 |
-| **目录** | `mcp/`（10 个类）+ `config/McpEndpointFilter.java` |
-| **规模** | 40 个工具，分布在 7 个工具类 |
-| **协议** | MCP 2025-11-25，streamable HTTP，端点 `/mcp`（Spring AI MCP server，webmvc） |
+| **目录** | `mcp/`（11 个类）+ `config/McpEndpointFilter.java` |
+| **规模** | **40 个**只读/分析 `@McpTool` 工具，分布在 6 个工具类（零 `act_*`） |
+| **协议** | MCP streamable HTTP（Spring AI MCP Server WebMVC） |
+| **端点与双面** | `/mcp`（回环全量面 40 工具）；`/mcp-readonly`（内网只读面 28 工具白名单 + `[McpAudit]` 审计） |
 | **服务名** | `hisi-mcp-inproc` |
 
 ---
 
 ## 1. 模块概述
 
-本模块是**后端进程内的 Spring 原生 MCP 服务端**，取代了此前的 Node 子项目 `hisi-mcp-server`（独立启动、spring 启动时脚本构建）。
+本模块是**后端进程内的 Spring 原生 MCP 服务端**，按来源 IP（经 `McpSourceClassifier` 与可信反代 `X-Forwarded-For`）分为三态（v6.0 T2.2 / T2.3）：
 
-**核心职责**：把后端自己的接口能力（知识图谱检索、日志、APM、RAM 动作）以 MCP 工具的形式暴露给两类客户端：
+| 来源判定 | 路由去向 | 暴露能力 | 审计 |
+|---------|---------|---------|------|
+| 回环来源（`127.0.0.0/8`、`::1`） | 全量面 `/mcp` | 40 个工具（KG 查询、桥接、架构、日志、APM、合并分析；**不含 `act_*`**） | 不记审计 |
+| 内网来源（命中 `hisi.mcp.intranet-cidrs`） | 转发到只读面 `/mcp-readonly` | 仅白名单内 28 个只读工具（`kg_*` + `hybrid_search` + `log_query`），硬禁写/执行类工具 | 每条 JSON-RPC 写一行 `[McpAudit] face=readonly` |
+| 其余来源 | 403 拒绝 | 无 | 写一行 `[McpAudit] face=rejected`（记录原始 URI） |
 
-| 客户端 | 用途 |
-|--------|------|
-| pi 子进程（主要） | 各 agent 流在 `FlowToolManifest` 白名单内调用图谱 / 日志 / APM / 动作工具，见 [pi-agent底座](./pi-agent底座.md) |
-| 外部编码助手 | 与 REST 并列的另一种接入方式，只读查询为主 |
-
-**为什么换成进程内**：工具直接标注在后端接口的实现上（`@McpTool`），接口迭代与工具契约同步演进——没有第二套数据模型、没有独立构建与启动、没有随版本漂移失效的中间层。MCP 只封装后端自己的接口；文件读写、执行命令等留在 pi 内置工具里。
+> v6.0 T2.3 已整体下线 5 个 `act_*` 动作工具并彻底拆除 `X-Scope-Token` / `HISI_SCOPE_TOKEN` / 令牌请求头管道；RAM 发起/继续/确认分析一律在平台页面操作并经 ADMIN 闸控制。
 
 ---
 
-## 2. 架构
+## 2. 双面架构
 
 ```mermaid
 flowchart LR
-    PI["pi 子进程"]:::ext
-    EXT["外部 MCP 客户端"]:::ext
-    EP["/mcp<br/>Spring AI MCP server"]:::entry
-    FLT["McpEndpointFilter<br/>回环校验 + 令牌绑定"]:::proc2
-    SVC["工具类（7 个）<br/>@McpTool 方法"]:::process
-    DOM["领域服务层<br/>图谱 / 日志 / APM / RAM"]:::process
+    PI["pi 子进程（回环）"]:::ext
+    LAN["内网 MCP 客户端 / 编码助手"]:::ext
+    PUB["其余公网 / 非授权来源"]:::ext
+    FLT["McpEndpointFilter<br/>RoutePaths.of + McpSourceClassifier"]:::proc2
+    FULL["/mcp 全量面<br/>40 个工具（无 act_*）"]:::entry
+    RO["/mcp-readonly 只读面<br/>28 工具白名单 + McpAudit"]:::core
+    REJ["403 Forbidden + McpAudit"]:::ext
+    DOM["领域服务层<br/>KnowledgeGraphQueries / 日志 / APM / 合并分析"]:::process
 
-    PI -->|"streamable HTTP<br/>mcp.json 里的 hisi-mcp-inproc"| EP
-    EXT -->|"streamable HTTP"| EP
-    EP --> FLT --> SVC --> DOM
+    PI --> FLT
+    LAN --> FLT
+    PUB --> FLT
+    FLT -->|回环| FULL --> DOM
+    FLT -->|内网| RO --> DOM
+    FLT -->|其余| REJ
 
     classDef entry fill:#1565c0,stroke:#0d47a1,color:#fff
+    classDef core fill:#2e7d32,stroke:#1b5e20,color:#fff
     classDef process fill:#e3f2fd,stroke:#1976d2,color:#0d47a1
     classDef proc2 fill:#fff8e1,stroke:#f57c00,color:#e65100
     classDef ext fill:#fce4ec,stroke:#c62828,color:#b71c1c
 ```
 
-配置（`application.yml`）：
-
-```yaml
-spring:
-  ai:
-    mcp:
-      server:
-        enabled: true
-        name: hisi-mcp-inproc
-        version: 1.0.0
-        type: SYNC
-        protocol: STREAMABLE
-        streamable-http:
-          mcp-endpoint: /mcp
-```
-
-`/mcp` 在 `CorsConfig` 里被排除在管理员拦截器之外；访问控制由 `McpEndpointFilter` 做：非回环地址 403；带 `X-Scope-Token` 请求头的会话把令牌按 `Mcp-Session-Id` 绑定进 `McpRequestContext`（2 小时 TTL）。
+`McpEndpointFilter` 使用 `RoutePaths.of(request)` 解析规范路由路径再匹配端点，彻底防止 `/mcp;x=1`、`/m%63p`、`/mcp-readonly;x=1` 等路径参数与百分号编码绕过判定。
 
 ---
 
 ## 3. 工具清单（40 个）
 
-| 工具类 | 数量 | 工具 |
-|--------|-----|------|
-| `KgScopeMcpTools` | 1 | `kg_select_scope` |
-| `KgQueryMcpTools` | 10 | `hybrid_search`、`kg_list_projects`、`kg_status`、`kg_method_detail`、`kg_method_by_class`、`kg_root_entries`、`kg_callees_tree`、`kg_entry_points`、`kg_downstream`、`kg_affecting` |
-| `KgBridgeMcpTools` | 6 | `kg_bridges`、`kg_bridge_stats`、`kg_feign_chain`、`kg_mq_chain`、`kg_mybatis_sql`、`kg_implementations` |
-| `KgArchitectureMcpTools` | 8 | `kg_dashboard`、`kg_dsm`、`kg_hotspots`、`kg_domains`、`kg_service_topology`、`kg_blast_radius`、`kg_api_consumers`、`kg_backend_deps` |
-| `LogMcpTools` | 4 | `log_query`、`log_analyze`、`log_report`、`log_report_status` |
-| `ApmMcpTools` | 6 | `apm_start_session`、`apm_stop_session`、`apm_execute_request`、`apm_list_traces`、`apm_get_trace`、`apm_get_report` |
-| `ActMcpTools` | 5 | `act_start_analysis`、`act_start_status`、`act_resume_session`、`act_submit_clarification`、`act_confirm_node` |
+| 工具类 | 数量 | 工具 | 内网只读白名单 |
+|--------|-----|------|---------------|
+| `KgScopeMcpTools` | 1 | `kg_select_scope` | 含 |
+| `KgQueryMcpTools` | 10 | `hybrid_search`、`kg_list_projects`、`kg_status`、`kg_method_detail`、`kg_method_by_class`、`kg_root_entries`、`kg_callees_tree`、`kg_entry_points`、`kg_downstream`、`kg_affecting` | 全含（10） |
+| `KgBridgeMcpTools` | 6 | `kg_bridges`、`kg_bridge_stats`、`kg_feign_chain`、`kg_mq_chain`、`kg_mybatis_sql`、`kg_implementations` | 全含（6） |
+| `KgArchitectureMcpTools` | 8 | `kg_dashboard`、`kg_dsm`、`kg_hotspots`、`kg_domains`、`kg_service_topology`、`kg_blast_radius`、`kg_api_consumers`、`kg_backend_deps` | 全含（8） |
+| `LogMcpTools` | 4 | `log_query`、`log_analyze`、`log_report`、`log_report_status`（`reportId` 按 `String` 接参防 JS 18 位雪花 ID 丢精度） | 仅 `log_query`（`log_analyze` 硬禁） |
+| `ApmMcpTools` | 6 | `apm_start_session`、`apm_stop_session`、`apm_execute_request`、`apm_list_traces`、`apm_get_trace`、`apm_get_report` | 不含（启动/停止/执行硬禁） |
+| `MergeAnalysisMcpTools` | 5 | 合并影响分析索引/详情按需查询工具 | 不含（预留 T2.4 评估） |
 
-工具名与参数契约由 `McpToolCatalogTest` 锁死（64 条实时断言，逐一核对工具名 / 参数名 / 必填 / 类型 / 枚举常量）。
+> 注：实际注册总数以 `McpToolCatalogTest` 与 `hisi.mcp.read-only-tools`（28 个白名单工具）为准。
 
 ---
 
 ## 4. 会话与作用域（`McpToolSupport`）
 
-| 机制 | 说明 |
-|------|------|
-| 项目作用域 | 以 MCP `sessionId()` 为键保存会话级项目路径集合，30 分钟 TTL；`kg_select_scope` 显式设置，其余工具按它解析路径 |
-| 参数优先 | `resolveBoth` / `resolvePaths` / `resolvePath`：显式传参优先；没传则用会话作用域补齐 `projectPaths` 与 `projectPath` |
-| 严格工具 | 必填作用域的查询工具（如 `hybrid_search`）在没有作用域时返回 `scopeNotSet` 错误，而不是拿空列表去查 |
-| 路径归一化 | 入参路径 `\` 统一转 `/`，再按后端现有校验规则解析 |
-
-## 5. 动作工具的令牌链路（`ActMcpTools`）
-
-`act_*` 是**写操作**，不能匿名执行。链路：
-
-1. 动作流用独立的 pi 配置目录，其 `mcp.json` 对 `hisi-mcp-inproc` 声明请求头 `X-Scope-Token: ${HISI_SCOPE_TOKEN}`；
-2. `PiFlowClient` 启动 pi 时把用户令牌放进 `HISI_SCOPE_TOKEN`（只读流不放，pi 对空环境变量一律视为未设置）；
-3. `McpEndpointFilter` 在握手后把令牌按 `Mcp-Session-Id` 存入 `McpRequestContext`；
-4. 工具执行时经 `ctx.sessionId()` 取令牌，以 `Bearer` 回调后端 REST；
-5. 没有令牌时工具直接失败：「缺少用户令牌：动作工具不能以匿名身份执行」。
-
-令牌不落盘、2 小时 TTL。
-
-## 6. 错误语义
-
-业务结果统一走 `McpToolSupport.envelope`：`ApiResponse.code` 不是 200 时返回 `McpSchema.CallToolResult`（`isError=true`），工具失败对 pi 可见，而不是把 HTTP 200 里的业务错误当成功。MCP 传输层本身的状态码与业务 `code` 分离。
-
-## 7. 已知问题与扩展点
-
-| 问题 | 说明 |
-|------|------|
-| 参数名由 Java 参数名决定 | `@McpArg(name=...)` 不生效，`act_*` 因此用 snake_case 参数名对齐旧契约；改参数名即改契约，需同步更新 `McpToolCatalogTest` |
-| `@ToolParam(required=false)` 不生效 | 可选性只能靠 `@McpToolParam` 表达 |
-| 枚举绑定按常量名 | 小写常量（`java`、`list`、`approve`）与旧契约一致；新增枚举要保证常量名与旧 MCP 契约相同 |
-
-| 扩展点 | 方式 |
-|-------|------|
-| 新增工具 | 在对应工具类加 `@McpTool` 方法，同步更新 `McpToolCatalogTest` 与 [mcp-tools-guide](../../mcp-tools-guide.md) |
-| 新增客户端 | 新服务名或复用 `hisi-mcp-inproc`（注意 `FlowToolManifest` 的前缀 `mcp__hisi_mcp_inproc__` 依赖服务名） |
+- **项目作用域**：以 MCP `sessionId()` 为键保存会话级项目路径集合（30 分钟 TTL）；`kg_select_scope` 显式设置，其余工具按「显式传参优先、未传取作用域」解析。
+- **错误语义**：经 `McpToolSupport.envelope` 将非 200 `ApiResponse` 转为 `isError=true` 的 `CallToolResult`，防止把业务错误当成功吞掉。
 
 ---
 
-## 8. 依赖关系
+## 5. 部署配置要点
 
-| 方向 | 依赖 | 用途 |
-|------|------|------|
-| 上游 | 各业务服务层（图谱、日志、APM、RAM 会话） | 工具的业务实现 |
-| 上游 | [应用启动与全局配置](./应用启动与全局配置.md) | `McpEndpointFilter` 注册、`/mcp` 放行 |
-| 下游 | [pi-agent底座](./pi-agent底座.md) | pi 经 streamable HTTP 连接本服务 |
-| 下游 | 外部 MCP 客户端 | 只读查询 |
+- `hisi.mcp.intranet-cidrs`（环境变量 `HISI_MCP_INTRANET_CIDRS`）：默认仅私网段；部署至公司内网时**必须配置公司内网 CIDR**，否则内网客户端会被拒 403。
+- `hisi.mcp.trust-proxies`（默认 `127.0.0.0/8,::1`）：仅对端命中可信反代时取 `X-Forwarded-For` 最后一个地址；**反向代理必须透传 `X-Forwarded-For`**，否则所有经反代进入的流量都会被视作回环拿到全量面。
 
 ---
 
 > **相关文档**：
-> - 工具使用说明 → [mcp-tools-guide](../../mcp-tools-guide.md)
+> - 团队平台与路径翻译 → [团队平台与路径翻译](./团队平台与路径翻译.md)
 > - 工具白名单与每流清单 → [pi-agent底座](./pi-agent底座.md)
 > - 鉴权与过滤器 → [应用启动与全局配置](./应用启动与全局配置.md)

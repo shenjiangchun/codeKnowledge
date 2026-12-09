@@ -1,6 +1,6 @@
 # 术语表
 
-> 自动生成于 2026-11-26，基于 `99d0037` 版本
+> 自动生成于 2026-12-09，基于 `5174365` 版本（v6.0）
 
 > 收录后端代码里出现的专有名词、缩写与领域概念。「代码对应」一列是代码中实际使用的标识符。遵循通用语言原则：同一个概念在本手册里只用一个说法。
 
@@ -77,7 +77,7 @@
 | **垂直领域** | `VerticalDomain` | 按领域词与分层角色聚合出的领域，与 `DomainNode` 是两条独立链路 | `archdiagnosis.domain` | [架构诊断](../03-模块说明/架构诊断.md) |
 | 四层坏味道 | — | 项目 / 模块 / 类 / 方法四层的检测项：臃肿包、幽灵类、超长方法等 | `ArchSmellDetectorService` | 同上 |
 | **DSM** | Dependency Structure Matrix | 依赖结构矩阵 | `GET /api/knowledge-graph/dsm` | 同上 |
-| **爆炸半径** | blast radius | 一个节点的上游影响范围 | `GET /api/knowledge-graph/blast-radius/{nodeId}` | 同上 |
+| **爆炸半径** | blast radius | 一个节点的上游影响范围 | `GET /api/v2/knowledge-graph/blast-radius` | 同上 |
 | 热点 | hotspot | 复杂度、变更、入度综合评分高的方法 | `HotspotScorer` | 同上 |
 | 跨服务弱依赖边 | `CALLS_REMOTE` | 出站调用 × 机机接口入口的匹配式弱依赖边（EXACT/INFERRED/AMBIGUOUS/UNRESOLVED） | `knowledgegraph.link` | [知识图谱构建](../03-模块说明/知识图谱构建.md) |
 | 前后端跨层边 | `CALLS_BACKEND` | 前端 `ApiClient` × 后端 `EntryPoint` 的匹配式弱依赖边（EXACT/AMBIGUOUS/INFERRED/UNRESOLVED），建图后自动重连 + 0 点全局重算，检索时沿它展开关联项目 | `knowledgegraph.link` | [知识图谱构建](../03-模块说明/知识图谱构建.md) |
@@ -142,7 +142,8 @@
 | **SDD** | Spec-Driven Development | 先出 Spec 再开发；工作台修复的八阶段流程 | `WorkbenchStages` | 同上 |
 | **阶段** | `StageHandler` | 八阶段之一：`evidence`、`proposal`、`spec`、`tasks`、`develop`、`tests`、`e2e`、`ship` | `workbench.service.stage` | 同上 |
 | **修复运行** | `workbench_fix_run` | 一次自动修复的状态机记录 | `workbench.model.WorkbenchFixRun` | 同上 |
-| 方案确认门 | `ConfirmGate` | 停在方案阶段等用户确认或驳回 | `workbench.service.ConfirmGate` | 同上 |
+| 方案确认门 | plan confirmation | 停在方案阶段（`WAITING_CONFIRM`）等管理员确认或驳回，由 `WorkbenchService.confirmPlan()` / `rejectPlan()` 与 `FixRunRunner` 协同实现 | `workbench.service.WorkbenchService` | 同上 |
+| **E2E 基线对照** | `E2eBaselineComparison` | v6 工作台 SDD 修复前在独立 clean worktree 跑一次基线回归，与修复后逐用例比对（`IMPROVED` / `REGRESSED` / `UNCHANGED`），避免把原有用例通过误判为本次修复成果 | `workbench.service.stage.E2eStage` | 同上 |
 | **迭代回路** | retry | 回归或 E2E 失败回到 `develop`，上限 `workbench.fix.max-iterations` | `FixRunRunner` | 同上 |
 | 修复引擎 | fixengine | 另一套修复机制：按日志报告走固定 9 步 | `fixengine` 包 | [修复引擎fixengine](../03-模块说明/修复引擎fixengine.md) |
 
@@ -153,13 +154,14 @@
 | 术语 | 英文 / 代码 | 定义 | 代码对应 | 详见 |
 |------|------------|------|---------|------|
 | **统一响应** | `ApiResponse` | `{code, message, data}`，`code = 200` 为成功 | `model.ApiResponse` | [REST接口层](../03-模块说明/REST接口层.md) |
-| **映射** | mapping | 一条「HTTP 方法 + 路径」；共 359 条 | 控制器注解 | [接口文档](../05-接口文档/index.md) |
+| **映射** | mapping | 一条「HTTP 方法 + 路径」；v6 共 314 条活跃映射 | 控制器注解 | [接口文档](../05-接口文档/index.md) |
 | **句柄** | handle | 会话对外暴露的 UUID | `SessionMappingService` | [工作流引擎](../03-模块说明/工作流引擎.md) |
-| 管理员 | `ADMIN` | 可执行写操作的角色；另一角色为 `MEMBER` | `SecurityContext.isAdmin()` | [应用启动与全局配置](../03-模块说明/应用启动与全局配置.md) |
-| **SSE** | Server-Sent Events | 服务端向浏览器的单向事件流 | `SseEmitter` | [接口文档](../05-接口文档/index.md) |
-| **统一网关** | `/ws/agent` | 一条 WebSocket 连接承载多个频道的设计 | `websocket.UnifiedWebSocketHandler` | [终端与WebSocket](../03-模块说明/终端与WebSocket.md) |
+| 管理员 | `ADMIN` | 可执行写操作与算力触发的角色；`MEMBER` 登录只读；纯读业务接口支持匿名免登录 | `SecurityContext.isAdmin()` | [应用启动与全局配置](../03-模块说明/应用启动与全局配置.md) |
+| **SSE** | Server-Sent Events | 服务端向浏览器的单向事件流，v6 的事件流只接受 60 秒一次性票据（`POST /api/auth/sse-ticket` 换取，绑定流路径） | `SseTicketService` | [WebSocket与实时通道](../03-模块说明/WebSocket与实时通道.md) |
+| **统一网关** | `/ws/agent` | 一条 WebSocket 连接承载多个频道的设计（统一挂接 `JwtHandshakeInterceptor`） | `websocket.UnifiedWebSocketHandler` | [WebSocket与实时通道](../03-模块说明/WebSocket与实时通道.md) |
 | 频道 | `ChannelHandler` | 网关里的一路，按 `channel` 字段路由 | `websocket.ChannelHandler` | 同上 |
-| **PTY** | Pseudo Terminal | 伪终端，承载 `claude` CLI | `TerminalWebSocketHandler` | 同上 |
+| **双面 MCP** | `/mcp` & `/mcp-readonly` | v6 进程内 MCP 按来源拆分：回环 = 全量面（40 工具），内网段 = 只读面（28 个白名单工具 + 逐请求审计），其余 403；对外只有 `/mcp` 一个地址，内网请求由过滤器转发到内部端点 `/mcp-readonly`；反代部署需透传 `X-Forwarded-For` | `McpEndpointFilter`、`McpSourceClassifier`、`McpReadOnlyFaceConfig` | [进程内MCP工具](../03-模块说明/进程内MCP工具.md) |
+| **路径翻译** | `PathTranslationService` | v6 团队模式中「`projectId` + 仓库相对路径」↔ 平台规范绝对路径的显式浅层转换（配套 `RepoPathNormalizer`、`ProjectAccessService`） | `service.PathTranslationService` | [团队平台与路径翻译](../03-模块说明/团队平台与路径翻译.md) |
 | **令牌桶** | `TokenBucketRateLimiter` | 出站模型调用的客户端限流 | `utils.TokenBucketRateLimiter` | [知识图谱构建](../03-模块说明/知识图谱构建.md) |
 | 雪花 ID | snowflake ID | 64 位递增 ID；因超出 JS 安全整数范围而序列化为字符串 | `utils.SnowflakeIdGenerator` | [数据模型](../06-数据模型/index.md) |
 | 直连客户端 | — | 不经 pi 的模型调用实现 | `UnifiedTextService`、`UnifiedEmbeddingService`、`DeepseekJsonClient`、`ApmClaudeLlmClient` | [pi-agent底座](../03-模块说明/pi-agent底座.md) |
@@ -251,7 +253,7 @@ flowchart TD
 
 | 术语 A | 术语 B | 区别 |
 |--------|--------|------|
-| `claude_session` | `agent_session` | 前者是浏览器终端里与 CLI 的对话；后者是 RAM / 工作流 / 日志等 agent 流程的会话 |
+| `claude_session`（已下线） | `agent_session` | 前者是早期浏览器终端里与 CLI 的对话表，随 Claude 终端功能移除；后者是 RAM / 工作流 / 日志等 agent 流程的会话 |
 | `AgentRegistry`（`agentbase`） | `AgentRegistry`（`ram.registry`） | 前者是代码内的 agent 与工作流声明；后者读取 `ram/agents.yaml` |
 | 会话 ID | 会话句柄 | 内部是自增整数 `agent_session.id`；对外给前端的是 `uuid` |
 | `DomainNode`（领域） | 垂直领域 | 前者来自图谱社区检测；后者由 `archdiagnosis` 按领域词与分层角色聚合 |
@@ -278,7 +280,7 @@ flowchart TD
 | `RamClaudeJsonClient`、`ClaudeSessionService`、`AgentTools` | 类已删除 |
 | `AnthropicHttpClient` | 源文件仍在，无调用方 |
 | `service/intent`（意图识别、对话协调器） | 包已删除 |
-| `ExceptionPathService`、`RiskAnalysisService`、`SuggestionService` | 类名不存在；相关的 `service/semantic`、`service/risk`、`service/suggestion` 仍在但没有调用方 |
+| `ExceptionPathService`、`RiskAnalysisService`、`SuggestionService`，及 `service/semantic`、`service/risk`、`service/suggestion` 三个子包 | 类名不存在；三个子包已随提交 `9906e1b` 作为无调用方死代码删除 |
 | `publicProjectPath`（公共图谱） | 属性已退役：启动时删除索引并移除该属性 |
 | 节点标签 `MethodNode` / `EntryPointNode` / `SqlNode` | 实际标签是 `Method` / `EntryPoint` / `Sql`；`*Node` 只是 Java 类名 |
 | Playwright 日志云兜底模式 | 主代码无 Playwright 引用 |

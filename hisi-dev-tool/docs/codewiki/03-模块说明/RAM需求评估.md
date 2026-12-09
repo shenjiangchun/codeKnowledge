@@ -1,13 +1,13 @@
 # RAM 需求评估
 
-> 自动生成于 2026-11-26，基于 `99d0037` 版本；2026-11-28 按 `ecc9370` 更新 Phase2 v2 与已删除类
+> 自动生成于 2026-12-09，基于 `5174365` 版本（v6.0）
 
 | 属性 | 值 |
 |------|-----|
 | **所属层** | 应用层（DAG 编排与 SSE 入口）+ 领域服务层（分析节点） |
-| **目录** | `ram/`（94 个文件：`chat` / `config` / `contract` / `controller` / `hitl` / `kg` / `mcp` / `model` / `nodes` / `orchestrator` / `registry` / `repository` / `sdk` / `service`） |
+| **目录** | `ram/`（`chat` / `config` / `contract` / `controller` / `hitl` / `kg` / `mcp` / `model` / `nodes` / `orchestrator` / `registry` / `repository` / `sdk` / `service`） |
 | **核心类** | `RamController`、`RamStatusController`、`RamPhase2V2Controller`、`RamChatController`、`RamChatOrchestrator`、`RequirementAnalysisOrchestrator`、`ClarifyNode`、`ImpactNode`、`ImplementNode`、`VerifyNode`、`TechPlanNode` |
-| **REST 基础路径** | `/api/ram`（27 个端点，不经过登录拦截） |
+| **REST 基础路径** | `/api/ram`（28 个端点：纯读 GET 与 `phase2/v2` 只读匿名可达，写操作与触发分析要求 `ADMIN`） |
 | **工作流** | `ram-demand`、`ram-status`、`ram-phase2` |
 | **SQLite 表** | `agent_session`、`agent_event`（被全部 agent 类流程共用） |
 
@@ -275,7 +275,7 @@ v1 端点 `/api/ram/status/phase2/*` 已于 `ecc9370` 删除，返回 404。`Ram
 | POST | `/api/ram/chat/{sid}/inject` | 轮次进行中插入消息：打断当前轮，记 `TURN_INTERRUPTED` 并保留已产出的部分文本，再开新一轮；成功返回 202 |
 | POST | `/api/ram/chat/{sid}/interrupt` | 中断当前轮 |
 
-对话的流式回复经 WebSocket `/ws/ram-chat`（或 `/ws/ram-chat/{sid}`）推送，协议见 [终端与WebSocket](./终端与WebSocket.md)。
+对话的流式回复经 WebSocket `/ws/ram-chat`（或 `/ws/ram-chat/{sid}`）推送，协议见 [WebSocket与实时通道](./WebSocket与实时通道.md)。
 
 ---
 
@@ -347,7 +347,7 @@ v1 端点 `/api/ram/status/phase2/*` 已于 `ecc9370` 删除，返回 404。`Ram
 | 上游 | [Neo4j图存储与检索](./Neo4j图存储与检索.md)、[知识图谱构建](./知识图谱构建.md) | 图谱查询与检索 |
 | 上游 | `service/UnifiedTextService` | `QueryDecomposer` 首选（直连） |
 | 下游 | [合并影响分析](./合并影响分析.md)、[日志云与运维](./日志云与运维.md)、[工作台与自动修复](./工作台与自动修复.md)、[工作流引擎](./工作流引擎.md) | 共用 `agent_session` / `agent_event`、`SessionMappingService`、`SchemaValidator` |
-| 下游 | 进程内 MCP 的 `act_*` 工具 | 回调 RAM 的启动 / 澄清 / 确认接口 |
+| 下游 | 进程内 MCP 只读工具 | 供外部 Agent 读取图谱、日志与架构信息（v6.0 T2.3 已移除 `act_*` 动作型工具，所有写操作统一回收到前端页面） |
 
 ---
 

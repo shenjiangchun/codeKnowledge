@@ -1,6 +1,6 @@
 # 架构设计
 
-> 自动生成于 2026-11-26，基于 `99d0037` 版本
+> 自动生成于 2026-12-09，基于 `5174365` 版本（v6.0）
 
 ---
 
@@ -44,8 +44,8 @@ flowchart TB
 | 角色 / 系统 | 类型 | 交互方式 | 数据流向 |
 |------------|------|---------|---------|
 | 开发者 | 人员 | 浏览器 | 提问、触发分析、确认方案 |
-| `hisi-dev-tool-frontend` | 系统 | REST + SSE + 7 个 WebSocket 端点 | 请求 / 事件流 |
-| 编码助手与 MCP 客户端 | 系统 | REST / 进程内 MCP（streamable HTTP `/mcp`） | 只读查询为主 |
+| `hisi-dev-tool-frontend` | 系统 | REST + SSE（一次性票据）+ 5 个 WebSocket 端点（JWT 握手） | 请求 / 事件流 |
+| 编码助手与 MCP 客户端 | 系统 | REST / 进程内 MCP（`/mcp` 回环全量、`/mcp-readonly` 内网只读 28 工具） | 纯只读查询（无 `act_*`） |
 | Neo4j | 系统 | Bolt（外部）或进程内 harness | 图数据的读写 |
 | SQLite | 文件 | JDBC | 会话、任务、报告、待办 |
 | 模型网关与向量服务 | 系统 | HTTPS | agent 流经 pi；批量与部分单次调用直连 |
@@ -58,18 +58,18 @@ flowchart TB
 ```mermaid
 flowchart TD
     subgraph APP["后端进程（Spring Boot）"]
-        WEB["REST 控制器 × 49<br/>359 条映射"]:::entry
-        WS["WebSocket 处理器 × 7"]:::entry
-        SEC["鉴权与角色拦截"]:::proc2
-        APPS["应用层<br/>FlowEngine / DagExecutor / ReActSession<br/>FixRunRunner / 各编排器"]:::process
-        DOM["领域服务层<br/>图谱构建、检索、RAM 节点、日志节点<br/>架构诊断、APM 流水线"]:::process
-        INFRA["基础设施层<br/>Repository、Neo4j Driver、直连 LLM 客户端<br/>JGit、PTY4J、ProcessBuilder"]:::process
-        PAC["piagent 运行时<br/>PiAgentInstaller / PiFlowClient"]:::process
-        MCP["进程内 MCP 服务<br/>（streamable HTTP /mcp）"]:::process
+        WEB["REST 控制器 × 53<br/>314 条映射"]:::entry
+        WS["WebSocket 处理器 × 5<br/>JwtHandshakeInterceptor"]:::entry
+        SEC["读写语义闸 + RoutePaths<br/>+ SSE 一次性票据 + OTLP 回环闸"]:::proc2
+        APPS["应用层<br/>FlowEngine / DagExecutor / ReActSession<br/>FixRunRunner / 单飞队列 / 路径翻译"]:::process
+        DOM["领域服务层<br/>图谱构建、检索、RAM、日志 v2<br/>架构诊断、APM 流水线、合并分析"]:::process
+        INFRA["基础设施层<br/>Repository、Neo4j Driver、LLM 网关<br/>JGit、ProcessBuilder"]:::process
+        PAC["piagent 运行时<br/>PiAgentInstaller / ModelCapabilityResolver / PiFlowClient"]:::process
+        MCP["进程内双面 MCP<br/>/mcp 回环全量 | /mcp-readonly 内网只读"]:::process
     end
     PI["pi 子进程<br/>每次模型调用一个"]:::ext
     NEO[("Neo4j")]:::data
-    SQL[("SQLite<br/>28 张表")]:::data
+    SQL[("SQLite<br/>31 张表")]:::data
     GW["模型网关 / 向量服务"]:::ext
     PIP[("pi 配置目录<br/>lib/pi-agent")]:::data
 
@@ -97,9 +97,9 @@ flowchart TD
 |------|------|------|-----------|---------|
 | 后端进程 | Spring Boot 3.5.16、Java 17 | 全部业务逻辑与接口 | `server.port`（默认 8080） | — |
 | pi 子进程 | `@earendil-works/pi-coding-agent`（Node） | 执行 agent 的模型调用与工具调用 | 无（stdio JSONL） | 会话目录在 pi 配置目录下 |
-| 进程内 MCP 服务 | Spring AI MCP server（webmvc，`@McpTool`） | 给 pi 与外部客户端提供 KG、日志、APM、动作等 40 个工具 | streamable HTTP `/mcp`（后端进程内） | — |
+| 进程内 MCP 服务 | Spring AI MCP server（webmvc，`@McpTool`） | 回环全量面（40 工具，零 `act_*`）与内网只读面（28 工具白名单 + `[McpAudit]`） | `/mcp` 与 `/mcp-readonly`（后端进程内） | — |
 | Neo4j | 5.11+ 或 harness | 知识图谱与向量索引 | 7687 或进程内 | 图数据 |
-| SQLite | `sqlite-jdbc` | 本地元数据 | 文件 | 28 张表 |
+| SQLite | `sqlite-jdbc` | 本地元数据 | 文件 | 31 张表 |
 
 ---
 
@@ -148,8 +148,8 @@ flowchart TD
 #### 接入层
 
 - **职责**：协议转换（HTTP / JSON、SSE、WebSocket 文本帧）、身份解析、角色拦截、统一异常。
-- **核心组件**：49 个控制器、7 个 WebSocket 处理器、`JwtAuthFilter`、`AdminOnlyInterceptor`、`GlobalExceptionHandler`。
-- **约束**：鉴权不在控制器里写，统一由拦截器按路径规则施加；见 [REST接口层](../03-模块说明/REST接口层.md)。
+- **核心组件**：53 个控制器、5 个 WebSocket 处理器、`JwtAuthFilter`、`AdminOnlyInterceptor`、`RoutePaths`、`SseTicketFilter`、`OtlpLoopbackFilter`、`McpEndpointFilter`、`GlobalExceptionHandler`。
+- **约束**：鉴权按读写语义统一由过滤器与拦截器按 `RoutePaths.of` 规范路径施加，防 `;params` 与 `%xx` 绕过；见 [REST接口层](../03-模块说明/REST接口层.md) 与 [团队平台与路径翻译](../03-模块说明/团队平台与路径翻译.md)。
 
 #### 应用层
 
@@ -180,8 +180,9 @@ flowchart TB
     BASE["pi-agent底座"]:::core
     WF["工作流引擎"]:::core
     BOOT["应用启动与全局配置"]:::boot
+    TEAM["团队平台与路径翻译"]:::boot
     REST["REST接口层"]:::boot
-    WS["终端与WebSocket"]:::boot
+    WS["WebSocket与实时通道"]:::boot
 
     KG["知识图谱构建"]:::proc
     N4J["Neo4j图存储与检索"]:::proc
@@ -196,10 +197,13 @@ flowchart TB
     FIX["修复引擎fixengine"]:::proc
     PROJ["远程项目管理"]:::proc
     SKILL["技能市场与提示词"]:::proc
-    SESS["会话与工作区"]:::proc
+    GW["LLM网关"]:::boot
 
     BOOT --> BASE
     BOOT --> WF
+    TEAM --> N4J
+    TEAM --> KG
+    BASE --> GW
     WF --> BASE
     KG --> N4J
     KG --> BASE
@@ -384,21 +388,22 @@ flowchart LR
 | 关注点 | 策略 | 实现位置 |
 |--------|------|---------|
 | 身份 | JWT（`Authorization: Bearer` 或 `?token=`） | `JwtAuthFilter`、`JwtTokenProvider` |
-| 权限 | 写操作需管理员；工作流与工作台全端点需登录 | `AdminOnlyInterceptor` |
-| 模型工具边界 | 每流白名单；只读流排除写与执行工具；不信任工作目录里的项目级文件 | `FlowToolManifest.cliArgs()` |
-| 提交推送 | 不交给模型，由后端执行；发现 HEAD 被改动则不采纳结果 | `DevelopStage` |
-| 提示词注入面 | 只读流不读取被分析仓库的 AGENTS.md / CLAUDE.md 进系统上下文 | `--no-context-files` |
-| 本地文件读取 | `SourceSnippetReader` 只读项目目录之下的源码，类名经白名单校验 | `loganalysis.v2` |
-| 密钥 | 环境变量或本机文件；pi 进程经环境变量取密钥 | 各配置类、`PiFlowClient` |
+| 读写语义分级权限 | 纯读业务 GET 与 13 个严格纯读 POST 匿名 200 可达；`/api/team/**` 与 `/api/settings/**` 登录可见；`/api/users/**`、带写副作用 GET（`persist!=false`、`/api/git/commits`）与写操作仅 ADMIN | `AdminOnlyInterceptor`、`RoutePaths` |
+| MCP 双面与审计 | 回环全量面（40 工具，不含 `act_*`）；内网只读面（28 工具白名单 + `[McpAudit]`）；其余来源 403；按 `X-Forwarded-For` 可信反代裁决 | `McpEndpointFilter`、`McpSourceClassifier`、`McpReadOnlyFaceConfig` |
+| OTLP 回环闸 | `/v1/traces` 仅允许回环来源上报，防 `;params`/`%xx` 绕过 | `OtlpLoopbackFilter`、`RoutePaths` |
+| SSE 一次性票据 | 所有 `/sessions/{sid}/stream` 须先经 `POST /api/auth/sse-ticket` 换取路径绑定的一次性短效票据 | `SseTicketFilter`、`SseTicketService` |
+| WebSocket 握手鉴权 | 全部 5 个 WS 端点校验 `?token=<JWT>`，无令牌或无效令牌拒连 | `JwtHandshakeInterceptor`、`WebSocketConfig` |
+| 模型工具与注入边界 | 每流白名单；只读流排除写与执行工具；不读取仓库 `AGENTS.md`/`CLAUDE.md`；提交推送由后端执行 | `FlowToolManifest`、`DevelopStage` |
+| 临时产物与本地读取 | 深度分析临时证据包写 `~/.hisi-devtool/arch-evidence/`（保留 50 份，不污染被分析仓）；`SourceSnippetReader` 限项目目录之下 | `PiReActAgentNode`、`SourceSnippetReader` |
+| 密钥隔离 | `pom.xml` 排除 `application-local.yml`/`.env*`，构建 jar 零密钥；本机走工作目录 `.env.local` 或环境变量；pi 走回环 LLM 代理令牌 | `LlmProxyController`、`PiFlowClient` |
 | 跨域 | `cors.allowed-origins` | `CorsConfig`、`WebSocketConfig` |
-| WebSocket | 握手不校验令牌 | `WebSocketConfig` |
 
 ### 6.4 事件与推送
 
 | 通道 | 用途 | 数据源 |
 |------|------|-------|
-| SSE | 会话事件流、agent 对话增量、安装与诊断进度 | `agent_event` 轮询或进程内事件 |
-| WebSocket | 终端、RAM 对话、日志分析与追问、APM、诊断事件、统一网关 | 各处理器内存状态 |
+| SSE（一次性票据） | 工作流 v2 / RAM / 合入分析事件流、通用对话增量 | `agent_event` 轮询或进程内事件 |
+| WebSocket（JWT 握手） | RAM 对话、日志分析与追问、APM 调试、统一网关（5 端点） | 各处理器内存状态 |
 
 ---
 
@@ -428,9 +433,8 @@ flowchart LR
 | Java 解析 | JavaParser + Symbol Solver | — | `pom.xml` | — |
 | Python 解析 | ANTLR4 + Python3 文法 | — | `pom.xml`、`src/main/antlr4` | — |
 | 前端代码解析 | 外部 `codegraph` CLI | — | `CodegraphSidecarService` | — |
-| 终端 | PTY4J | — | `pom.xml` | — |
 | 认证 | JJWT + BCrypt | Spring Security 全家桶 | `pom.xml` 只引入 `spring-security-crypto` | [ADR-012](../08-技术决策/index.md) |
-| OTLP 接收 | http/protobuf | http/json | `pom.xml` 与控制器注释 | — |
+| OTLP 接收 | http/protobuf | http/json | `pom.xml` 与 `OtlpLoopbackFilter` | — |
 
 ---
 
@@ -439,7 +443,7 @@ flowchart LR
 | 约束类型 | 约束 | 影响 | 应对 |
 |---------|------|------|------|
 | 运行环境 | 需要 Node.js ≥ 22.19.0 与 npm | 部署机多一项依赖 | 启动自检并给出日志；失败可自动补装 |
-| 运行环境 | Windows 与类 Unix 的进程 / 终端行为不同 | 代码里有分支处理 | `PiAgentInstaller`、`TargetProcessManager`、`TerminalWebSocketHandler` |
+| 运行环境 | Windows 与类 Unix 的进程行为不同 | 代码里有分支处理 | `PiAgentInstaller`、`TargetProcessManager`、`CommandRunner` |
 | 数据库 | Neo4j ≥ 5.11 才有向量索引 | 低版本检索降级为全表扫描 | `Neo4jVectorIndexService` 版本检测 |
 | 数据库 | 向量索引维度绑定向量模型 | 换模型需重建索引并重算向量 | 维度取自 `embedding.dimension` |
 | 版本 | Spring Boot 3.5.16 | — | `pom.xml` |
@@ -450,16 +454,15 @@ flowchart LR
 
 ## 10. 结构性的现状问题
 
-这些不是设计意图，而是读代码时看到的现状，各模块文档中有详细说明：
+以下问题基于 `5174365` 静态全量扫描核实，详细根因与 P0–P2 治理方案见仓库《v6 架构全景诊断与腐化治理方案》：
 
 | 现状 | 说明 |
 |------|------|
-| 声明与可执行节点不一致 | `AgentRegistry` 声明 7 条工作流，只有 4 条能经统一入口解析出节点链 |
-| 两个框架没有实现类 | `DiagnosticAgent`、`ChannelHandler` 在主代码中实现数为 0 |
-| 多个服务类没有调用方 | `service/risk`、`service/semantic`、`service/suggestion`、`AnalysisPipelineService`、`RootCauseAnalysisService(Impl)`、`CaseMatchingService(Impl)`、`AIAnalysisPromptService`、`ZhipuService`、`ApiResponseCache` |
-| 残留依赖与配置 | `pom.xml` 仍声明 Spring AI 与 Playwright；`AnthropicHttpClient` 源文件仍在但无调用方；若干 yml 键无引用 |
-| 两套自动修复并存 | 工作台 SDD 与修复引擎，模型调用路径不同 |
-| 模型与表结构不一致 | `workspace_session` 不存 `claudeSessionId`、`title`、`scene` |
+| 17 域强连通环与 4 个包级环 | `ram` 兼具业务域与公共会话持久化底座、`config` 反向依赖业务处理器、`piagent`/`agentbase`/`workflow` 互引导致 17 个顶级域锁入同一 SCC，依赖 `allow-circular-references=true` 维持启动 |
+| 6 处反向依赖控制器层 | 5 个 MCP 工具类仍直调 `ApmController`/`KnowledgeGraphV2Controller`/`SemanticSearchController`/`RemoteProjectController`/`LogAnalysisController`；`PiFlowClient` 直调 `LlmProxyController` |
+| 超大类集中 | `KnowledgeGraphController`（4,252 行）、`KnowledgeGraphBuilder`（2,750 行）、`Neo4jMethodNodeRepository`（2,251 行）、`HybridSearchService`（1,850 行） |
+| 遗留双轨与零引用代码 | `fixengine` 旧 9 步流水线与工作台 SDD 并存；`ram/sdk/*`（含 `AnthropicHttpClient`，6 文件 374 行）与 11 个无生产调用 `@Service`（如 `GraphEmbeddingService`、`AIAnalysisPromptService`、`RootCauseAnalysisServiceImpl`、`CaseMatchingServiceImpl`、`GraphPanel` 等）仍留在树内；28 条遗留 REST 接口零前端调用 |
+| 基础设施碎片化 | 34 处手工 `new ObjectMapper()`、13 个无 `@PreDestroy` 销毁钩子的线程池、4 套并行 HTTP 客户端（OkHttp/RestTemplate/WebClient/HttpClient）、SQLite DDL 分散 7 处无版本化迁移 |
 
 ---
 

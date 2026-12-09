@@ -1,12 +1,12 @@
 # pi agent 底座
 
-> 自动生成于 2026-11-26，基于 `99d0037` 版本
+> 自动生成于 2026-12-09，基于 `5174365` 版本（v6.0）
 
 | 属性 | 值 |
 |------|-----|
 | **所属层** | 基础设施层（agent 运行时底座） |
-| **目录** | `agentbase/`（3 个文件）、`piagent/`（10 个文件，含 `context/` 子包）、`resources/pi-skills/`（13 个 skill） |
-| **核心类** | `AgentRegistry`、`ReActSession`、`FlowEngine`、`PiAgentInstaller`、`PiFlowClient`、`FlowToolManifest`、`PromptBudget`、`PiAgentLlmClient` |
+| **目录** | `agentbase/`（3 个文件）、`piagent/`（11 个文件，含 `context/` 子包与 `ModelCapabilityResolver`）、`resources/pi-skills/`（13 个 skill） |
+| **核心类** | `AgentRegistry`、`ReActSession`、`FlowEngine`、`PiAgentInstaller`、`ModelCapabilityResolver`、`PiFlowClient`、`FlowToolManifest`、`PromptBudget`、`PiAgentLlmClient` |
 | **对外入口** | `ReActSession.run(...)`（ReAct 会话）、`AgentLlmClient`（一次性结构化调用）、`FlowEngine.run(...)`（工作流） |
 
 ---
@@ -134,7 +134,7 @@ flowchart TD
 | `ram-locate` | `ram` | call-tree-triage | — | 0 | Phase2 精准定位 |
 | `log-hypothesis` | `log-analysis` | log-triage | — | 1 | 日志根因探查 |
 | `log-followup` | `log-analysis` | log-triage | — | 0 | 日志追问 |
-| `ram-chat` | `ram-act` | ram-assistant | — | 0 | RAM 对话助手（带动作工具） |
+| `ram-chat` | `ram` | ram-assistant | — | 0 | RAM 对话助手（v6 T2.3 起纯只读，无动作工具） |
 | `merge-impact` | `one-shot` | merge-triage | — | 0 | 合并影响面 |
 | `merge-test-scope` | `one-shot` | merge-triage | — | 0 | 合并测试范围 |
 | `chat` | `chat-read` | （无） | — | 0 | 通用对话 |
@@ -172,11 +172,10 @@ flowchart TD
 | `arch-react` | 只读 5 个 | 21 | READ | 是 | 否 |
 | `log-analysis` | 只读 5 个 | 13 | READ | 是 | 否 |
 | `ram` | 只读 5 个 | 8 | READ | 是 | 否 |
-| `ram-act` | 只读 5 个 | 13（8 只读 + 5 动作） | READ | 是 | 否 |
 | `chat-read` | 只读 5 个 | 19 | READ | 是 | 否 |
 | `workbench-read` | 只读 5 个 | 8 | READ | 是 | 否 |
 | `workbench-dev` | 只读 5 个 + 写/执行 3 个 | 8 | EXEC | 是 | 否 |
-| `one-shot` | 无 | 0 | READ | 否 | 是 |
+| `one-shot` | 无 | 0 | READ | 否 | 否（保留 thinking + 自动探测大上限） |
 | 其他（未知 flow） | 只读 5 个 | 0 | READ | 否 | 否 |
 
 工具分组：
@@ -188,7 +187,6 @@ flowchart TD
 | `ARCH_MCP` | `kg_select_scope`、`kg_list_projects`、`kg_status`、`kg_method_detail`、`kg_method_by_class`、`kg_root_entries`、`kg_callees_tree`、`kg_entry_points`、`kg_downstream`、`kg_affecting`、`kg_bridges`、`kg_implementations`、`kg_dashboard`、`kg_dsm`、`kg_hotspots`、`kg_domains`、`kg_service_topology`、`kg_blast_radius`、`kg_api_consumers`、`kg_backend_deps`、`hybrid_search` |
 | `LOG_MCP` | `hybrid_search`、`kg_list_projects`、`kg_method_detail`、`kg_method_by_class`、`kg_root_entries`、`kg_callees_tree`、`kg_entry_points`、`kg_downstream`、`kg_affecting`、`kg_bridges`、`kg_mybatis_sql`、`log_query`、`log_report`、`log_report_status` |
 | `RAM_MCP` | `hybrid_search`、`kg_list_projects`、`kg_method_detail`、`kg_method_by_class`、`kg_callees_tree`、`kg_root_entries`、`kg_entry_points`、`kg_bridges`、`kg_mybatis_sql` |
-| `RAM_ACT_MCP`（动作工具） | `act_start_analysis`、`act_start_status`、`act_resume_session`、`act_submit_clarification`、`act_confirm_node` |
 | `CHAT_MCP` | `hybrid_search`、`kg_list_projects`、`kg_method_detail`、`kg_method_by_class`、`kg_root_entries`、`kg_callees_tree`、`kg_entry_points`、`kg_bridges`、`kg_dashboard`、`kg_hotspots`、`kg_domains`、`kg_service_topology`、`kg_blast_radius`、`kg_api_consumers`、`log_query`、`log_report`、`log_report_status`、`apm_list_traces`、`apm_get_trace`、`apm_get_report` |
 
 MCP 工具在白名单里带前缀 `mcp__hisi_mcp_inproc__`（服务名 `hisi-mcp-inproc` 归一化后的形式）。git（commit / push）不属于任何清单，提交推送由后端执行。
@@ -219,10 +217,8 @@ MCP 工具在白名单里带前缀 `mcp__hisi_mcp_inproc__`（服务名 `hisi-mc
 | 1 | 解析 `install-dir`、`agent-dir` 并建目录 | 记 error 日志，`installDir` 置空 |
 | 2 | `checkNode()`：`node -v` ≥ 22.19.0 | 抛异常，整体失败 |
 | 3 | `ensurePackage()`：包版本等于锁定版本且 CLI 入口存在才算已装；否则删旧目录后 `npm install` | 抛异常，整体失败 |
-| 4 | `writeConfig(agentDir, false)` | 写 `models.json`、`mcp.json`（只含进程内 MCP）、`settings.json`，同步 skills |
-| 5 | `writeConfig(agentDir-act, true)` | 同上，但 `mcp.json` 多一个令牌请求头 `X-Scope-Token: ${HISI_SCOPE_TOKEN}` |
-| 7 | `writeSettingsJson()` | 合并写 `settings.json` 的 `compaction` 段 |
-| 8 | `syncSkills()` | 把声明的 skill 同步到 `<agent-dir>/skills/`，删除已下线的 |
+| 4 | `ModelCapabilityResolver.resolve(...)`：4 级自动探测模型最大上下文窗口与输出上限（显式配置 → 网关 `/v1/models` → `pi` 本地 `providers/data/*.json` 规范化别名匹配 → 安全兜底 `128000 / 32768`，默认 `maxTokens` 封顶 `65536`） | 回退安全兜底 |
+| 5 | `writeConfig(agentDir)`：写 `models.json`（含探测窗口与 `maxTokens`，保留 thinking 开启）、`mcp.json`（纯进程内 MCP，零用户令牌头）、`settings.json`（联动压缩阈值）并同步 skills | 抛异常，整体失败 |
 
 安装失败不阻断后端启动。`ensureReady()` 在每次流执行前被调用：未就绪则再装一次（后台还在装时**同步等待它结束**），无需重启后端。
 
@@ -230,9 +226,9 @@ MCP 工具在白名单里带前缀 `mcp__hisi_mcp_inproc__`（服务名 `hisi-mc
 
 | 文件（`<agent-dir>/` 下） | 内容 |
 |--------------------------|------|
-| `models.json` | 两个 provider：`hisi-gw`（不声明推理能力）与 `hisi-gw-nothink`（`reasoning: true`）；`api` 为 `anthropic-messages`；`apiKey` 写环境变量引用 `$HISI_LLM_KEY`，真实密钥不落盘 |
-| `mcp.json` | `mcpServers.hisi-mcp-inproc`：进程内 MCP 服务（streamable HTTP `<后端地址>/mcp`）。动作流用的配置目录在 `headers` 里多一个 `X-Scope-Token: ${HISI_SCOPE_TOKEN}`——pi 把自身进程环境传给 MCP 客户端后插值（实测：**空环境变量一律视为未设置**，所以 `HISI_SCOPE_TOKEN` 由 `PiFlowClient` 启动 pi 时按需放入环境，只读流不放） |
-| `settings.json` | `compaction.enabled=true`、`reserveTokens`、`keepRecentTokens` |
+| `models.json` | provider 写入探测到的 `contextWindow` 与 `maxTokens`（保留 thinking 开启）；`llm.gateway.proxy-enabled=true` 时 `baseUrl` 指向本机回环代理 `/api/llm-proxy`；`apiKey` 写 `$HISI_LLM_KEY`，真密钥不落盘 |
+| `mcp.json` | `mcpServers.hisi-mcp-inproc`：仅含 `type: streamable-http` 与 `url: <后端地址>/mcp`，绝不声明任何令牌请求头或环境变量引用 |
+| `settings.json` | `compaction.enabled=true`、`reserveTokens`（联动模型窗口与 `maxTokens`）、`keepRecentTokens` |
 
 安装的包为 `@earendil-works/pi-coding-agent`，CLI 入口为 `<install-dir>/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js`（由 node 直接运行，不依赖 PATH）。
 
@@ -248,7 +244,7 @@ sequenceDiagram
     participant R as PiProcess
     participant PI as pi 子进程
 
-    C->>P: run / runWithToken(flow, sessionId, workdir, ...)
+    C->>P: run(flow, sessionId, workdir, ...)
     P->>I: ensureReady()
     P->>P: FlowToolManifest.forFlow(flow)
     P->>S: tryAcquire（最多等 2 分钟）
@@ -269,13 +265,13 @@ sequenceDiagram
     P->>R: stop()：abort → 关 stdin → 等退出 → 强杀
 ```
 
-启动命令形态：`node <cli.js> --mode rpc --session-id <id> --session-dir <dir> --model <provider>/<modelId> --system-prompt <文本>` + 清单参数 + 每个 skill 一个 `--skill <path>`。
+启动命令形态：`node <cli.js> --mode rpc --session-id <id> --session-dir <dir> --model <provider>/<modelId> --system-prompt <system-prompt.md 文件路径>` + 清单参数 + 每个 skill 一个 `--skill <path>`（系统提示词经文件传参，规避 Windows `ProcessBuilder` 双引号拆参问题）。
 
 | 环境变量 | 来源 | 作用 |
 |---------|------|------|
-| `PI_CODING_AGENT_DIR` | `<agent-dir>` | pi 配置目录 |
-| `HISI_LLM_KEY` | `anthropic.api-key` | 模型网关密钥，只进进程环境 |
-| `HISI_SCOPE_TOKEN` | 调用方传入的 `scopeToken` | 动作工具以用户身份回调后端；只读流不传 |
+| `PI_CODING_AGENT_DIR` | `<agent-dir>` | pi 唯一配置目录（v6 已拆除 `-act` 目录） |
+| `HISI_LLM_KEY` | 代理开启时为回环代理令牌；关闭时为 `anthropic.api-key` | 模型调用认证，真密钥留在 Java 进程 |
+| `NO_PROXY` | 合并 `127.0.0.1,localhost,::1` | 防止本机代理劫持回环 LLM 代理与 `/mcp` |
 
 `provider` 选择：清单 `thinkingOff` 为真时用 `hisi-gw-nothink`，否则 `hisi-gw`。
 
@@ -297,16 +293,16 @@ sequenceDiagram
 | 提交前预算 | 输入本身过大 | `PromptBudget.fit()`：按 3 字符 / token 估算 system + user；超过 `max-input-tokens` 时对提示词里的结构化载荷做保形压缩 |
 | 运行中压缩 | 会话越跑越大 | pi 自带会话压缩，阈值由 `settings.json` 的 `compaction` 设定；压缩事件透传给监听器 |
 
-保形压缩（`JsonCompactor`）规则：结构原样保留，只截短过长的列表与字符串；被截列表末尾追加 `_truncated` 标记；预算按深度加权（第 1–2 层 4 倍、第 3 层 2 倍、更深 1 倍）；列表起始预算 8000 字符，放不下则每次缩到 60%，下限 400 字符；单个字符串字段最多 400 字符。找不到可压缩的结构时只保留放得下的开头。
+保形压缩（`JsonCompactor`）规则：结构原样保留，只截短过长的列表与字符串；被截列表末尾追加 `_truncated` 标记；`PromptBudget` 与 `ModelCapabilityResolver` 探测到的真实上下文窗口联动夹紧上限；找不到可压缩的 JSON 结构时改为 `keepHeadAndTail` 同时保留开头与末尾关键约束。
 
 完整原文落盘到 `<agent-dir>/sessions/<sessionId>/context/prompt-full-<时间戳>.txt`，提示词里用 `_contextNotice` 告知路径，agent 可用 `read` 工具分段回看。
 
 ### 5.4 ReAct 会话 `ReActSession`
 
-`run(agent, sessionId, workdir, systemPrompt, userPrompt, eventSink, cancelled, scopeToken)` 返回 `Result(text, json, note)`。
+`run(agent, sessionId, workdir, systemPrompt, userPrompt, eventSink, cancelled)` 返回 `Result(text, json, note)`。
 
 1. `installer.ensureReady()`，再按声明的 `skills` 解析 skill 路径（未同步的 skill 跳过并告警）。
-2. 调 `PiFlowClient.runWithToken`。超时返回 note「pi 会话超时」；无正文且有 note 则原样返回。
+2. 调 `PiFlowClient.run`。超时返回 note「pi 会话超时」；若首轮因 `stop=length`（思考耗尽输出上限）导致正文为空且声明有契约与 `repairRounds > 0`，不早退，携带精简原始任务上下文进入修正轮自救。
 3. 声明无契约（`contractSchema == null`）时正文原样返回，`json` 为 null。
 4. 有契约时取正文里第一个可解析的 JSON 对象，交 `ram.contract.SchemaValidator` 校验（draft-07；名字含 `/` 时解析为 `schemas/<name>.json`，否则 `schemas/ram/<name>.json`）。
 5. 不通过则带着具体问题开新会话修正（sessionId 加 `-fix<n>` 后缀），最多 `repairRounds` 轮；修正轮只改格式不改结论。
@@ -357,8 +353,8 @@ sequenceDiagram
 
 | 相关环境变量 | 用途 |
 |-------------|------|
-| `HISI_LLM_KEY` | 由后端注入 pi 进程环境，值取 `anthropic.api-key` |
-| `HISI_SCOPE_TOKEN` | 动作工具回调后端用的用户令牌，由调用方传入，不落盘 |
+| `HISI_LLM_KEY` | 由后端注入 pi 进程环境（代理开启时为回环代理令牌） |
+| `piagent.model.context-window` / `max-tokens` / `max-output-cap` | 覆盖 `ModelCapabilityResolver` 自动探测值与输出上限封顶（默认 `65536`） |
 
 `flowEnabled()` 只在两处被调用：`PiAgentLlmClient.isAvailable()`（`one-shot`）与 `ArchReActNodeV2Factory.create()`（`arch-react`）。其余 ReAct 会话不检查每流开关。
 

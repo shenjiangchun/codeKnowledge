@@ -1,6 +1,6 @@
 # 部署运维
 
-> 自动生成于 2026-11-26，基于 `99d0037` 版本；2026-11-28 按 `ecc9370` 更新
+> 自动生成于 2026-12-09，基于 `5174365` 版本（v6.0）
 
 本页只写键名、环境变量名与占位示例，不写任何密钥、口令、令牌、内网地址或本机绝对路径；具体取值以部署环境的环境变量为准（本机放工作目录的 `.env.local`）。
 
@@ -17,15 +17,14 @@
 | Node.js | **≥ 22.19.0** | 运行 pi（代码常量 `REQUIRED_NODE_MAJOR = "22.19.0"`） | `node -v` |
 | npm | 随 Node | 安装 pi（Windows 上后端调用的是 `npm.cmd`；MCP 工具由进程内服务提供，不需要 npm 构建） | `npm -v` |
 | Neo4j | ≥ 5.11（向量索引的最低版本，代码常量 `MIN_VECTOR_INDEX_VERSION`） | 图数据库；或改用进程内嵌入式模式 | 在 Neo4j Browser 执行 `RETURN 1` |
-| Git | — | 克隆、增量构建判断、worktree | `git --version` |
-| `claude` CLI | 可选 | 浏览器终端对话；默认从 PATH 解析 | `claude --version` |
+| Git | — | 克隆、增量构建判断、worktree（v6 Git 检查严格 fail-closed） | `git --version` |
 
 ### 1.2 操作系统兼容性
 
 | 系统 | 说明 |
 |------|------|
-| Windows | 代码有针对性处理：pi 安装用 `npm.cmd`；终端 PTY 先起 `cmd.exe` 再键入 `claude` 命令；`methods-include` 超过 16000 字符时改走配置文件 |
-| Linux / macOS | 终端 PTY 直接以 `claudePath` 启动；npm 命令名 `npm` |
+| Windows | 代码有针对性处理：pi 安装用 `npm.cmd`；`methods-include` 超过 16000 字符时改走配置文件；通过文件而非命令行参数传递长提示词规避 Windows `ProcessBuilder` 引号转义 |
+| Linux / macOS | npm 命令名 `npm` |
 | 其他 | 未在代码中确认 |
 
 ### 1.3 网络与外部服务
@@ -101,8 +100,9 @@
 | 变量 | 由谁设置 | 传给谁 | 用途 |
 |------|---------|-------|------|
 | `HISI_LLM_KEY` | 后端（取 `anthropic.api-key`） | pi 子进程 | `models.json` 里写的是 `$HISI_LLM_KEY` 引用，真实密钥不落盘 |
-| `HISI_SCOPE_TOKEN` | 后端（取调用方传入的用户令牌） | pi 子进程 | 带用户的流经 `mcp.json` 的请求头引用把它带进进程内 MCP，动作工具以用户身份回调后端 |
-| `PI_CODING_AGENT_DIR` | 后端 | pi 子进程 | pi 的配置目录（只读流用 `<agent-dir>`，带用户的流用 `<agent-dir>-act`） |
+| `PI_CODING_AGENT_DIR` | 后端 | pi 子进程 | pi 的配置目录（`<agent-dir>`；v6.0 已拆除旧的 `HISI_SCOPE_TOKEN` 与 `<agent-dir>-act` 写工具管道） |
+| `HISI_MCP_INTRANET_CIDRS` | 部署方 | Spring（`hisi.mcp.intranet-cidrs`） | `/mcp-readonly` 允许访问的公司内网网段（默认 `10.0.0.0/8,172.16.0.0/12,192.168.0.0/16`） |
+| `HISI_MCP_TRUST_PROXIES` | 部署方 | Spring（`hisi.mcp.trust-proxies`） | 受信任反代 IP 列表；反向代理后部署必须透传 `X-Forwarded-For` |
 | `HISI_ENCRYPT_KEY` | 部署方 | Spring（松散绑定到 `hisi.encrypt.key`） | 凭据加密密钥 |
 
 ### 2.4 配置键清单
@@ -301,7 +301,7 @@ flowchart TD
 |-------|------|------|
 | 应用存活 | `GET /api/ops/health` | `ApiResponse`，`code=200` |
 | RAM 模块 | `GET /api/ram/health` | `ApiResponse` |
-| 诊断框架 | `GET /api/diagnosis/health` | `ApiResponse` |
+| 诊断与网关 | `GET /api/llm-gateway/status` | `ApiResponse`（模型网关探测状态） |
 | 数据库已初始化 | 启动日志 | 出现各初始化器的 complete 日志 |
 | Neo4j 就绪 | 启动日志「开始初始化 Neo4j 约束和索引」之后无失败告警 | 约束与索引全部创建成功 |
 | pi 就绪 | 启动日志 `[PiAgent] 就绪` | 出现 CLI 入口与 agentDir |
@@ -386,10 +386,11 @@ Spring Boot Actuator 依赖在 `pom.xml` 中，`application.yml` 没有修改暴
 | 4 | CORS 白名单已收敛 | 默认 `*`；生产必须给 `CORS_ALLOWED_ORIGINS` |
 | 5 | 代理未关闭证书校验 | `proxy.disable-ssl-verification` 默认 `true`，生产应改为 `false` |
 | 6 | 凭据加密密钥已配置 | 未配置 `hisi.encrypt.key` 时用源码内置默认密钥 |
-| 7 | WebSocket 握手鉴权 | 当前不校验令牌（`JwtHandshakeInterceptor` 未挂载） |
-| 8 | 错误信息不泄露内部细节 | 500 响应会带异常消息，上线前需评估 |
-| 9 | 日志不含敏感数据 | 异常日志已掩码查询串中的令牌与口令类参数 |
-| 10 | `app.project_dir` 已按环境覆盖 | 仓库内默认值是开发机路径 |
+| 7 | 事件流与握手鉴权 | 已挂载 `JwtHandshakeInterceptor` 覆盖全部 5 个 `/ws/*` 端点；3 类 SSE 事件流只接受 60 秒一次性票据（`POST /api/auth/sse-ticket` + `?ticket=`，`SseTicketFilter` 核销） |
+| 8 | MCP 网络面隔离（v6） | 对外只有 `/mcp` 一个地址，`McpEndpointFilter` 按来源三态：回环 = 全量面（40 工具）、命中 `HISI_MCP_INTRANET_CIDRS` 的内网段 = 转发到只读面（28 个白名单工具，逐请求写审计日志）、其余 403；内部端点 `/mcp-readonly` 无论回环还是内网都只给只读面。反代部署时必须透传 `X-Forwarded-For` 并配置 `HISI_MCP_TRUST_PROXIES` |
+| 9 | 错误信息不泄露内部细节 | 500 响应会带异常消息，上线前需评估 |
+| 10 | 日志不含敏感数据 | 异常日志已掩码查询串中的令牌与口令类参数 |
+| 11 | `app.project_dir` 已按环境覆盖 | 仓库内默认值是开发机路径 |
 
 ---
 
