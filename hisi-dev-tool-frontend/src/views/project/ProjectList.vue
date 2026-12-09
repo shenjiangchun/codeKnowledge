@@ -892,6 +892,7 @@ import { useRouter } from 'vue-router'
 import { Plus, Select, FolderOpened, FolderAdd, Document, Refresh, Loading, DataAnalysis, Collection, Setting, EditPen } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { projectApi } from '@/api/project'
+import { formatEpoch } from '@/utils/formatEpoch'
 import { gitApi, type GitCommit, type UpdateAllResponse } from '@/api/git'
 import { knowledgeGraphApi, type KnowledgeGraphTask } from '@/api/knowledgeGraph'
 import { getVectorGenerationStatusBatch, startVectorGeneration, regenerateAll, type VectorGenerationTask } from '@/api/vectorGeneration'
@@ -2423,8 +2424,9 @@ const remoteCloneStatusText = (status: string) => {
   return map[status] || status
 }
 
-const formatTimestamp = (ts: number): string => {
-  return new Date(ts).toLocaleString('zh-CN')
+// last_sync_at 在库里是秒；后端 Long 又序列化成字符串，所以按秒、且先转数字再格式化
+const formatTimestamp = (ts: number | string | null): string => {
+  return formatEpoch(ts, { seconds: true, fallback: '-', locale: 'zh-CN' })
 }
 
 const loadRemoteProjects = async () => {

@@ -151,6 +151,8 @@ public class AdminOnlyInterceptor implements HandlerInterceptor {
     private void writeError(HttpServletResponse response, HttpStatus status, int code, String message)
             throws Exception {
         response.setStatus(status.value());
+        // 先定编码再拿 Writer：只设 "application/json" 时 Tomcat 按 ISO-8859-1 写出，中文提示会变成一串 ?（v6.0 真机实测）
+        response.setCharacterEncoding("UTF-8");
         response.setContentType(MediaType.APPLICATION_JSON_VALUE);
         response.getWriter().write(objectMapper.writeValueAsString(new ApiResponse<>(code, message, null)));
     }

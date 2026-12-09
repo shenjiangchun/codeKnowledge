@@ -10,6 +10,7 @@ import org.springframework.mock.web.MockHttpServletResponse;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 
@@ -103,13 +104,27 @@ class SseTicketFilterTest {
     @Test
     void everyWhitelistedStreamFamilyIsGated() throws Exception {
         for (String uri : List.of(
-                "/api/workflow/sessions/s1/stream", V2_STREAM,
+                V2_STREAM,
                 "/api/ram/sessions/s1/stream", "/api/merge-analysis/sessions/s1/stream")) {
             run(uri, null);
             assertEquals(401, response.getStatus(), uri + " 无票据应 401");
             run(uri, service.mint("alice", "MEMBER", uri));
             assertEquals(200, response.getStatus(), uri + " 带票放行");
         }
+    }
+
+    @Test
+    void retiredV1PrefixIsNoLongerATicketPath() throws Exception {
+        // /api/workflow 前缀已退役（v1 基类不再注册为控制器，该路径没有处理器）：
+        // 既换不到票，本过滤器也不拦，交给后续链路按「无此接口」处理
+        String v1 = "/api/workflow/sessions/s1/stream";
+        assertFalse(service.isAllowedPath(v1));
+
+        run(v1, null);
+        assertEquals(200, response.getStatus(), "本过滤器不再处理退役前缀");
+        assertNotNull(chain.getRequest());
+        MockHttpServletRequest passed = (MockHttpServletRequest) chain.getRequest();
+        assertNull(passed.getAttribute(SecurityContext.ATTR_NAME), "没有票据就不写入身份");
     }
 
     @Test

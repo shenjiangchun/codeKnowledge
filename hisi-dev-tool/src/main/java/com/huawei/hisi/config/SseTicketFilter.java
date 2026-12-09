@@ -15,7 +15,7 @@ import java.io.IOException;
  * SSE 一次性票据校验（v6.0 T1.4）。
  *
  * <p>只拦截 SSE 流路径（EventSource 无法携带 Authorization 头）：
- * {@code /api/workflow|v2/workflow|ram|merge-analysis/sessions/{sid}/stream}。
+ * {@code /api/v2/workflow|ram|merge-analysis/sessions/{sid}/stream}。
  * 校验 {@code ?ticket=}（60 秒、一次性、绑定路径），失败返回 401；
  * 成功则把票据身份写入 {@link SecurityContext} 供后续拦截器与控制器使用。</p>
  *
@@ -31,7 +31,6 @@ import java.io.IOException;
 public class SseTicketFilter extends OncePerRequestFilter {
 
     private static final String[] SSE_STREAM_PATHS = {
-            "/api/workflow/sessions/",
             "/api/v2/workflow/sessions/",
             "/api/ram/sessions/",
             "/api/merge-analysis/sessions/",

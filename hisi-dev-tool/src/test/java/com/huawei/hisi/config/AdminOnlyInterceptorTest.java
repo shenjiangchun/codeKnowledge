@@ -5,13 +5,19 @@ import jakarta.servlet.http.HttpServletResponse;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.springframework.http.MediaType;
 import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.mock.web.MockHttpServletResponse;
 
 import java.io.PrintWriter;
 import java.io.StringWriter;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 
+import org.mockito.InOrder;
+
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -226,6 +232,28 @@ class AdminOnlyInterceptorTest {
             verify(forbidden).setStatus(403);
 
             assertThat(interceptor.preHandle(request("GET", uri, admin), response(), new Object())).as("admin " + uri).isTrue();
+        }
+    }
+
+    @Test
+    @DisplayName("401 / 403 响应按 UTF-8 写出：中文提示不能变成问号")
+    void errorResponsesAreWrittenAsUtf8() throws Exception {
+        for (SecurityContext ctx : new SecurityContext[]{null, new SecurityContext("alice", "MEMBER")}) {
+            String expected = ctx == null ? "请先登录后再执行此操作" : "仅管理员可执行此操作";
+
+            // MockHttpServletResponse 默认就是 UTF-8，复现不了 Tomcat 按 ISO-8859-1 写出的乱码（真机是一串 ?）；
+            // 所以先用 mock 核对拦截器确实在 getWriter() 之前显式声明了编码
+            HttpServletResponse mocked = response();
+            assertThat(interceptor.preHandle(request("POST", "/api/workbench/items/sync", ctx), mocked, new Object())).isFalse();
+            InOrder order = inOrder(mocked);
+            order.verify(mocked).setCharacterEncoding("UTF-8");
+            order.verify(mocked).getWriter();
+
+            MockHttpServletResponse resp = new MockHttpServletResponse();
+            assertThat(interceptor.preHandle(request("POST", "/api/workbench/items/sync", ctx), resp, new Object())).isFalse();
+            assertThat(resp.getCharacterEncoding()).isEqualTo("UTF-8");
+            assertThat(resp.getContentType()).startsWith(MediaType.APPLICATION_JSON_VALUE);
+            assertThat(resp.getContentAsString(StandardCharsets.UTF_8)).as("ctx=%s", ctx).contains(expected);
         }
     }
 

@@ -48,10 +48,16 @@ const routeEntries = computed<PaletteEntry[]>(() => {
 })
 
 const filtered = computed(() => {
-  // 固定入口里的「新建 …」指向仅管理员的页面，同样按角色过滤
-  const all = [...staticEntries, ...routeEntries.value].filter(
-    e => authStore.isAdmin || !router.resolve(e.to).meta.requiresAdmin,
-  )
+  // 固定入口里的「新建 …」与路由表里的同名页面指向同一地址，按 to 去重（固定入口在前），否则每项会出现两次
+  const seen = new Set<string>()
+  const all: PaletteEntry[] = []
+  for (const e of [...staticEntries, ...routeEntries.value]) {
+    // 固定入口里的「新建 …」指向仅管理员的页面，同样按角色过滤
+    if (!authStore.isAdmin && router.resolve(e.to).meta.requiresAdmin) continue
+    if (seen.has(e.to)) continue
+    seen.add(e.to)
+    all.push(e)
+  }
   const q = query.value.trim().toLowerCase()
   if (!q) return all
   return all.filter(e => e.title.toLowerCase().includes(q) || e.hint.toLowerCase().includes(q))
