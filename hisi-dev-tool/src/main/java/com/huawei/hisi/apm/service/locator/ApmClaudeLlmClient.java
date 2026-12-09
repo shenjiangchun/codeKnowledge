@@ -197,8 +197,7 @@ public class ApmClaudeLlmClient implements LlmClient {
 
     /**
      * Resolve the full chat-completions URL, tolerant of whether {@code baseUrl}
-     * already includes the {@code /v1} segment. Mirrors the convention used by
-     * {@link com.huawei.hisi.ram.sdk.impl.AnthropicHttpClient}.
+     * already includes the {@code /v1} segment.
      *
      * <p>Examples:
      * <ul>

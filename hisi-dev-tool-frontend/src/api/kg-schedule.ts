@@ -12,7 +12,3 @@ export function createKgSchedule(data: CreateKgScheduleRequest): Promise<{ id: n
 export function updateKgSchedule(id: number, data: UpdateKgScheduleRequest): Promise<string> {
   return request.put(`/kg-schedules/${id}`, data)
 }
-
-export function deleteKgSchedule(id: number): Promise<string> {
-  return request.delete(`/kg-schedules/${id}`)
-}

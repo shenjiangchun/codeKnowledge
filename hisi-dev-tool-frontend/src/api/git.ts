@@ -26,19 +26,6 @@ export interface GitCommit {
   date: string
 }
 
-export interface CommitDiff {
-  commitId: string
-  fullCommitId: string
-  message: string
-  author: string
-  date: string
-  files: Array<{
-    changeType: string
-    oldPath: string
-    newPath: string
-  }>
-}
-
 export interface UpdateAllResult {
   path: string
   absolutePath: string
@@ -78,11 +65,6 @@ export const gitApi = {
   // 获取提交列表（带详细信息）
   getCommits(path: string, limit: number = 50) {
     return request.get<GitCommit[]>('/git/commits', { params: { path, limit } })
-  },
-
-  // 获取提交详情
-  getCommitDiff(path: string, commitId: string) {
-    return request.get<CommitDiff>('/git/commit-diff', { params: { path, commitId } })
   },
 
   // 一键更新所有仓库
