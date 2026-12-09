@@ -17,6 +17,8 @@ import org.springframework.stereotype.Service;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import jakarta.annotation.PreDestroy;
+
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -277,5 +279,12 @@ public class MergeAnalysisService {
         } catch (Exception e) {
             log.error("[MergeAnalysis] Failed to store initial input for session {}: {}", sessionId, e.getMessage());
         }
+    }
+
+    @PreDestroy
+    void shutdown() {
+        // 这个池用的是默认线程工厂（非守护线程），跑过任务后不关会拖住 JVM 退出；显式关掉，不依赖"它恰好没人用"
+        // （唯一使用方 runAnalysis 目前没有调用方）
+        asyncExecutor.shutdownNow();
     }
 }

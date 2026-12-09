@@ -22,6 +22,8 @@ import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 import java.io.IOException;
 import java.util.*;
+import jakarta.annotation.PreDestroy;
+
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
@@ -379,5 +381,11 @@ public class WorkflowController {
             return Map.of();
         }
         return Map.of();
+    }
+
+    // 本类不单独注册；@PreDestroy 由子类 WorkflowV2Controller 的 Bean 实例继承生效
+    @PreDestroy
+    void shutdown() {
+        scheduler.shutdownNow();
     }
 }

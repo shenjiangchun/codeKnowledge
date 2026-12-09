@@ -15,6 +15,8 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import jakarta.annotation.PreDestroy;
+
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -100,5 +102,10 @@ public class FrontendGraphService {
         result.put("routes", routes.size());
         result.put("vectorization", generateVector ? "async" : "skipped");
         return result;
+    }
+
+    @PreDestroy
+    void shutdown() {
+        vectorizationExecutor.shutdownNow();
     }
 }

@@ -14,6 +14,7 @@ import com.huawei.hisi.ram.repository.AgentSessionRepository;
 import com.huawei.hisi.ram.service.SessionMappingService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import jakarta.annotation.PreDestroy;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.web.bind.annotation.*;
 
@@ -305,5 +306,10 @@ public class RamStatusController {
             log.warn("Failed to serialize payload to JSON: {}", e.getOriginalMessage());
             return "{}";
         }
+    }
+
+    @PreDestroy
+    void shutdown() {
+        asyncExecutor.shutdownNow();
     }
 }

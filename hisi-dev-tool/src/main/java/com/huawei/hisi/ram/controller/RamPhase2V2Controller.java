@@ -30,6 +30,8 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import jakarta.annotation.PreDestroy;
+
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
@@ -510,5 +512,10 @@ public class RamPhase2V2Controller {
             log.warn("Failed to serialize payload to JSON: {}", e.getOriginalMessage());
             return "{}";
         }
+    }
+
+    @PreDestroy
+    void shutdown() {
+        asyncExecutor.shutdownNow();
     }
 }

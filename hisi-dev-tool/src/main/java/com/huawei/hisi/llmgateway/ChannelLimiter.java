@@ -102,6 +102,11 @@ public class ChannelLimiter {
         cooldown.clear();
     }
 
+    /** 停机时停掉 RPM 令牌的补充线程（令牌桶不是 Spring Bean，由 LlmGateway 的 @PreDestroy 统一调用）。 */
+    public void shutdown() {
+        rpm.shutdown();
+    }
+
     public String name() {
         return name;
     }

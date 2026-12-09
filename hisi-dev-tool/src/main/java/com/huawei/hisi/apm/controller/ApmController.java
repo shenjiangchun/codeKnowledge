@@ -13,6 +13,8 @@ import com.huawei.hisi.apm.service.SpanIngestionService;
 import com.huawei.hisi.model.ApiResponse;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.core.env.Environment;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -21,6 +23,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 
@@ -39,6 +42,7 @@ public class ApmController {
 
     private final ApmDebugService apmDebugService;
     private final SpanIngestionService spanIngestionService;
+    private final Environment environment;
 
     /**
      * Launch a target process and create a new APM debug session.
@@ -209,18 +213,26 @@ public class ApmController {
     }
 
 
+    /**
+     * 手工登记 APM 会话（被测进程不经 /launch、由外部自行启动时用它把上报的 span 归到项目上）。
+     * 属于调试钩子，只在 dev profile 下开放，其它环境一律 404。
+     * {@code @Profile} 只能加在 Bean 定义上、对处理器方法无效，所以在这里按活跃 profile 判断。
+     */
     @PostMapping("/dev/register-session")
-    public ApiResponse<Map<String, String>> devRegisterSession(@RequestBody Map<String, String> body) {
+    public ResponseEntity<ApiResponse<Map<String, String>>> devRegisterSession(@RequestBody Map<String, String> body) {
+        if (!Arrays.asList(environment.getActiveProfiles()).contains("dev")) {
+            return ResponseEntity.notFound().build();
+        }
         String serviceName = body.get("serviceName");
         String sessionId = body.getOrDefault("sessionId", "dev-" + serviceName);
         String projectPath = body.get("projectPath");
         if (serviceName == null || serviceName.isBlank()) {
-            return ApiResponse.error(400, "serviceName required");
+            return ResponseEntity.ok(ApiResponse.error(400, "serviceName required"));
         }
         spanIngestionService.registerSession(serviceName, sessionId, projectPath);
-        return ApiResponse.success(Map.of(
+        return ResponseEntity.ok(ApiResponse.success(Map.of(
                 "serviceName", serviceName,
                 "sessionId", sessionId,
-                "projectPath", projectPath == null ? "" : projectPath));
+                "projectPath", projectPath == null ? "" : projectPath)));
     }
 }

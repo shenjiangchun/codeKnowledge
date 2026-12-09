@@ -14,6 +14,7 @@ import com.huawei.hisi.ram.model.SessionType;
 import com.huawei.hisi.ram.repository.AgentEventRepository;
 import com.huawei.hisi.ram.repository.AgentSessionRepository;
 import lombok.extern.slf4j.Slf4j;
+import jakarta.annotation.PreDestroy;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
@@ -338,5 +339,10 @@ public class LogFollowupService {
                     "toolName", event.getOrDefault("toolName", "?"),
                     "result", truncateResult(String.valueOf(result))));
         }
+    }
+
+    @PreDestroy
+    void shutdown() {
+        asyncExecutor.shutdownNow();
     }
 }

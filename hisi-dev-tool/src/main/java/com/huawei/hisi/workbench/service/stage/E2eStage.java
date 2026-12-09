@@ -41,6 +41,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import jakarta.annotation.PreDestroy;
+
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
@@ -1368,5 +1370,10 @@ public class E2eStage implements StageHandler {
 
     private static String tail(String text, int max) {
         return text == null ? "" : (text.length() <= max ? text : text.substring(text.length() - max));
+    }
+
+    @PreDestroy
+    void shutdown() {
+        maExecutor.shutdownNow();
     }
 }
