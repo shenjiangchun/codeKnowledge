@@ -214,7 +214,7 @@
 import { ref, reactive, onMounted } from 'vue'
 import { ElMessage } from 'element-plus'
 import { Check, Refresh } from '@element-plus/icons-vue'
-import request from '@/utils/request'
+import { getProxySettings, getServerConfig, saveProxySettings, saveServerConfig } from '@/api/settings'
 
 // ==================== 预置供应商 ====================
 
@@ -499,8 +499,7 @@ const loadConfig = async () => {
       const api = (window as unknown as Record<string, unknown>).electronAPI as Record<string, Function>
       rawConfig = await api.getConfig() as Record<string, unknown>
     } else {
-      const resp = await request.get('/settings/config') as { data?: Record<string, unknown> } & Record<string, unknown>
-      rawConfig = (resp.data ?? resp) as Record<string, unknown>
+      rawConfig = await getServerConfig()
     }
     mapToForm(rawConfig)
     configLoaded.value = true
@@ -519,7 +518,7 @@ const saveConfig = async () => {
       const api = (window as unknown as Record<string, unknown>).electronAPI as Record<string, Function>
       await api.saveConfig(updated)
     } else {
-      await request.post('/settings/config', updated)
+      await saveServerConfig(updated)
     }
     rawConfig = updated
     ElMessage.success('配置已保存，请重启后端服务生效')
@@ -534,17 +533,7 @@ const saveConfig = async () => {
 
 const loadProxy = async () => {
   try {
-    const resp = await request.get('/settings/proxy') as { data?: Record<string, unknown> } & Record<string, unknown>
-    const data = (resp.data ?? resp) as Record<string, unknown> & {
-      enabled?: boolean
-      host?: string
-      port?: number
-      type?: string
-      username?: string
-      password?: string
-      nonProxyHosts?: string
-      disableSslVerification?: boolean
-    }
+    const data = await getProxySettings()
     proxyForm.enabled = data.enabled ?? false
     proxyForm.host = data.host ?? ''
     proxyForm.port = data.port ?? 0
@@ -561,7 +550,7 @@ const loadProxy = async () => {
 const saveProxy = async () => {
   savingProxy.value = true
   try {
-    await request.post('/settings/proxy', {
+    await saveProxySettings({
       enabled: proxyForm.enabled,
       host: proxyForm.host,
       port: proxyForm.port,

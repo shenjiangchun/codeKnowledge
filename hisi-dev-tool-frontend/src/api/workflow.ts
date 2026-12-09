@@ -8,8 +8,6 @@ import type {
   WorkflowStatusResponse,
   WorkflowReportResponse,
   WorkflowEvent,
-  WorkflowDefinition,
-  NodeInfo,
   WorkflowClarifyRequest,
   WorkflowConfirmRequest,
 } from '@/types/workflow'
@@ -77,14 +75,4 @@ export function rerunWorkflowFromNode(
 /** Abort a running session */
 export function abortWorkflow(sessionId: string): Promise<void> {
   return request.post(`${BASE}/sessions/${sessionId}/abort`)
-}
-
-/** List all registered workflow definitions */
-export function listWorkflowDefinitions(): Promise<WorkflowDefinition[]> {
-  return request.get(`${BASE}/definitions`)
-}
-
-/** List all available node types */
-export function listWorkflowNodes(): Promise<Record<string, NodeInfo>> {
-  return request.get(`${BASE}/nodes`)
 }
