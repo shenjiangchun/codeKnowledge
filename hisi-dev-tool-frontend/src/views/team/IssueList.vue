@@ -438,7 +438,10 @@ function formatTime(ts: number | string) {
   return new Date(Number(ts) * 1000).toLocaleString()
 }
 
-onMounted(loadProjects)
+onMounted(async () => {
+  await loadProjects()
+  await loadIssues()
+})
 </script>
 
 <style scoped>
