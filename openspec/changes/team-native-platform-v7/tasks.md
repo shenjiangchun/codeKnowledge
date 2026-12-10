@@ -21,7 +21,7 @@
 - [x] 1.9 WeLink/邮件 桩：渠道抽象 + 本地模拟件。验收：模拟件收到推送
 - [x] 1.10 SQLite WAL：启动时 `PRAGMA journal_mode=WAL` + busy_timeout=5000 + 单写者队列 + 读连接池；与 `SqliteLegacyDatabaseAdoption` 协调。验收：并发写不报 locked；重启数据完好
 - [x] 1.11 统一 WS 频道 + 主题订阅 + 一次性票据（已有票据机制扩展）。验收：多页面订阅互不串扰
-- [ ] 1.12 M1 验收：spec 场景全过 + devtool.db 全量导入可用 + 五组导航页面走查 + **v6/v7 快照对比报告**交用户
+- [x] 1.12 M1 验收：spec 场景全过 + devtool.db 全量导入可用 + 五组导航页面走查 + **v6/v7 快照对比报告**交用户
 
 ## M2 · agent-runtime + runtime-sdd
 
