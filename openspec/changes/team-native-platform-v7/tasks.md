@@ -26,7 +26,7 @@
 ## M2 · agent-runtime + runtime-sdd
 
 - [x] 2.1 协议 v1：`/api/v1/runtime/*`（register/heartbeat/claim/start/progress/messages/complete/fail/cancel-ack/status），`protocol-version` 头，状态机与常量照 design.md 2.1。验收：协议级测试全过（重投/租约/离线/取消）
-- [ ] 2.2 agent 配置：指令/模型/技能绑定/Access/并发上限/运行时绑定。验收：Access 规则生效（成员看不到他人 agent）
+- [x] 2.2 agent 配置：指令/模型/技能绑定/Access/并发上限/运行时绑定。验收：Access 规则生效（成员看不到他人 agent）
 - [ ] 2.3 运行时注册与令牌：长期运行时令牌（哈希、30 天、可吊销）+ 任务令牌（24h）。验收：令牌生命周期 E2E
 - [ ] 2.4 转录与用量：task_message（seq/截断）+ task_usage；用量看板按人/项目/模型。验收：看板数字与运行一致
 - [ ] 2.5 唤醒规则：条件清单照 agent-runtime spec（8 类）+ 周期扫描 + 上限 32；成员评论触发新 run 不与唤醒叠加；平台级定时自动化（一次性/周期，可暂停/删除）。验收：每类条件至少一个 E2E；定时任务触发一次 E2E
