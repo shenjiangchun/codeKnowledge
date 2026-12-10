@@ -4,9 +4,9 @@
 
 ## Phase 0 · feature-v7 基线与精确合入
 
-- [ ] 0.1 从 `d22c5a6` 切出 `feature-v7`，版本号 7.0.0（后端 pom + 前端 package.json）
-- [ ] 0.2 按 design.md 1.3 清单 cherry-pick 12 个 v6 加固提交；唯一预期冲突 = openspec 文档文件（取新）；e0dfb43/5174365 做文件级挑选（取 act_* 页面化与整改批次，剔除 v6 语境 E2E 用例与基线对照）。验收：合入后 `git grep multica` 在源码树 0 命中；后端 `mvn test` 全绿（临时副本）；前端 `vue-tsc` + 单测通过
-- [ ] 0.3 与工作区他人未提交改动（含 `SqliteLegacyDatabaseAdoption` 一组）不冲突、不覆盖；如冲突只报告
+- [x] 0.1 从 `d22c5a6` 切出 `feature-v7`，版本号 7.0.0（后端 pom + 前端 package.json）
+- [x] 0.2 按 design.md 1.3 清单 cherry-pick 12 个 v6 加固提交；唯一预期冲突 = openspec 文档文件（取新）；e0dfb43/5174365 做文件级挑选（取 act_* 页面化与整改批次，剔除 v6 语境 E2E 用例与基线对照）。验收：合入后 `git grep multica` 在源码树 0 命中；后端 `mvn test` 全绿（临时副本）；前端 `vue-tsc` + 单测通过
+- [x] 0.3 与工作区他人未提交改动（含 `SqliteLegacyDatabaseAdoption` 一组）不冲突、不覆盖；如冲突只报告
 
 ## M1 · team-core（完成 = 团队可用）
 
