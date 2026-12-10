@@ -130,15 +130,20 @@ public class IssueRepository {
 
     /**
      * 视图筛选（v7.0 M1.6）：状态/优先级/负责人/标签/来源（证据来源，技术债用）。
-     * 任一条件为空即不过滤该维度。type（task/debt）由 1.7 技术债看板使用。
+     * 任一条件为空即不过滤该维度。type（task/debt）由 1.7 技术债看板使用；squadId 由 M5.3 小队过滤使用。
      */
     public List<TeamIssue> listByProject(String projectId, String status, String priority,
                                          Long assigneeId, Long labelId, String source) {
-        return listByProject(projectId, status, priority, assigneeId, labelId, source, null);
+        return listByProject(projectId, status, priority, assigneeId, labelId, source, null, null);
     }
 
     public List<TeamIssue> listByProject(String projectId, String status, String priority,
                                          Long assigneeId, Long labelId, String source, String type) {
+        return listByProject(projectId, status, priority, assigneeId, labelId, source, type, null);
+    }
+
+    public List<TeamIssue> listByProject(String projectId, String status, String priority,
+                                         Long assigneeId, Long labelId, String source, String type, Long squadId) {
         StringBuilder sql = new StringBuilder(BASE_SELECT).append(" WHERE i.project_id = ?");
         List<Object> args = new ArrayList<>();
         args.add(projectId);
@@ -161,6 +166,10 @@ public class IssueRepository {
         if (type != null && !type.isBlank()) {
             sql.append(" AND i.type = ?");
             args.add(type);
+        }
+        if (squadId != null) {
+            sql.append(" AND i.squad_id = ?");
+            args.add(squadId);
         }
         if (labelId != null) {
             sql.append(" AND i.id IN (SELECT issue_id FROM team_issue_label WHERE label_id = ?)");

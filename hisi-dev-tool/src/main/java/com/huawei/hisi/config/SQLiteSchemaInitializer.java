@@ -496,6 +496,8 @@ public class SQLiteSchemaInitializer {
             """);
         // v7.0 M2.3：任务令牌 24h 过期列（必须在 team_task 建表之后加列，全新库才成立）
         addColumnIfAbsent("team_task", "task_token_expires_at", "INTEGER");
+        // v7.0 M5.3：issue 小队归属列（必须在 team_issue 建表之后加列）
+        addColumnIfAbsent("team_issue", "squad_id", "INTEGER");
         jdbcTemplate.execute("""
             CREATE TABLE IF NOT EXISTS team_task_message (
                 id                INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -634,6 +636,26 @@ public class SQLiteSchemaInitializer {
                 title       TEXT,
                 task_id     INTEGER,
                 created_at  INTEGER DEFAULT (strftime('%s','now'))
+            )
+            """);
+        // v7.0 M5.3：小队（项目内组织单元；issue 归属 + 按小队过滤；解散回落）
+        jdbcTemplate.execute("""
+            CREATE TABLE IF NOT EXISTS team_squad (
+                id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                project_id  TEXT NOT NULL,
+                name        TEXT NOT NULL,
+                lead_id     INTEGER,
+                created_at  INTEGER DEFAULT (strftime('%s','now')),
+                UNIQUE (project_id, name)
+            )
+            """);
+        jdbcTemplate.execute("""
+            CREATE TABLE IF NOT EXISTS team_squad_member (
+                id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                squad_id    INTEGER NOT NULL,
+                user_id     INTEGER NOT NULL,
+                created_at  INTEGER DEFAULT (strftime('%s','now')),
+                UNIQUE (squad_id, user_id)
             )
             """);
         log.info("[SQLite] Created team_issue / label / column_def / property / event / relation / comment / attachment / saved_view / debt_map / notification / delivery / runtime / task / agent tables");
