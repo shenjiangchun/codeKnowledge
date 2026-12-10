@@ -257,6 +257,15 @@ const routes: RouteRecordRaw[] = [
     }
   },
   {
+    // 智能体（v7.0 M2.2）：agent 配置列表
+    path: '/team/agents',
+    name: 'Agents',
+    component: () => import('@/views/team/AgentsView.vue'),
+    meta: {
+      title: '智能体'
+    }
+  },
+  {
     // 站内收件箱（v7.0 M1.8）：四类事件 + @提及
     path: '/team/inbox',
     name: 'Inbox',

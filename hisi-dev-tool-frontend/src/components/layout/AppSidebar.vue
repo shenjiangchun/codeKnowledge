@@ -31,6 +31,7 @@ const baseGroups: { label: string; items: MenuItem[] }[] = [
       { index: '/workbench', title: '工作台', icon: HomeFilled, menuKey: 'workbench' },
       { index: '/team/debt-board', title: '技术债看板', icon: DataLine, menuKey: 'workbench' },
       { index: '/team/inbox', title: '收件箱', icon: Message, menuKey: 'workbench' },
+      { index: '/team/agents', title: '智能体', icon: User, menuKey: 'workbench' },
       { index: '/ram/chat', title: 'Agent 会话', icon: ChatDotRound, menuKey: 'ram-chat' },
     ],
   },

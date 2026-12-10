@@ -100,6 +100,12 @@ public class AdminOnlyInterceptor implements HandlerInterceptor {
             return true;
         }
 
+        // v7.0 M2.2：agent 配置（/api/team/agents/**）写操作登录即可进入，
+        // 由 AgentController 按 owner/管理员裁决
+        if (uri.startsWith("/api/team/agents")) {
+            return true;
+        }
+
         // v7.0 M1：邀请制建号（POST /api/users）登录即可进入，
         // 由 UserController 按 ADMIN / 项目负责人（仅可绑定自己负责的项目）双角色裁决
         if ("/api/users".equals(uri) && "POST".equals(method)) {

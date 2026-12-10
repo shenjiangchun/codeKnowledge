@@ -1,0 +1,134 @@
+package com.huawei.hisi.controller;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.huawei.hisi.config.SecurityContext;
+import com.huawei.hisi.model.ApiResponse;
+import com.huawei.hisi.repository.AgentRepository;
+import com.huawei.hisi.repository.UserRepository;
+import jakarta.servlet.http.HttpServletRequest;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.web.bind.annotation.*;
+
+import java.util.List;
+import java.util.Map;
+
+/**
+ * agent 配置（v7.0 M2.2）：指令/模型/技能绑定/Access/并发上限/运行时绑定。
+ * 权限（design §5 @agent）：成员→自己名下；负责人→项目内任何（PROJECT 可见性覆盖）；
+ * root→全部。写操作仅 owner 或 root；拦截器放行登录态后此处裁决。
+ */
+@Slf4j
+@RestController
+@RequestMapping("/api/team/agents")
+@RequiredArgsConstructor
+public class AgentController {
+
+    private final AgentRepository agentRepository;
+    private final UserRepository userRepository;
+    private final ObjectMapper objectMapper;
+
+    private String usernameOf(HttpServletRequest request) {
+        SecurityContext ctx = (SecurityContext) request.getAttribute(SecurityContext.ATTR_NAME);
+        return ctx == null ? null : ctx.username();
+    }
+
+    private boolean isAdmin(HttpServletRequest request) {
+        SecurityContext ctx = (SecurityContext) request.getAttribute(SecurityContext.ATTR_NAME);
+        return ctx != null && ctx.isAdmin();
+    }
+
+    @GetMapping
+    public ApiResponse<List<AgentRepository.Agent>> list(HttpServletRequest request) {
+        String username = usernameOf(request);
+        if (username == null) {
+            return ApiResponse.<List<AgentRepository.Agent>>builder().code(401).message("请先登录").build();
+        }
+        if (isAdmin(request)) {
+            return ApiResponse.success(agentRepository.findAll());
+        }
+        Long userId = userRepository.findByUsername(username)
+                .map(UserRepository.UserWithPassword::id).orElse(null);
+        return ApiResponse.success(agentRepository.listVisibleTo(username, userId));
+    }
+
+    @PostMapping
+    public ApiResponse<AgentRepository.Agent> create(HttpServletRequest request,
+                                                     @RequestBody Map<String, Object> body) {
+        String username = usernameOf(request);
+        if (username == null) {
+            return ApiResponse.<AgentRepository.Agent>builder().code(401).message("请先登录").build();
+        }
+        String name = str(body.get("name"));
+        if (name == null || name.isBlank()) {
+            return ApiResponse.<AgentRepository.Agent>builder().code(400).message("agent 名不能为空").build();
+        }
+        String access = str(body.get("access"));
+        if (access == null || !List.of("OWNER", "PROJECT", "TEAM").contains(access)) {
+            return ApiResponse.<AgentRepository.Agent>builder().code(400).message("access 只允许 OWNER/PROJECT/TEAM").build();
+        }
+        String skills = toJson(body.get("skills"));
+        Long runtimeId = body.get("runtimeId") == null ? null
+                : Long.parseLong(String.valueOf(body.get("runtimeId")));
+        int maxConcurrent = body.get("maxConcurrent") instanceof Number n ? Math.max(1, n.intValue()) : 1;
+        AgentRepository.Agent agent = agentRepository.create(username, name.trim(),
+                str(body.get("instructions")), str(body.get("model")), skills, access, runtimeId, maxConcurrent);
+        return ApiResponse.success(agent);
+    }
+
+    @PutMapping("/{id}")
+    public ApiResponse<AgentRepository.Agent> update(HttpServletRequest request, @PathVariable Long id,
+                                                     @RequestBody Map<String, Object> body) {
+        String username = usernameOf(request);
+        AgentRepository.Agent existing = agentRepository.findById(id).orElse(null);
+        if (existing == null) {
+            return ApiResponse.<AgentRepository.Agent>builder().code(404).message("agent 不存在").build();
+        }
+        if (!isAdmin(request) && !existing.owner().equals(username)) {
+            return ApiResponse.<AgentRepository.Agent>builder().code(403).message("仅 agent 所有者可修改").build();
+        }
+        String access = str(body.get("access"));
+        if (access != null && !List.of("OWNER", "PROJECT", "TEAM").contains(access)) {
+            return ApiResponse.<AgentRepository.Agent>builder().code(400).message("access 只允许 OWNER/PROJECT/TEAM").build();
+        }
+        agentRepository.update(id,
+                str(body.get("name")) == null ? existing.name() : str(body.get("name")).trim(),
+                str(body.get("instructions")) == null ? existing.instructions() : str(body.get("instructions")),
+                str(body.get("model")) == null ? existing.model() : str(body.get("model")),
+                body.get("skills") == null ? existing.skills() : toJson(body.get("skills")),
+                access == null ? existing.access() : access,
+                body.get("runtimeId") == null ? existing.runtimeId()
+                        : Long.parseLong(String.valueOf(body.get("runtimeId"))),
+                body.get("maxConcurrent") instanceof Number n ? Math.max(1, n.intValue()) : existing.maxConcurrent());
+        return ApiResponse.success(agentRepository.findById(id).orElseThrow());
+    }
+
+    @DeleteMapping("/{id}")
+    public ApiResponse<Void> delete(HttpServletRequest request, @PathVariable Long id) {
+        String username = usernameOf(request);
+        AgentRepository.Agent existing = agentRepository.findById(id).orElse(null);
+        if (existing == null) {
+            return ApiResponse.<Void>builder().code(404).message("agent 不存在").build();
+        }
+        if (!isAdmin(request) && !existing.owner().equals(username)) {
+            return ApiResponse.<Void>builder().code(403).message("仅 agent 所有者可删除").build();
+        }
+        agentRepository.delete(id);
+        return ApiResponse.success(null);
+    }
+
+    private String toJson(Object value) {
+        if (value == null) {
+            return "[]";
+        }
+        try {
+            return objectMapper.writeValueAsString(value);
+        } catch (Exception e) {
+            return "[]";
+        }
+    }
+
+    private String str(Object value) {
+        return value == null ? null : String.valueOf(value);
+    }
+}

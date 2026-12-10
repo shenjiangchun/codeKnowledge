@@ -514,7 +514,23 @@ public class SQLiteSchemaInitializer {
                 created_at  INTEGER DEFAULT (strftime('%s','now'))
             )
             """);
-        log.info("[SQLite] Created team_issue / label / column_def / property / event / relation / comment / attachment / saved_view / debt_map / notification / delivery / runtime / task tables");
+        // v7.0 M2.2：agent 配置（指令/模型/技能绑定/Access/并发上限/运行时绑定）
+        jdbcTemplate.execute("""
+            CREATE TABLE IF NOT EXISTS team_agent (
+                id             INTEGER PRIMARY KEY AUTOINCREMENT,
+                owner          TEXT NOT NULL,
+                name           TEXT NOT NULL,
+                instructions   TEXT,
+                model          TEXT,
+                skills         TEXT DEFAULT '[]',
+                access         TEXT NOT NULL DEFAULT 'OWNER',
+                runtime_id     INTEGER,
+                max_concurrent INTEGER NOT NULL DEFAULT 1,
+                created_at     INTEGER DEFAULT (strftime('%s','now')),
+                updated_at     INTEGER DEFAULT (strftime('%s','now'))
+            )
+            """);
+        log.info("[SQLite] Created team_issue / label / column_def / property / event / relation / comment / attachment / saved_view / debt_map / notification / delivery / runtime / task / agent tables");
 
         // Task 75: Project grouping by appId
         jdbcTemplate.execute("""
