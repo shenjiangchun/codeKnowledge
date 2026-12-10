@@ -123,7 +123,6 @@ class AdminOnlyInterceptorTest {
                 "/api/team/projects;x=1",
                 "/api/team/project%73",
                 "/api/team/projects/p1/paths/resolve",
-                "/api/team/bind",
                 "/api/settings/config",
                 "/api/settings/proxy",
                 "/api/settings;x=1/config",
@@ -258,17 +257,15 @@ class AdminOnlyInterceptorTest {
     }
 
     @Test
-    @DisplayName("登录即可进入的两类写操作：带参数或编码的写法同样交给控制器裁决；其余项目写操作成员仍是 403")
+    @DisplayName("登录即可进入的写操作（项目成员管理）：带参数或编码的写法同样交给控制器裁决；其余项目写操作成员仍是 403")
     void controllerDecidedEndpointsAreRecognisedOnEverySpelling() throws Exception {
         SecurityContext member = new SecurityContext("alice", "MEMBER");
         for (String uri : List.of("/api/team/projects/7/members", "/api/team/projects;x=1/7/members")) {
             assertThat(interceptor.preHandle(request("POST", uri, member), response(), new Object())).as(uri).isTrue();
         }
-        assertThat(interceptor.preHandle(request("POST", "/api/team/bind", member), response(), new Object())).isTrue();
-        assertThat(interceptor.preHandle(request("POST", "/api/team/bin%64", member), response(), new Object())).isTrue();
 
         for (String uri : List.of("/api/team/projects", "/api/team/projects/7", "/api/team/projects/7/members/../roles",
-                "/api/team/projects;x=1", "/api/team/bind/other")) {
+                "/api/team/projects;x=1")) {
             HttpServletResponse resp = response();
             assertThat(interceptor.preHandle(request("POST", uri, member), resp, new Object())).as(uri).isFalse();
             verify(resp).setStatus(403);
