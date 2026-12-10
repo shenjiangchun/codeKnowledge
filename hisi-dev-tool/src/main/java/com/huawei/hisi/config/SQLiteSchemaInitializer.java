@@ -694,6 +694,16 @@ public class SQLiteSchemaInitializer {
                 updated_at  INTEGER DEFAULT (strftime('%s','now'))
             )
             """);
+        // v7.0 M5.8：多工作区（项目归属工作区；跨工作区隔离沿用项目可见性/成员门）
+        jdbcTemplate.execute("""
+            CREATE TABLE IF NOT EXISTS team_workspace (
+                id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                name        TEXT NOT NULL UNIQUE,
+                created_at  INTEGER DEFAULT (strftime('%s','now'))
+            )
+            """);
+        // sys_project 的工作区归属列（必须在 sys_project 建表之后加列）
+        addColumnIfAbsent("sys_project", "workspace_id", "INTEGER");
         log.info("[SQLite] Created team_issue / label / column_def / property / event / relation / comment / attachment / saved_view / debt_map / notification / delivery / runtime / task / agent tables");
 
         // Task 75: Project grouping by appId
