@@ -1,5 +1,6 @@
 package com.huawei.hisi.config;
 
+import jakarta.annotation.PreDestroy;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 
@@ -37,6 +38,8 @@ public class SqliteWriteQueue {
         }
     }
 
+    /** 停机关闭（ExecutorShutdownGuard 护栏要求私有池有 @PreDestroy 关闭路径）。 */
+    @PreDestroy
     public void shutdown() {
         writer.shutdown();
         try {
