@@ -306,6 +306,78 @@ public class SQLiteSchemaInitializer {
         addColumnIfAbsent("sys_project_member", "status", "TEXT NOT NULL DEFAULT 'APPROVED'");
         log.info("[SQLite] Created sys_project / sys_project_member tables");
 
+        // v7.0 M1.3：issue 核心——五态 + 优先级/标签/自定义属性/列定义/时间线
+        jdbcTemplate.execute("""
+            CREATE TABLE IF NOT EXISTS team_issue (
+                id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+                identifier         INTEGER NOT NULL,
+                project_id         TEXT NOT NULL,
+                type               TEXT NOT NULL DEFAULT 'task',
+                title              TEXT NOT NULL,
+                description        TEXT DEFAULT '',
+                status             TEXT NOT NULL DEFAULT 'todo',
+                priority           TEXT DEFAULT 'medium',
+                assignee_id        INTEGER,
+                reporter           TEXT,
+                evidence_source    TEXT,
+                evidence_location  TEXT,
+                evidence_severity  TEXT,
+                evidence_root_cause TEXT,
+                parent_id          INTEGER,
+                revision           INTEGER NOT NULL DEFAULT 1,
+                created_at         INTEGER DEFAULT (strftime('%s','now')),
+                updated_at         INTEGER DEFAULT (strftime('%s','now')),
+                UNIQUE (project_id, identifier)
+            )
+            """);
+        jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_team_issue_project_status ON team_issue(project_id, status)");
+        jdbcTemplate.execute("""
+            CREATE TABLE IF NOT EXISTS team_label (
+                id         INTEGER PRIMARY KEY AUTOINCREMENT,
+                project_id TEXT NOT NULL,
+                name       TEXT NOT NULL,
+                color      TEXT DEFAULT '#909399',
+                UNIQUE (project_id, name)
+            )
+            """);
+        jdbcTemplate.execute("""
+            CREATE TABLE IF NOT EXISTS team_issue_label (
+                issue_id INTEGER NOT NULL,
+                label_id INTEGER NOT NULL,
+                PRIMARY KEY (issue_id, label_id)
+            )
+            """);
+        jdbcTemplate.execute("""
+            CREATE TABLE IF NOT EXISTS team_column_def (
+                id         INTEGER PRIMARY KEY AUTOINCREMENT,
+                project_id TEXT NOT NULL,
+                name       TEXT NOT NULL,
+                type       TEXT NOT NULL DEFAULT 'text',
+                options    TEXT DEFAULT '[]',
+                sort_order INTEGER NOT NULL DEFAULT 0
+            )
+            """);
+        jdbcTemplate.execute("""
+            CREATE TABLE IF NOT EXISTS team_issue_property (
+                issue_id INTEGER NOT NULL,
+                def_id   INTEGER NOT NULL,
+                value    TEXT,
+                PRIMARY KEY (issue_id, def_id)
+            )
+            """);
+        jdbcTemplate.execute("""
+            CREATE TABLE IF NOT EXISTS team_issue_event (
+                id         INTEGER PRIMARY KEY AUTOINCREMENT,
+                issue_id   INTEGER NOT NULL,
+                actor      TEXT,
+                kind       TEXT NOT NULL,
+                from_value TEXT,
+                to_value   TEXT,
+                created_at INTEGER DEFAULT (strftime('%s','now'))
+            )
+            """);
+        log.info("[SQLite] Created team_issue / label / column_def / property / event tables");
+
         // Task 75: Project grouping by appId
         jdbcTemplate.execute("""
             CREATE TABLE IF NOT EXISTS project_group (

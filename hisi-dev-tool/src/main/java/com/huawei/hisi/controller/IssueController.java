@@ -1,0 +1,378 @@
+package com.huawei.hisi.controller;
+
+import com.huawei.hisi.config.SecurityContext;
+import com.huawei.hisi.model.ApiResponse;
+import com.huawei.hisi.model.ProjectMember;
+import com.huawei.hisi.model.TeamIssue;
+import com.huawei.hisi.repository.IssueRepository;
+import com.huawei.hisi.repository.ProjectRepository;
+import com.huawei.hisi.repository.UserRepository;
+import com.huawei.hisi.service.ProjectAccessService;
+import jakarta.servlet.http.HttpServletRequest;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.web.bind.annotation.*;
+
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+
+/**
+ * issue 核心（v7.0 M1.3）：五态 + 优先级/标签/自定义属性/列定义 + 状态时间线。
+ *
+ * <p>权限（design §5）：issue 读写 = 项目 APPROVED 成员（常规编辑/状态流转限「自己负责」的 issue）；
+ * 跨列流转/指派/标签/优先级/列定义 = ADMIN 或项目 LEAD。</p>
+ */
+@Slf4j
+@RestController
+@RequestMapping("/api/team/projects/{projectId}/issues")
+@RequiredArgsConstructor
+public class IssueController {
+
+    private final IssueRepository issueRepository;
+    private final ProjectRepository projectRepository;
+    private final UserRepository userRepository;
+    private final ProjectAccessService accessService;
+
+    /** 项目可见性裁决：非成员访问私有项目一律 404/403，不泄露存在性。 */
+    private ApiResponse<Void> gate(HttpServletRequest request, String projectId) {
+        SecurityContext ctx = (SecurityContext) request.getAttribute(SecurityContext.ATTR_NAME);
+        ProjectAccessService.Grant grant = accessService.authorizeRead(
+                new ProjectAccessService.Caller(ctx == null ? null : ctx.username(),
+                        ctx != null && ctx.isAdmin()),
+                projectId);
+        if (grant.decision() == ProjectAccessService.Decision.PROJECT_NOT_FOUND) {
+            return ApiResponse.<Void>builder().code(404).message("项目不存在").build();
+        }
+        if (grant.decision() == ProjectAccessService.Decision.FORBIDDEN) {
+            return ApiResponse.<Void>builder().code(403).message("无权访问该项目").build();
+        }
+        return null;
+    }
+
+    private Long userIdOf(SecurityContext ctx) {
+        if (ctx == null) {
+            return null;
+        }
+        return userRepository.findByUsername(ctx.username())
+                .map(UserRepository.UserWithPassword::id).orElse(null);
+    }
+
+    /** 项目成员身份（APPROVED 才算）。 */
+    private Optional<ProjectMember> membershipOf(String projectId, Long userId) {
+        if (userId == null) {
+            return Optional.empty();
+        }
+        return projectRepository.findMember(projectId, userId)
+                .filter(m -> ProjectRepository.STATUS_APPROVED.equals(m.status()));
+    }
+
+    private boolean isLeadOrAdmin(HttpServletRequest request, String projectId, SecurityContext ctx, Long userId) {
+        if (ctx != null && ctx.isAdmin()) {
+            return true;
+        }
+        if (userId == null) {
+            return false;
+        }
+        return projectRepository.isLead(projectId, userId);
+    }
+
+    @GetMapping
+    public ApiResponse<List<TeamIssue>> list(HttpServletRequest request, @PathVariable String projectId,
+                                             @RequestParam(required = false) String status) {
+        ApiResponse<Void> gate = gate(request, projectId);
+        if (gate != null) {
+            return ApiResponse.<List<TeamIssue>>builder().code(gate.getCode()).message(gate.getMessage()).build();
+        }
+        return ApiResponse.success(issueRepository.listByProject(projectId, status));
+    }
+
+    @PostMapping
+    public ApiResponse<TeamIssue> create(HttpServletRequest request, @PathVariable String projectId,
+                                         @RequestBody Map<String, Object> body) {
+        ApiResponse<Void> gate = gate(request, projectId);
+        if (gate != null) {
+            return ApiResponse.<TeamIssue>builder().code(gate.getCode()).message(gate.getMessage()).build();
+        }
+        SecurityContext ctx = (SecurityContext) request.getAttribute(SecurityContext.ATTR_NAME);
+        Long userId = userIdOf(ctx);
+        if (membershipOf(projectId, userId).isEmpty()) {
+            return ApiResponse.<TeamIssue>builder().code(403).message("仅项目成员可创建 issue").build();
+        }
+        String title = str(body.get("title"));
+        if (title == null || title.isBlank()) {
+            return ApiResponse.<TeamIssue>builder().code(400).message("标题不能为空").build();
+        }
+        String priority = str(body.get("priority"));
+        if (priority != null && !List.of("low", "medium", "high", "urgent").contains(priority)) {
+            return ApiResponse.<TeamIssue>builder().code(400).message("priority 只允许 low/medium/high/urgent").build();
+        }
+        Long assigneeId = body.get("assigneeId") instanceof Number n ? n.longValue() : null;
+        TeamIssue issue = issueRepository.create(projectId, "task", title.trim(),
+                str(body.get("description")), priority == null ? "medium" : priority,
+                ctx.username(), assigneeId);
+        return ApiResponse.success(issue);
+    }
+
+    @GetMapping("/{issueId}")
+    public ApiResponse<Map<String, Object>> detail(HttpServletRequest request, @PathVariable String projectId,
+                                                   @PathVariable Long issueId) {
+        ApiResponse<Void> gate = gate(request, projectId);
+        if (gate != null) {
+            return ApiResponse.<Map<String, Object>>builder().code(gate.getCode()).message(gate.getMessage()).build();
+        }
+        Optional<TeamIssue> issue = issueRepository.findById(issueId);
+        if (issue.isEmpty() || !projectId.equals(issue.get().projectId())) {
+            return ApiResponse.<Map<String, Object>>builder().code(404).message("issue 不存在").build();
+        }
+        return ApiResponse.success(Map.of(
+                "issue", issue.get(),
+                "properties", issueRepository.listProperties(issueId),
+                "events", issueRepository.listEvents(issueId)));
+    }
+
+    /** 常规编辑（标题/描述/优先级仅负责人或管理员可改优先级；revision 防覆盖）。 */
+    @PutMapping("/{issueId}")
+    public ApiResponse<TeamIssue> update(HttpServletRequest request, @PathVariable String projectId,
+                                         @PathVariable Long issueId, @RequestBody Map<String, Object> body) {
+        ApiResponse<Void> gate = gate(request, projectId);
+        if (gate != null) {
+            return ApiResponse.<TeamIssue>builder().code(gate.getCode()).message(gate.getMessage()).build();
+        }
+        Optional<TeamIssue> found = issueRepository.findById(issueId);
+        if (found.isEmpty() || !projectId.equals(found.get().projectId())) {
+            return ApiResponse.<TeamIssue>builder().code(404).message("issue 不存在").build();
+        }
+        SecurityContext ctx = (SecurityContext) request.getAttribute(SecurityContext.ATTR_NAME);
+        Long userId = userIdOf(ctx);
+        TeamIssue issue = found.get();
+        boolean privileged = isLeadOrAdmin(request, projectId, ctx, userId);
+        if (!privileged && (issue.assigneeId() == null || !issue.assigneeId().equals(userId))) {
+            return ApiResponse.<TeamIssue>builder().code(403).message("仅自己负责的 issue 可编辑（负责人/管理员不限）").build();
+        }
+        int revision = body.get("revision") instanceof Number n ? n.intValue() : issue.revision();
+        String priority = str(body.get("priority"));
+        if (priority != null && !privileged) {
+            return ApiResponse.<TeamIssue>builder().code(403).message("优先级仅负责人/管理员可改").build();
+        }
+        boolean ok = issueRepository.updateCore(issueId, revision,
+                str(body.get("title")) == null ? issue.title() : str(body.get("title")).trim(),
+                str(body.get("description")) == null ? issue.description() : str(body.get("description")),
+                priority == null ? issue.priority() : priority);
+        if (!ok) {
+            return ApiResponse.<TeamIssue>builder().code(409).message("内容已被他人修改，请刷新后重试").build();
+        }
+        return ApiResponse.success(issueRepository.findById(issueId).orElse(issue));
+    }
+
+    /** 状态常规流转：成员限自己负责的 issue；负责人/管理员不限。 */
+    @PutMapping("/{issueId}/status")
+    public ApiResponse<TeamIssue> changeStatus(HttpServletRequest request, @PathVariable String projectId,
+                                               @PathVariable Long issueId, @RequestBody Map<String, Object> body) {
+        ApiResponse<Void> gate = gate(request, projectId);
+        if (gate != null) {
+            return ApiResponse.<TeamIssue>builder().code(gate.getCode()).message(gate.getMessage()).build();
+        }
+        String status = str(body.get("status"));
+        if (status == null || !IssueRepository.STATUSES.contains(status)) {
+            return ApiResponse.<TeamIssue>builder().code(400).message("status 只允许 " + IssueRepository.STATUSES).build();
+        }
+        Optional<TeamIssue> found = issueRepository.findById(issueId);
+        if (found.isEmpty() || !projectId.equals(found.get().projectId())) {
+            return ApiResponse.<TeamIssue>builder().code(404).message("issue 不存在").build();
+        }
+        SecurityContext ctx = (SecurityContext) request.getAttribute(SecurityContext.ATTR_NAME);
+        Long userId = userIdOf(ctx);
+        TeamIssue issue = found.get();
+        boolean privileged = isLeadOrAdmin(request, projectId, ctx, userId);
+        if (!privileged && (issue.assigneeId() == null || !issue.assigneeId().equals(userId))) {
+            return ApiResponse.<TeamIssue>builder().code(403).message("仅自己负责的 issue 可流转状态").build();
+        }
+        int revision = body.get("revision") instanceof Number n ? n.intValue() : issue.revision();
+        boolean ok = issueRepository.setStatus(issueId, revision, status);
+        if (!ok) {
+            return ApiResponse.<TeamIssue>builder().code(409).message("内容已被他人修改，请刷新后重试").build();
+        }
+        issueRepository.recordEvent(issueId, ctx == null ? null : ctx.username(), "status", issue.status(), status);
+        return ApiResponse.success(issueRepository.findById(issueId).orElse(issue));
+    }
+
+    /** 指派（负责人/管理员）。 */
+    @PutMapping("/{issueId}/assignee")
+    public ApiResponse<TeamIssue> assign(HttpServletRequest request, @PathVariable String projectId,
+                                         @PathVariable Long issueId, @RequestBody Map<String, Object> body) {
+        ApiResponse<Void> gate = gate(request, projectId);
+        if (gate != null) {
+            return ApiResponse.<TeamIssue>builder().code(gate.getCode()).message(gate.getMessage()).build();
+        }
+        SecurityContext ctx = (SecurityContext) request.getAttribute(SecurityContext.ATTR_NAME);
+        if (!isLeadOrAdmin(request, projectId, ctx, userIdOf(ctx))) {
+            return ApiResponse.<TeamIssue>builder().code(403).message("指派仅负责人/管理员可操作").build();
+        }
+        Optional<TeamIssue> found = issueRepository.findById(issueId);
+        if (found.isEmpty() || !projectId.equals(found.get().projectId())) {
+            return ApiResponse.<TeamIssue>builder().code(404).message("issue 不存在").build();
+        }
+        Long assigneeId = body.get("assigneeId") instanceof Number n ? n.longValue() : null;
+        if (assigneeId != null && !userRepository.existsById(assigneeId)) {
+            return ApiResponse.<TeamIssue>builder().code(400).message("用户不存在").build();
+        }
+        issueRepository.setAssignee(issueId, ctx.username(), assigneeId);
+        issueRepository.recordEvent(issueId, ctx.username(), "assigned",
+                String.valueOf(found.get().assigneeId()), String.valueOf(assigneeId));
+        return ApiResponse.success(issueRepository.findById(issueId).orElseThrow());
+    }
+
+    /** 优先级（负责人/管理员）。 */
+    @PutMapping("/{issueId}/priority")
+    public ApiResponse<TeamIssue> changePriority(HttpServletRequest request, @PathVariable String projectId,
+                                                 @PathVariable Long issueId, @RequestBody Map<String, Object> body) {
+        ApiResponse<Void> gate = gate(request, projectId);
+        if (gate != null) {
+            return ApiResponse.<TeamIssue>builder().code(gate.getCode()).message(gate.getMessage()).build();
+        }
+        SecurityContext ctx = (SecurityContext) request.getAttribute(SecurityContext.ATTR_NAME);
+        if (!isLeadOrAdmin(request, projectId, ctx, userIdOf(ctx))) {
+            return ApiResponse.<TeamIssue>builder().code(403).message("优先级仅负责人/管理员可操作").build();
+        }
+        String priority = str(body.get("priority"));
+        if (priority == null || !List.of("low", "medium", "high", "urgent").contains(priority)) {
+            return ApiResponse.<TeamIssue>builder().code(400).message("priority 只允许 low/medium/high/urgent").build();
+        }
+        Optional<TeamIssue> found = issueRepository.findById(issueId);
+        if (found.isEmpty() || !projectId.equals(found.get().projectId())) {
+            return ApiResponse.<TeamIssue>builder().code(404).message("issue 不存在").build();
+        }
+        issueRepository.setPriority(issueId, ctx.username(), priority);
+        issueRepository.recordEvent(issueId, ctx.username(), "priority", found.get().priority(), priority);
+        return ApiResponse.success(issueRepository.findById(issueId).orElseThrow());
+    }
+
+    /** 标签（负责人/管理员）。 */
+    @PutMapping("/{issueId}/labels")
+    public ApiResponse<TeamIssue> setLabels(HttpServletRequest request, @PathVariable String projectId,
+                                            @PathVariable Long issueId, @RequestBody Map<String, Object> body) {
+        ApiResponse<Void> gate = gate(request, projectId);
+        if (gate != null) {
+            return ApiResponse.<TeamIssue>builder().code(gate.getCode()).message(gate.getMessage()).build();
+        }
+        SecurityContext ctx = (SecurityContext) request.getAttribute(SecurityContext.ATTR_NAME);
+        if (!isLeadOrAdmin(request, projectId, ctx, userIdOf(ctx))) {
+            return ApiResponse.<TeamIssue>builder().code(403).message("标签仅负责人/管理员可操作").build();
+        }
+        Optional<TeamIssue> found = issueRepository.findById(issueId);
+        if (found.isEmpty() || !projectId.equals(found.get().projectId())) {
+            return ApiResponse.<TeamIssue>builder().code(404).message("issue 不存在").build();
+        }
+        List<Long> labelIds = body.get("labelIds") instanceof List<?> list
+                ? list.stream().filter(o -> o instanceof Number).map(o -> ((Number) o).longValue()).toList()
+                : List.of();
+        issueRepository.setIssueLabels(issueId, labelIds);
+        return ApiResponse.success(issueRepository.findById(issueId).orElseThrow());
+    }
+
+    /** 自定义属性值（负责人/管理员）。 */
+    @PutMapping("/{issueId}/properties/{defId}")
+    public ApiResponse<Void> setProperty(HttpServletRequest request, @PathVariable String projectId,
+                                         @PathVariable Long issueId, @PathVariable Long defId,
+                                         @RequestBody Map<String, Object> body) {
+        ApiResponse<Void> gate = gate(request, projectId);
+        if (gate != null) {
+            return ApiResponse.<Void>builder().code(gate.getCode()).message(gate.getMessage()).build();
+        }
+        SecurityContext ctx = (SecurityContext) request.getAttribute(SecurityContext.ATTR_NAME);
+        if (!isLeadOrAdmin(request, projectId, ctx, userIdOf(ctx))) {
+            return ApiResponse.<Void>builder().code(403).message("自定义属性仅负责人/管理员可维护").build();
+        }
+        issueRepository.upsertProperty(issueId, defId, str(body.get("value")));
+        return ApiResponse.success(null);
+    }
+
+    @GetMapping("/columns")
+    public ApiResponse<List<IssueRepository.ColumnDef>> columns(HttpServletRequest request,
+                                                                @PathVariable String projectId) {
+        ApiResponse<Void> gate = gate(request, projectId);
+        if (gate != null) {
+            return ApiResponse.<List<IssueRepository.ColumnDef>>builder()
+                    .code(gate.getCode()).message(gate.getMessage()).build();
+        }
+        return ApiResponse.success(issueRepository.listColumnDefs(projectId));
+    }
+
+    @PostMapping("/columns")
+    public ApiResponse<IssueRepository.ColumnDef> createColumn(HttpServletRequest request,
+                                                               @PathVariable String projectId,
+                                                               @RequestBody Map<String, Object> body) {
+        ApiResponse<Void> gate = gate(request, projectId);
+        if (gate != null) {
+            return ApiResponse.<IssueRepository.ColumnDef>builder()
+                    .code(gate.getCode()).message(gate.getMessage()).build();
+        }
+        SecurityContext ctx = (SecurityContext) request.getAttribute(SecurityContext.ATTR_NAME);
+        if (!isLeadOrAdmin(request, projectId, ctx, userIdOf(ctx))) {
+            return ApiResponse.<IssueRepository.ColumnDef>builder().code(403).message("列定义仅负责人/管理员可维护").build();
+        }
+        String name = str(body.get("name"));
+        String type = str(body.get("type"));
+        if (name == null || name.isBlank()) {
+            return ApiResponse.<IssueRepository.ColumnDef>builder().code(400).message("列名不能为空").build();
+        }
+        if (type == null || !List.of("select", "text", "number").contains(type)) {
+            return ApiResponse.<IssueRepository.ColumnDef>builder().code(400).message("type 只允许 select/text/number").build();
+        }
+        int order = body.get("sortOrder") instanceof Number n ? n.intValue() : 0;
+        return ApiResponse.success(issueRepository.createColumnDef(projectId, name.trim(), type,
+                str(body.get("options")), order));
+    }
+
+    @DeleteMapping("/columns/{defId}")
+    public ApiResponse<Void> deleteColumn(HttpServletRequest request, @PathVariable String projectId,
+                                          @PathVariable Long defId) {
+        ApiResponse<Void> gate = gate(request, projectId);
+        if (gate != null) {
+            return ApiResponse.<Void>builder().code(gate.getCode()).message(gate.getMessage()).build();
+        }
+        SecurityContext ctx = (SecurityContext) request.getAttribute(SecurityContext.ATTR_NAME);
+        if (!isLeadOrAdmin(request, projectId, ctx, userIdOf(ctx))) {
+            return ApiResponse.<Void>builder().code(403).message("列定义仅负责人/管理员可维护").build();
+        }
+        boolean removed = issueRepository.deleteColumnDef(defId, projectId);
+        return removed ? ApiResponse.success(null)
+                : ApiResponse.<Void>builder().code(404).message("列定义不存在").build();
+    }
+
+    @GetMapping("/labels")
+    public ApiResponse<List<IssueRepository.Label>> labels(HttpServletRequest request,
+                                                           @PathVariable String projectId) {
+        ApiResponse<Void> gate = gate(request, projectId);
+        if (gate != null) {
+            return ApiResponse.<List<IssueRepository.Label>>builder()
+                    .code(gate.getCode()).message(gate.getMessage()).build();
+        }
+        return ApiResponse.success(issueRepository.listLabels(projectId));
+    }
+
+    @PostMapping("/labels")
+    public ApiResponse<IssueRepository.Label> createLabel(HttpServletRequest request,
+                                                          @PathVariable String projectId,
+                                                          @RequestBody Map<String, Object> body) {
+        ApiResponse<Void> gate = gate(request, projectId);
+        if (gate != null) {
+            return ApiResponse.<IssueRepository.Label>builder()
+                    .code(gate.getCode()).message(gate.getMessage()).build();
+        }
+        SecurityContext ctx = (SecurityContext) request.getAttribute(SecurityContext.ATTR_NAME);
+        if (!isLeadOrAdmin(request, projectId, ctx, userIdOf(ctx))) {
+            return ApiResponse.<IssueRepository.Label>builder().code(403).message("标签仅负责人/管理员可维护").build();
+        }
+        String name = str(body.get("name"));
+        if (name == null || name.isBlank()) {
+            return ApiResponse.<IssueRepository.Label>builder().code(400).message("标签名不能为空").build();
+        }
+        return ApiResponse.success(issueRepository.createLabel(projectId, name.trim(), str(body.get("color"))));
+    }
+
+    private String str(Object value) {
+        return value == null ? null : String.valueOf(value);
+    }
+}

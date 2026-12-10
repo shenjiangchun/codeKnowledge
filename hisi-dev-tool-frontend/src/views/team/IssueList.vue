@@ -1,0 +1,356 @@
+<template>
+  <div class="issue-list">
+    <div class="page-header">
+      <h2>Issues</h2>
+      <div class="header-actions">
+        <el-select v-model="projectId" style="width: 280px" filterable placeholder="选择项目" @change="reload">
+          <el-option v-for="p in projects" :key="p.id" :label="`${p.name} (${p.id.slice(0, 8)}…)`" :value="p.id" />
+        </el-select>
+        <el-select v-model="statusFilter" style="width: 140px" clearable placeholder="状态筛选" @change="loadIssues">
+          <el-option v-for="s in statuses" :key="s.value" :label="s.label" :value="s.value" />
+        </el-select>
+        <el-button type="primary" :disabled="!projectId" @click="openCreate">新建 Issue</el-button>
+        <el-button :disabled="!projectId || !isPrivileged" @click="openColumns">自定义列</el-button>
+      </div>
+    </div>
+
+    <el-table :data="issues" v-loading="loading" border stripe>
+      <el-table-column prop="identifier" label="#" width="70" />
+      <el-table-column prop="title" label="标题" min-width="220">
+        <template #default="{ row }">
+          <el-link type="primary" @click="openDetail(row)">{{ row.title }}</el-link>
+        </template>
+      </el-table-column>
+      <el-table-column label="状态" width="130">
+        <template #default="{ row }">
+          <el-tag :type="statusTagType(row.status)" size="small">{{ statusLabel(row.status) }}</el-tag>
+        </template>
+      </el-table-column>
+      <el-table-column label="优先级" width="100">
+        <template #default="{ row }">
+          <el-tag :type="priorityTagType(row.priority)" size="small">{{ row.priority }}</el-tag>
+        </template>
+      </el-table-column>
+      <el-table-column prop="assigneeName" label="负责人" width="110">
+        <template #default="{ row }">{{ row.assigneeName ?? '未指派' }}</template>
+      </el-table-column>
+      <el-table-column label="标签" min-width="140">
+        <template #default="{ row }">
+          <el-tag v-for="l in row.labels" :key="l" size="small" style="margin-right: 4px">{{ l }}</el-tag>
+        </template>
+      </el-table-column>
+      <el-table-column prop="reporter" label="创建人" width="100" />
+    </el-table>
+
+    <!-- 新建 Issue -->
+    <el-dialog v-model="createVisible" title="新建 Issue" width="520px" :close-on-click-modal="false">
+      <el-form label-position="top">
+        <el-form-item label="标题">
+          <el-input v-model="createForm.title" placeholder="issue 标题" />
+        </el-form-item>
+        <el-form-item label="描述">
+          <el-input v-model="createForm.description" type="textarea" :rows="3" />
+        </el-form-item>
+        <el-form-item label="优先级">
+          <el-select v-model="createForm.priority" style="width: 100%">
+            <el-option v-for="p in priorities" :key="p" :label="p" :value="p" />
+          </el-select>
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="createVisible = false">取消</el-button>
+        <el-button type="primary" :loading="creating" @click="handleCreate">创建</el-button>
+      </template>
+    </el-dialog>
+
+    <!-- 详情抽屉 -->
+    <el-drawer v-model="detailVisible" size="560px" :title="`#${detail?.issue?.identifier} ${detail?.issue?.title ?? ''}`">
+      <template v-if="detail">
+        <el-form label-position="top">
+          <el-form-item label="状态">
+            <el-select v-model="statusDraft" style="width: 200px" @change="handleStatus">
+              <el-option v-for="s in statuses" :key="s.value" :label="s.label" :value="s.value" />
+            </el-select>
+          </el-form-item>
+          <el-form-item label="优先级（负责人/管理员）">
+            <el-select v-model="priorityDraft" style="width: 200px" :disabled="!isPrivileged" @change="handlePriority">
+              <el-option v-for="p in priorities" :key="p" :label="p" :value="p" />
+            </el-select>
+          </el-form-item>
+          <el-form-item label="描述">
+            <el-input v-model="descDraft" type="textarea" :rows="4" />
+            <el-button size="small" style="margin-top: 8px" @click="handleSaveDesc">保存描述</el-button>
+          </el-form-item>
+        </el-form>
+
+        <el-divider>时间线</el-divider>
+        <el-timeline>
+          <el-timeline-item v-for="e in detail.events" :key="e.id" :timestamp="formatTime(e.createdAt)">
+            {{ eventLabel(e) }}
+          </el-timeline-item>
+        </el-timeline>
+      </template>
+    </el-drawer>
+
+    <!-- 自定义列管理 -->
+    <el-dialog v-model="columnsVisible" title="自定义列" width="560px" :close-on-click-modal="false">
+      <el-table :data="columnDefs" border size="small">
+        <el-table-column prop="name" label="列名" min-width="120" />
+        <el-table-column prop="type" label="类型" width="90" />
+        <el-table-column prop="options" label="选项" min-width="140" />
+        <el-table-column label="操作" width="90">
+          <template #default="{ row }">
+            <el-button size="small" type="danger" plain @click="handleDeleteColumn(row)">删除</el-button>
+          </template>
+        </el-table-column>
+      </el-table>
+      <div style="display: flex; gap: 8px; margin-top: 12px">
+        <el-input v-model="newColumn.name" placeholder="列名" style="width: 140px" />
+        <el-select v-model="newColumn.type" style="width: 110px">
+          <el-option label="文本" value="text" />
+          <el-option label="下拉" value="select" />
+          <el-option label="数字" value="number" />
+        </el-select>
+        <el-input v-model="newColumn.options" placeholder="选项 JSON（下拉）" style="width: 180px" />
+        <el-button type="primary" plain @click="handleCreateColumn">添加</el-button>
+      </div>
+    </el-dialog>
+  </div>
+</template>
+
+<script setup lang="ts">
+import { ref, reactive, computed, onMounted } from 'vue'
+import { ElMessage } from 'element-plus'
+import { issueApi, type TeamIssue, type ColumnDef } from '@/api/issue'
+import { teamApi, type TeamProject } from '@/api/team'
+import { useAuthStore } from '@/stores/auth'
+
+const authStore = useAuthStore()
+const isPrivileged = computed(() => authStore.isAdmin)
+
+const statuses = [
+  { value: 'backlog', label: '待规划' },
+  { value: 'todo', label: '待办' },
+  { value: 'in_progress', label: '进行中' },
+  { value: 'in_review', label: '评审中' },
+  { value: 'done', label: '已完成' },
+]
+const priorities = ['low', 'medium', 'high', 'urgent']
+
+const projects = ref<TeamProject[]>([])
+const projectId = ref('')
+const statusFilter = ref('')
+const issues = ref<TeamIssue[]>([])
+const loading = ref(false)
+
+const createVisible = ref(false)
+const creating = ref(false)
+const createForm = reactive({ title: '', description: '', priority: 'medium' })
+
+const detailVisible = ref(false)
+const detail = ref<{ issue: TeamIssue; properties: unknown[]; events: { id: number; actor: string; kind: string; fromValue: string; toValue: string; createdAt: number }[] } | null>(null)
+const statusDraft = ref('')
+const priorityDraft = ref('')
+const descDraft = ref('')
+
+const columnsVisible = ref(false)
+const columnDefs = ref<ColumnDef[]>([])
+const newColumn = reactive({ name: '', type: 'text', options: '' })
+
+async function loadProjects() {
+  projects.value = await teamApi.listProjects()
+  if (!projectId.value && projects.value.length) {
+    projectId.value = projects.value[0].id
+  }
+}
+
+async function reload() {
+  await loadProjects()
+  await loadIssues()
+}
+
+async function loadIssues() {
+  if (!projectId.value) return
+  loading.value = true
+  try {
+    issues.value = await issueApi.list(projectId.value, statusFilter.value || undefined)
+  } catch {
+    ElMessage.error('加载 issue 列表失败')
+  } finally {
+    loading.value = false
+  }
+}
+
+function openCreate() {
+  createForm.title = ''
+  createForm.description = ''
+  createForm.priority = 'medium'
+  createVisible.value = true
+}
+
+async function handleCreate() {
+  if (!createForm.title.trim()) {
+    ElMessage.warning('请输入标题')
+    return
+  }
+  creating.value = true
+  try {
+    await issueApi.create(projectId.value, {
+      title: createForm.title.trim(),
+      description: createForm.description,
+      priority: createForm.priority
+    })
+    ElMessage.success('已创建')
+    createVisible.value = false
+    await loadIssues()
+  } catch (err: unknown) {
+    ElMessage.error(err instanceof Error ? err.message : '创建失败')
+  } finally {
+    creating.value = false
+  }
+}
+
+async function openDetail(issue: TeamIssue) {
+  try {
+    detail.value = await issueApi.detail(issue.projectId, issue.id)
+    statusDraft.value = detail.value.issue.status
+    priorityDraft.value = detail.value.issue.priority
+    descDraft.value = detail.value.issue.description
+    detailVisible.value = true
+  } catch (err: unknown) {
+    ElMessage.error(err instanceof Error ? err.message : '加载详情失败')
+  }
+}
+
+async function handleStatus(value: string) {
+  if (!detail.value) return
+  try {
+    await issueApi.changeStatus(detail.value.issue.projectId, detail.value.issue.id, value, detail.value.issue.revision)
+    ElMessage.success('状态已更新')
+    await openDetail(detail.value.issue)
+    await loadIssues()
+  } catch (err: unknown) {
+    ElMessage.error(err instanceof Error ? err.message : '状态更新失败')
+  }
+}
+
+async function handlePriority(value: string) {
+  if (!detail.value) return
+  try {
+    await issueApi.setPriority(detail.value.issue.projectId, detail.value.issue.id, value)
+    await openDetail(detail.value.issue)
+    await loadIssues()
+  } catch (err: unknown) {
+    ElMessage.error(err instanceof Error ? err.message : '优先级更新失败')
+  }
+}
+
+async function handleSaveDesc() {
+  if (!detail.value) return
+  try {
+    await issueApi.update(detail.value.issue.projectId, detail.value.issue.id, {
+      description: descDraft.value,
+      revision: detail.value.issue.revision
+    })
+    ElMessage.success('已保存')
+    await openDetail(detail.value.issue)
+  } catch (err: unknown) {
+    ElMessage.error(err instanceof Error ? err.message : '保存失败')
+  }
+}
+
+async function openColumns() {
+  columnsVisible.value = true
+  try {
+    columnDefs.value = await issueApi.columns(projectId.value)
+  } catch {
+    ElMessage.error('加载列定义失败')
+  }
+}
+
+async function handleCreateColumn() {
+  if (!newColumn.name.trim()) {
+    ElMessage.warning('请输入列名')
+    return
+  }
+  try {
+    await issueApi.createColumn(projectId.value, {
+      name: newColumn.name.trim(),
+      type: newColumn.type,
+      options: newColumn.options || undefined
+    })
+    newColumn.name = ''
+    newColumn.options = ''
+    columnDefs.value = await issueApi.columns(projectId.value)
+  } catch (err: unknown) {
+    ElMessage.error(err instanceof Error ? err.message : '添加失败')
+  }
+}
+
+async function handleDeleteColumn(row: ColumnDef) {
+  try {
+    await issueApi.deleteColumn(projectId.value, row.id)
+    columnDefs.value = await issueApi.columns(projectId.value)
+  } catch (err: unknown) {
+    ElMessage.error(err instanceof Error ? err.message : '删除失败')
+  }
+}
+
+function statusLabel(status: string) {
+  return statuses.find(s => s.value === status)?.label ?? status
+}
+
+function statusTagType(status: string): 'success' | 'warning' | 'danger' | 'info' | 'primary' {
+  const map: Record<string, 'success' | 'warning' | 'danger' | 'info' | 'primary'> = {
+    done: 'success', in_progress: 'primary', in_review: 'warning', backlog: 'info', todo: 'danger'
+  }
+  return map[status] ?? 'info'
+}
+
+function priorityTagType(priority: string): 'success' | 'warning' | 'danger' | 'info' {
+  const map: Record<string, 'success' | 'warning' | 'danger' | 'info'> = {
+    urgent: 'danger', high: 'warning', medium: 'info', low: 'success'
+  }
+  return map[priority] ?? 'info'
+}
+
+function eventLabel(e: { kind: string; actor: string; fromValue: string; toValue: string }) {
+  const kinds: Record<string, string> = {
+    created: '创建', status: '状态流转', assigned: '指派', priority: '优先级', labeled: '标签'
+  }
+  const kind = kinds[e.kind] ?? e.kind
+  const detail = e.fromValue && e.toValue ? `：${e.fromValue} → ${e.toValue}` : ''
+  return `${e.actor ?? '系统'} ${kind}${detail}`
+}
+
+function formatTime(ts: number) {
+  if (!ts) return '-'
+  return new Date(ts * 1000).toLocaleString()
+}
+
+onMounted(loadProjects)
+</script>
+
+<style scoped>
+.issue-list {
+  padding: 20px;
+}
+
+.page-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 20px;
+}
+
+.page-header h2 {
+  margin: 0;
+  font-size: 18px;
+}
+
+.header-actions {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+</style>

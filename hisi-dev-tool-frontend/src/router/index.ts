@@ -238,6 +238,15 @@ const routes: RouteRecordRaw[] = [
       title: '项目接入'
     }
   },
+  {
+    // issue 列表（v7.0 M1.3）：页内选项目
+    path: '/team/issues',
+    name: 'IssueList',
+    component: () => import('@/views/team/IssueList.vue'),
+    meta: {
+      title: 'Issues'
+    }
+  },
 ]
 
 const router = createRouter({

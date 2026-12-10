@@ -1,0 +1,272 @@
+package com.huawei.hisi.repository;
+
+import com.huawei.hisi.model.TeamIssue;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.RowMapper;
+import org.springframework.jdbc.support.GeneratedKeyHolder;
+import org.springframework.jdbc.support.KeyHolder;
+import org.springframework.stereotype.Repository;
+
+import java.sql.PreparedStatement;
+import java.sql.Statement;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Optional;
+
+/**
+ * issue 仓储（v7.0 M1.3，team_issue / team_label / team_issue_label /
+ * team_column_def / team_issue_property / team_issue_event）。
+ */
+@Repository
+public class IssueRepository {
+
+    public static final List<String> STATUSES =
+            List.of("backlog", "todo", "in_progress", "in_review", "done");
+
+    private final JdbcTemplate jdbc;
+
+    public IssueRepository(JdbcTemplate jdbc) {
+        this.jdbc = jdbc;
+    }
+
+    private static final RowMapper<TeamIssue> ROW_MAPPER = (rs, rowNum) ->
+            new TeamIssue(rs.getLong("id"), rs.getInt("identifier"), rs.getString("project_id"),
+                    rs.getString("type"), rs.getString("title"), rs.getString("description"),
+                    rs.getString("status"), rs.getString("priority"),
+                    rs.getLong("assignee_id") == 0 ? null : rs.getLong("assignee_id"),
+                    rs.getString("assignee_name"), rs.getString("reporter"),
+                    rs.getString("evidence_source"), rs.getString("evidence_location"),
+                    rs.getString("evidence_severity"), rs.getString("evidence_root_cause"),
+                    rs.getLong("parent_id") == 0 ? null : rs.getLong("parent_id"),
+                    rs.getInt("revision"), rs.getLong("created_at"), rs.getLong("updated_at"),
+                    null);
+
+    private static final String BASE_SELECT = """
+            SELECT i.id, i.identifier, i.project_id, i.type, i.title, i.description,
+                   i.status, i.priority, COALESCE(i.assignee_id, 0) AS assignee_id,
+                   u.username AS assignee_name, i.reporter, i.evidence_source,
+                   i.evidence_location, i.evidence_severity, i.evidence_root_cause,
+                   COALESCE(i.parent_id, 0) AS parent_id, i.revision, i.created_at, i.updated_at
+            FROM team_issue i LEFT JOIN sys_user u ON u.id = i.assignee_id
+            """;
+
+    public record ColumnDef(Long id, String projectId, String name, String type, String options, int sortOrder) {}
+
+    public record IssueProperty(Long defId, String name, String value) {}
+
+    public record IssueEvent(Long id, String actor, String kind, String fromValue, String toValue, Long createdAt) {}
+
+    public TeamIssue create(String projectId, String type, String title, String description,
+                            String priority, String reporter, Long assigneeId) {
+        int identifier = nextIdentifier(projectId);
+        KeyHolder keyHolder = new GeneratedKeyHolder();
+        jdbc.update(con -> {
+            PreparedStatement ps = con.prepareStatement("""
+                    INSERT INTO team_issue (identifier, project_id, type, title, description, priority, reporter, assignee_id)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    """, Statement.RETURN_GENERATED_KEYS);
+            ps.setInt(1, identifier);
+            ps.setString(2, projectId);
+            ps.setString(3, type);
+            ps.setString(4, title);
+            ps.setString(5, description == null ? "" : description);
+            ps.setString(6, priority == null ? "medium" : priority);
+            ps.setString(7, reporter);
+            if (assigneeId == null) {
+                ps.setNull(8, java.sql.Types.INTEGER);
+            } else {
+                ps.setLong(8, assigneeId);
+            }
+            return ps;
+        }, keyHolder);
+        Long id = keyHolder.getKey() == null ? null : keyHolder.getKey().longValue();
+        recordEvent(id, reporter, "created", null, "todo");
+        return findById(id).orElseThrow();
+    }
+
+    /** 项目内序号：COALESCE(MAX)+1。并发写入的串行化由 1.10 单写者队列保证。 */
+    private int nextIdentifier(String projectId) {
+        Integer max = jdbc.queryForObject(
+                "SELECT COALESCE(MAX(identifier), 0) FROM team_issue WHERE project_id = ?",
+                Integer.class, projectId);
+        return (max == null ? 0 : max) + 1;
+    }
+
+    public Optional<TeamIssue> findById(Long id) {
+        List<TeamIssue> rows = jdbc.query(BASE_SELECT + " WHERE i.id = ?", ROW_MAPPER, id);
+        return rows.stream().findFirst().map(this::withLabels);
+    }
+
+    public List<TeamIssue> listByProject(String projectId, String status) {
+        StringBuilder sql = new StringBuilder(BASE_SELECT).append(" WHERE i.project_id = ?");
+        List<Object> args = new ArrayList<>();
+        args.add(projectId);
+        if (status != null && !status.isBlank()) {
+            sql.append(" AND i.status = ?");
+            args.add(status);
+        }
+        sql.append(" ORDER BY i.identifier");
+        List<TeamIssue> rows = jdbc.query(sql.toString(), ROW_MAPPER, args.toArray());
+        return rows.stream().map(this::withLabels).toList();
+    }
+
+    /** 编辑核心字段（revision 防覆盖）：revision 不符返回 false。 */
+    public boolean updateCore(Long id, int expectedRevision, String title, String description, String priority) {
+        int rows = jdbc.update("""
+                UPDATE team_issue
+                SET title = ?, description = ?, priority = ?, revision = revision + 1, updated_at = strftime('%s','now')
+                WHERE id = ? AND revision = ?
+                """, title, description, priority, id, expectedRevision);
+        return rows > 0;
+    }
+
+    public boolean setStatus(Long id, int expectedRevision, String status) {
+        int rows = jdbc.update("""
+                UPDATE team_issue
+                SET status = ?, revision = revision + 1, updated_at = strftime('%s','now')
+                WHERE id = ? AND revision = ?
+                """, status, id, expectedRevision);
+        return rows > 0;
+    }
+
+    public boolean setAssignee(Long id, String actor, Long assigneeId) {
+        int rows = jdbc.update("""
+                UPDATE team_issue
+                SET assignee_id = ?, revision = revision + 1, updated_at = strftime('%s','now')
+                WHERE id = ?
+                """, assigneeId, id);
+        return rows > 0;
+    }
+
+    public boolean setPriority(Long id, String actor, String priority) {
+        int rows = jdbc.update("""
+                UPDATE team_issue
+                SET priority = ?, revision = revision + 1, updated_at = strftime('%s','now')
+                WHERE id = ?
+                """, priority, id);
+        return rows > 0;
+    }
+
+    // ──────────────────────────── 标签 ────────────────────────────
+
+    public record Label(Long id, String projectId, String name, String color) {}
+
+    public List<Label> listLabels(String projectId) {
+        return jdbc.query("SELECT id, project_id, name, color FROM team_label WHERE project_id = ? ORDER BY id",
+                (rs, n) -> new Label(rs.getLong("id"), rs.getString("project_id"),
+                        rs.getString("name"), rs.getString("color")),
+                projectId);
+    }
+
+    public Label createLabel(String projectId, String name, String color) {
+        KeyHolder keyHolder = new GeneratedKeyHolder();
+        jdbc.update(con -> {
+            PreparedStatement ps = con.prepareStatement(
+                    "INSERT INTO team_label (project_id, name, color) VALUES (?, ?, ?)",
+                    Statement.RETURN_GENERATED_KEYS);
+            ps.setString(1, projectId);
+            ps.setString(2, name);
+            ps.setString(3, color == null || color.isBlank() ? "#909399" : color);
+            return ps;
+        }, keyHolder);
+        Long id = keyHolder.getKey() == null ? null : keyHolder.getKey().longValue();
+        return jdbc.query("SELECT id, project_id, name, color FROM team_label WHERE id = ?",
+                (rs, n) -> new Label(rs.getLong("id"), rs.getString("project_id"),
+                        rs.getString("name"), rs.getString("color")),
+                id).get(0);
+    }
+
+    public void setIssueLabels(Long issueId, List<Long> labelIds) {
+        jdbc.update("DELETE FROM team_issue_label WHERE issue_id = ?", issueId);
+        for (Long labelId : labelIds) {
+            jdbc.update("INSERT OR IGNORE INTO team_issue_label (issue_id, label_id) VALUES (?, ?)", issueId, labelId);
+        }
+    }
+
+    private TeamIssue withLabels(TeamIssue issue) {
+        List<String> labels = jdbc.query("""
+                SELECT l.name FROM team_issue_label il JOIN team_label l ON l.id = il.label_id
+                WHERE il.issue_id = ? ORDER BY l.name
+                """, (rs, n) -> rs.getString("name"), issue.id());
+        return new TeamIssue(issue.id(), issue.identifier(), issue.projectId(), issue.type(),
+                issue.title(), issue.description(), issue.status(), issue.priority(),
+                issue.assigneeId(), issue.assigneeName(), issue.reporter(),
+                issue.evidenceSource(), issue.evidenceLocation(), issue.evidenceSeverity(),
+                issue.evidenceRootCause(), issue.parentId(), issue.revision(),
+                issue.createdAt(), issue.updatedAt(), labels);
+    }
+
+    // ──────────────────────────── 列定义（项目自定义列 schema） ────────────────────────────
+
+    public List<ColumnDef> listColumnDefs(String projectId) {
+        return jdbc.query("""
+                SELECT id, project_id, name, type, options, sort_order FROM team_column_def
+                WHERE project_id = ? ORDER BY sort_order, id
+                """, (rs, n) -> new ColumnDef(rs.getLong("id"), rs.getString("project_id"),
+                rs.getString("name"), rs.getString("type"), rs.getString("options"), rs.getInt("sort_order")),
+                projectId);
+    }
+
+    public ColumnDef createColumnDef(String projectId, String name, String type, String options, int sortOrder) {
+        KeyHolder keyHolder = new GeneratedKeyHolder();
+        jdbc.update(con -> {
+            PreparedStatement ps = con.prepareStatement("""
+                    INSERT INTO team_column_def (project_id, name, type, options, sort_order)
+                    VALUES (?, ?, ?, ?, ?)
+                    """, Statement.RETURN_GENERATED_KEYS);
+            ps.setString(1, projectId);
+            ps.setString(2, name);
+            ps.setString(3, type);
+            ps.setString(4, options == null ? "[]" : options);
+            ps.setInt(5, sortOrder);
+            return ps;
+        }, keyHolder);
+        Long id = keyHolder.getKey() == null ? null : keyHolder.getKey().longValue();
+        return jdbc.query("SELECT id, project_id, name, type, options, sort_order FROM team_column_def WHERE id = ?",
+                (rs, n) -> new ColumnDef(rs.getLong("id"), rs.getString("project_id"),
+                        rs.getString("name"), rs.getString("type"), rs.getString("options"), rs.getInt("sort_order")),
+                id).get(0);
+    }
+
+    public boolean deleteColumnDef(Long defId, String projectId) {
+        jdbc.update("DELETE FROM team_issue_property WHERE def_id = ?", defId);
+        int rows = jdbc.update("DELETE FROM team_column_def WHERE id = ? AND project_id = ?", defId, projectId);
+        return rows > 0;
+    }
+
+    // ──────────────────────────── 自定义属性 ────────────────────────────
+
+    public void upsertProperty(Long issueId, Long defId, String value) {
+        jdbc.update("""
+                INSERT INTO team_issue_property (issue_id, def_id, value) VALUES (?, ?, ?)
+                ON CONFLICT(issue_id, def_id) DO UPDATE SET value = excluded.value
+                """, issueId, defId, value);
+    }
+
+    public List<IssueProperty> listProperties(Long issueId) {
+        return jdbc.query("""
+                SELECT p.def_id, d.name, p.value
+                FROM team_issue_property p JOIN team_column_def d ON d.id = p.def_id
+                WHERE p.issue_id = ? ORDER BY d.sort_order
+                """, (rs, n) -> new IssueProperty(rs.getLong("def_id"), rs.getString("name"), rs.getString("value")),
+                issueId);
+    }
+
+    // ──────────────────────────── 时间线 ────────────────────────────
+
+    public void recordEvent(Long issueId, String actor, String kind, String fromValue, String toValue) {
+        jdbc.update("""
+                INSERT INTO team_issue_event (issue_id, actor, kind, from_value, to_value)
+                VALUES (?, ?, ?, ?, ?)
+                """, issueId, actor, kind, fromValue, toValue);
+    }
+
+    public List<IssueEvent> listEvents(Long issueId) {
+        return jdbc.query("""
+                SELECT id, actor, kind, from_value, to_value, created_at FROM team_issue_event
+                WHERE issue_id = ? ORDER BY id
+                """, (rs, n) -> new IssueEvent(rs.getLong("id"), rs.getString("actor"), rs.getString("kind"),
+                rs.getString("from_value"), rs.getString("to_value"), rs.getLong("created_at")),
+                issueId);
+    }
+}
