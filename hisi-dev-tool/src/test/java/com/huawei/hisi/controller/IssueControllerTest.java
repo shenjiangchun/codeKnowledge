@@ -9,6 +9,7 @@ import com.huawei.hisi.repository.IssueRepository;
 import com.huawei.hisi.repository.ProjectRepository;
 import com.huawei.hisi.repository.UserRepository;
 import com.huawei.hisi.repository.UserRepository.UserWithPassword;
+import com.huawei.hisi.service.AttachmentService;
 import com.huawei.hisi.service.ProjectAccessService;
 import jakarta.servlet.http.HttpServletRequest;
 import org.junit.jupiter.api.BeforeEach;
@@ -39,6 +40,7 @@ class IssueControllerTest {
     private ProjectRepository projectRepository;
     private UserRepository userRepository;
     private ProjectAccessService accessService;
+    private AttachmentService attachmentService;
     private IssueController controller;
     private HttpServletRequest request;
 
@@ -48,7 +50,8 @@ class IssueControllerTest {
         projectRepository = mock(ProjectRepository.class);
         userRepository = mock(UserRepository.class);
         accessService = mock(ProjectAccessService.class);
-        controller = new IssueController(issueRepository, projectRepository, userRepository, accessService);
+        attachmentService = mock(AttachmentService.class);
+        controller = new IssueController(issueRepository, projectRepository, userRepository, accessService, attachmentService);
         request = mock(HttpServletRequest.class);
         allowAccess();
     }
@@ -198,5 +201,34 @@ class IssueControllerTest {
         when(issueRepository.setStatus(10L, 3, "done")).thenReturn(true);
         assertEquals(200, controller.changeStatus(request, "p1", 10L,
                 Map.of("status", "done", "revision", "3")).getCode());
+    }
+
+    @Test
+    @DisplayName("评论：成员限自己负责；编辑 revision 冲突 409；非作者编辑 403")
+    void commentRules() {
+        approvedMember("alice", 7L, "MEMBER");
+        when(issueRepository.findById(10L)).thenReturn(Optional.of(issue(10L, 7L, 1)));
+        when(issueRepository.addComment(10L, "alice", "你好 @bob")).thenReturn(
+                new IssueRepository.Comment(1L, 10L, "alice", "你好 @bob", 1, null, 1L));
+        ApiResponse<IssueRepository.Comment> added = controller.addComment(request, "p1", 10L, Map.of("body", "你好 @bob"));
+        assertEquals(200, added.getCode());
+        verify(issueRepository).addComment(10L, "alice", "你好 @bob");
+
+        // 编辑：revision 冲突
+        when(issueRepository.findComment(1L)).thenReturn(Optional.of(
+                new IssueRepository.Comment(1L, 10L, "alice", "你好 @bob", 2, null, 1L)));
+        when(issueRepository.updateComment(1L, 1, "改")).thenReturn(false);
+        ApiResponse<IssueRepository.Comment> conflict = controller.updateComment(request, "p1", 10L, 1L,
+                Map.of("body", "改", "revision", 1));
+        assertEquals(409, conflict.getCode());
+
+        // 非作者编辑
+        asUser("bob", 8L);
+        when(projectRepository.findMember("p1", 8L)).thenReturn(Optional.of(
+                new ProjectMember(2L, "p1", 8L, "bob", "MEMBER", "APPROVED", 1L)));
+        when(projectRepository.isLead("p1", 8L)).thenReturn(false);
+        ApiResponse<IssueRepository.Comment> denied = controller.updateComment(request, "p1", 10L, 1L,
+                Map.of("body", "改", "revision", 2));
+        assertEquals(403, denied.getCode());
     }
 }

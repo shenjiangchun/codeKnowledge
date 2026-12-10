@@ -387,7 +387,32 @@ public class SQLiteSchemaInitializer {
                 UNIQUE (from_id, to_id, kind)
             )
             """);
-        log.info("[SQLite] Created team_issue / label / column_def / property / event / relation tables");
+        // v7.0 M1.5：评论（Markdown + revision 防覆盖）与附件（文件系统 + 元数据）
+        jdbcTemplate.execute("""
+            CREATE TABLE IF NOT EXISTS team_issue_comment (
+                id         INTEGER PRIMARY KEY AUTOINCREMENT,
+                issue_id   INTEGER NOT NULL,
+                author     TEXT,
+                body       TEXT NOT NULL,
+                revision   INTEGER NOT NULL DEFAULT 1,
+                edited_at  INTEGER,
+                created_at INTEGER DEFAULT (strftime('%s','now'))
+            )
+            """);
+        jdbcTemplate.execute("""
+            CREATE TABLE IF NOT EXISTS team_issue_attachment (
+                id         INTEGER PRIMARY KEY AUTOINCREMENT,
+                issue_id   INTEGER NOT NULL,
+                comment_id INTEGER,
+                name       TEXT NOT NULL,
+                size       INTEGER,
+                path       TEXT NOT NULL,
+                mime       TEXT,
+                uploader   TEXT,
+                created_at INTEGER DEFAULT (strftime('%s','now'))
+            )
+            """);
+        log.info("[SQLite] Created team_issue / label / column_def / property / event / relation / comment / attachment tables");
 
         // Task 75: Project grouping by appId
         jdbcTemplate.execute("""

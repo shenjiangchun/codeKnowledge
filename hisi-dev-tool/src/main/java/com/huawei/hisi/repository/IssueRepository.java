@@ -343,4 +343,127 @@ public class IssueRepository {
                 Integer.class, issueId, kind);
         return count != null && count > 0;
     }
+
+    // ──────────────────────────── 评论与附件（v7.0 M1.5） ────────────────────────────
+
+    public record Comment(Long id, Long issueId, String author, String body,
+                          Integer revision, Long editedAt, Long createdAt) {}
+
+    public record Attachment(Long id, Long issueId, Long commentId, String name, Long size,
+                             String mime, String uploader, Long createdAt) {}
+
+    public Comment addComment(Long issueId, String author, String body) {
+        KeyHolder keyHolder = new GeneratedKeyHolder();
+        jdbc.update(con -> {
+            PreparedStatement ps = con.prepareStatement(
+                    "INSERT INTO team_issue_comment (issue_id, author, body) VALUES (?, ?, ?)",
+                    Statement.RETURN_GENERATED_KEYS);
+            ps.setLong(1, issueId);
+            ps.setString(2, author);
+            ps.setString(3, body);
+            return ps;
+        }, keyHolder);
+        Long id = keyHolder.getKey() == null ? null : keyHolder.getKey().longValue();
+        recordEvent(issueId, author, "commented", null, null);
+        return jdbc.query("""
+                SELECT id, issue_id, author, body, revision, edited_at, created_at
+                FROM team_issue_comment WHERE id = ?
+                """, COMMENT_MAPPER, id).get(0);
+    }
+
+    /** 编辑评论（revision 防覆盖）：revision 不符返回 false。 */
+    public boolean updateComment(Long commentId, int expectedRevision, String body) {
+        int rows = jdbc.update("""
+                UPDATE team_issue_comment
+                SET body = ?, revision = revision + 1, edited_at = strftime('%s','now')
+                WHERE id = ? AND revision = ?
+                """, body, commentId, expectedRevision);
+        return rows > 0;
+    }
+
+    public boolean deleteComment(Long commentId) {
+        int rows = jdbc.update("DELETE FROM team_issue_comment WHERE id = ?", commentId);
+        return rows > 0;
+    }
+
+    public List<Comment> listComments(Long issueId) {
+        return jdbc.query("""
+                SELECT id, issue_id, author, body, revision, edited_at, created_at
+                FROM team_issue_comment WHERE issue_id = ? ORDER BY id
+                """, COMMENT_MAPPER, issueId);
+    }
+
+    public Optional<Comment> findComment(Long commentId) {
+        List<Comment> rows = jdbc.query("""
+                SELECT id, issue_id, author, body, revision, edited_at, created_at
+                FROM team_issue_comment WHERE id = ?
+                """, COMMENT_MAPPER, commentId);
+        return rows.stream().findFirst();
+    }
+
+    private static final RowMapper<Comment> COMMENT_MAPPER = (rs, rowNum) ->
+            new Comment(rs.getLong("id"), rs.getLong("issue_id"), rs.getString("author"),
+                    rs.getString("body"), rs.getInt("revision"),
+                    rs.getLong("edited_at") == 0 ? null : rs.getLong("edited_at"),
+                    rs.getLong("created_at"));
+
+    public Attachment addAttachment(Long issueId, Long commentId, String name, long size,
+                                    String path, String mime, String uploader) {
+        KeyHolder keyHolder = new GeneratedKeyHolder();
+        jdbc.update(con -> {
+            PreparedStatement ps = con.prepareStatement("""
+                    INSERT INTO team_issue_attachment (issue_id, comment_id, name, size, path, mime, uploader)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """, Statement.RETURN_GENERATED_KEYS);
+            ps.setLong(1, issueId);
+            if (commentId == null) {
+                ps.setNull(2, java.sql.Types.INTEGER);
+            } else {
+                ps.setLong(2, commentId);
+            }
+            ps.setString(3, name);
+            ps.setLong(4, size);
+            ps.setString(5, path);
+            ps.setString(6, mime);
+            ps.setString(7, uploader);
+            return ps;
+        }, keyHolder);
+        Long id = keyHolder.getKey() == null ? null : keyHolder.getKey().longValue();
+        return jdbc.query("""
+                SELECT id, issue_id, comment_id, name, size, mime, uploader, created_at
+                FROM team_issue_attachment WHERE id = ?
+                """, ATTACHMENT_MAPPER, id).get(0);
+    }
+
+    public List<Attachment> listAttachments(Long issueId) {
+        return jdbc.query("""
+                SELECT id, issue_id, comment_id, name, size, mime, uploader, created_at
+                FROM team_issue_attachment WHERE issue_id = ? ORDER BY id
+                """, ATTACHMENT_MAPPER, issueId);
+    }
+
+    public Optional<Attachment> findAttachment(Long attachmentId) {
+        List<Attachment> rows = jdbc.query("""
+                SELECT id, issue_id, comment_id, name, size, mime, uploader, created_at
+                FROM team_issue_attachment WHERE id = ?
+                """, ATTACHMENT_MAPPER, attachmentId);
+        return rows.stream().findFirst();
+    }
+
+    public boolean deleteAttachment(Long attachmentId) {
+        int rows = jdbc.update("DELETE FROM team_issue_attachment WHERE id = ?", attachmentId);
+        return rows > 0;
+    }
+
+    public String findAttachmentPath(Long attachmentId) {
+        List<String> rows = jdbc.query("SELECT path FROM team_issue_attachment WHERE id = ?",
+                (rs, n) -> rs.getString("path"), attachmentId);
+        return rows.stream().findFirst().orElse(null);
+    }
+
+    private static final RowMapper<Attachment> ATTACHMENT_MAPPER = (rs, rowNum) ->
+            new Attachment(rs.getLong("id"), rs.getLong("issue_id"),
+                    rs.getLong("comment_id") == 0 ? null : rs.getLong("comment_id"),
+                    rs.getString("name"), rs.getLong("size"), rs.getString("mime"),
+                    rs.getString("uploader"), rs.getLong("created_at"));
 }

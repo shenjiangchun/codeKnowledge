@@ -7,12 +7,18 @@ import com.huawei.hisi.model.TeamIssue;
 import com.huawei.hisi.repository.IssueRepository;
 import com.huawei.hisi.repository.ProjectRepository;
 import com.huawei.hisi.repository.UserRepository;
+import com.huawei.hisi.service.AttachmentService;
 import com.huawei.hisi.service.ProjectAccessService;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.web.multipart.MultipartFile;
 
+import java.io.IOException;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -33,6 +39,7 @@ public class IssueController {
     private final ProjectRepository projectRepository;
     private final UserRepository userRepository;
     private final ProjectAccessService accessService;
+    private final AttachmentService attachmentService;
 
     /** 项目可见性裁决：非成员访问私有项目一律 404/403，不泄露存在性。 */
     private ApiResponse<Void> gate(HttpServletRequest request, String projectId) {
@@ -502,6 +509,203 @@ public class IssueController {
         boolean removed = issueRepository.removeRelation(relationId);
         return removed ? ApiResponse.success(null)
                 : ApiResponse.<Void>builder().code(404).message("关系不存在").build();
+    }
+
+    // ──────────────────────────── 评论与附件（v7.0 M1.5） ────────────────────────────
+
+    @GetMapping("/{issueId}/comments")
+    public ApiResponse<List<IssueRepository.Comment>> comments(HttpServletRequest request,
+                                                               @PathVariable String projectId,
+                                                               @PathVariable Long issueId) {
+        ApiResponse<Void> gate = gate(request, projectId);
+        if (gate != null) {
+            return ApiResponse.<List<IssueRepository.Comment>>builder()
+                    .code(gate.getCode()).message(gate.getMessage()).build();
+        }
+        return ApiResponse.success(issueRepository.listComments(issueId));
+    }
+
+    /** 评论（Markdown 原文 + @提及保留待 1.8 通知解析）：负责人/管理员不限，成员限自己负责的 issue。 */
+    @PostMapping("/{issueId}/comments")
+    public ApiResponse<IssueRepository.Comment> addComment(HttpServletRequest request,
+                                                           @PathVariable String projectId,
+                                                           @PathVariable Long issueId,
+                                                           @RequestBody Map<String, Object> body) {
+        ApiResponse<Void> gate = gate(request, projectId);
+        if (gate != null) {
+            return ApiResponse.<IssueRepository.Comment>builder()
+                    .code(gate.getCode()).message(gate.getMessage()).build();
+        }
+        Optional<TeamIssue> found = issueRepository.findById(issueId);
+        if (found.isEmpty() || !projectId.equals(found.get().projectId())) {
+            return ApiResponse.<IssueRepository.Comment>builder().code(404).message("issue 不存在").build();
+        }
+        SecurityContext ctx = (SecurityContext) request.getAttribute(SecurityContext.ATTR_NAME);
+        Long userId = userIdOf(ctx);
+        if (!isLeadOrAdmin(request, projectId, ctx, userId) && !owns(found.get(), ctx, userId)) {
+            return ApiResponse.<IssueRepository.Comment>builder().code(403)
+                    .message("仅自己负责的 issue 可评论（负责人/管理员不限）").build();
+        }
+        String text = str(body.get("body"));
+        if (text == null || text.isBlank()) {
+            return ApiResponse.<IssueRepository.Comment>builder().code(400).message("评论内容不能为空").build();
+        }
+        return ApiResponse.success(issueRepository.addComment(issueId, ctx == null ? null : ctx.username(), text));
+    }
+
+    /** 编辑评论（revision 防覆盖，409）：仅评论作者或负责人/管理员。 */
+    @PutMapping("/{issueId}/comments/{commentId}")
+    public ApiResponse<IssueRepository.Comment> updateComment(HttpServletRequest request,
+                                                              @PathVariable String projectId,
+                                                              @PathVariable Long issueId,
+                                                              @PathVariable Long commentId,
+                                                              @RequestBody Map<String, Object> body) {
+        ApiResponse<Void> gate = gate(request, projectId);
+        if (gate != null) {
+            return ApiResponse.<IssueRepository.Comment>builder()
+                    .code(gate.getCode()).message(gate.getMessage()).build();
+        }
+        Optional<IssueRepository.Comment> found = issueRepository.findComment(commentId);
+        if (found.isEmpty() || !issueId.equals(found.get().issueId())) {
+            return ApiResponse.<IssueRepository.Comment>builder().code(404).message("评论不存在").build();
+        }
+        SecurityContext ctx = (SecurityContext) request.getAttribute(SecurityContext.ATTR_NAME);
+        Long userId = userIdOf(ctx);
+        boolean isAuthor = ctx != null && ctx.username() != null && ctx.username().equals(found.get().author());
+        if (!isLeadOrAdmin(request, projectId, ctx, userId) && !isAuthor) {
+            return ApiResponse.<IssueRepository.Comment>builder().code(403).message("仅评论作者可编辑").build();
+        }
+        String text = str(body.get("body"));
+        if (text == null || text.isBlank()) {
+            return ApiResponse.<IssueRepository.Comment>builder().code(400).message("评论内容不能为空").build();
+        }
+        int revision = body.get("revision") == null ? found.get().revision()
+                : Math.toIntExact(toLong(body.get("revision")));
+        boolean ok = issueRepository.updateComment(commentId, revision, text);
+        if (!ok) {
+            return ApiResponse.<IssueRepository.Comment>builder().code(409)
+                    .message("评论已被他人修改，请刷新后重试").build();
+        }
+        return ApiResponse.success(issueRepository.findComment(commentId).orElseThrow());
+    }
+
+    @DeleteMapping("/{issueId}/comments/{commentId}")
+    public ApiResponse<Void> deleteComment(HttpServletRequest request, @PathVariable String projectId,
+                                           @PathVariable Long issueId, @PathVariable Long commentId) {
+        ApiResponse<Void> gate = gate(request, projectId);
+        if (gate != null) {
+            return ApiResponse.<Void>builder().code(gate.getCode()).message(gate.getMessage()).build();
+        }
+        Optional<IssueRepository.Comment> found = issueRepository.findComment(commentId);
+        if (found.isEmpty() || !issueId.equals(found.get().issueId())) {
+            return ApiResponse.<Void>builder().code(404).message("评论不存在").build();
+        }
+        SecurityContext ctx = (SecurityContext) request.getAttribute(SecurityContext.ATTR_NAME);
+        Long userId = userIdOf(ctx);
+        boolean isAuthor = ctx != null && ctx.username() != null && ctx.username().equals(found.get().author());
+        if (!isLeadOrAdmin(request, projectId, ctx, userId) && !isAuthor) {
+            return ApiResponse.<Void>builder().code(403).message("仅评论作者可删除").build();
+        }
+        boolean removed = issueRepository.deleteComment(commentId);
+        return removed ? ApiResponse.success(null)
+                : ApiResponse.<Void>builder().code(404).message("评论不存在").build();
+    }
+
+    @GetMapping("/{issueId}/attachments")
+    public ApiResponse<List<IssueRepository.Attachment>> attachments(HttpServletRequest request,
+                                                                     @PathVariable String projectId,
+                                                                     @PathVariable Long issueId) {
+        ApiResponse<Void> gate = gate(request, projectId);
+        if (gate != null) {
+            return ApiResponse.<List<IssueRepository.Attachment>>builder()
+                    .code(gate.getCode()).message(gate.getMessage()).build();
+        }
+        return ApiResponse.success(issueRepository.listAttachments(issueId));
+    }
+
+    /** 上传附件（文件系统落盘 + 元数据入表）。 */
+    @PostMapping("/{issueId}/attachments")
+    public ApiResponse<IssueRepository.Attachment> uploadAttachment(HttpServletRequest request,
+                                                                    @PathVariable String projectId,
+                                                                    @PathVariable Long issueId,
+                                                                    @RequestParam("file") MultipartFile file) {
+        ApiResponse<Void> gate = gate(request, projectId);
+        if (gate != null) {
+            return ApiResponse.<IssueRepository.Attachment>builder()
+                    .code(gate.getCode()).message(gate.getMessage()).build();
+        }
+        Optional<TeamIssue> found = issueRepository.findById(issueId);
+        if (found.isEmpty() || !projectId.equals(found.get().projectId())) {
+            return ApiResponse.<IssueRepository.Attachment>builder().code(404).message("issue 不存在").build();
+        }
+        SecurityContext ctx = (SecurityContext) request.getAttribute(SecurityContext.ATTR_NAME);
+        Long userId = userIdOf(ctx);
+        if (!isLeadOrAdmin(request, projectId, ctx, userId) && !owns(found.get(), ctx, userId)) {
+            return ApiResponse.<IssueRepository.Attachment>builder().code(403)
+                    .message("仅自己负责的 issue 可传附件（负责人/管理员不限）").build();
+        }
+        if (file == null || file.isEmpty()) {
+            return ApiResponse.<IssueRepository.Attachment>builder().code(400).message("文件不能为空").build();
+        }
+        try {
+            IssueRepository.Attachment attachment = attachmentService.store(file, projectId, issueId,
+                    ctx == null ? null : ctx.username());
+            return ApiResponse.success(attachment);
+        } catch (IOException e) {
+            log.error("[Issue] 附件落盘失败 issue={}", issueId, e);
+            return ApiResponse.<IssueRepository.Attachment>builder().code(500).message("附件保存失败").build();
+        }
+    }
+
+    @GetMapping("/{issueId}/attachments/{attachmentId}/download")
+    public ResponseEntity<org.springframework.core.io.Resource> downloadAttachment(
+            HttpServletRequest request, @PathVariable String projectId, @PathVariable Long issueId,
+            @PathVariable Long attachmentId) {
+        ApiResponse<Void> gate = gate(request, projectId);
+        if (gate != null) {
+            return ResponseEntity.status(gate.getCode() == 404 ? 404 : 403).build();
+        }
+        Optional<IssueRepository.Attachment> attachment = issueRepository.findAttachment(attachmentId);
+        if (attachment.isEmpty() || !issueId.equals(attachment.get().issueId())) {
+            return ResponseEntity.notFound().build();
+        }
+        String storedPath = issueRepository.findAttachmentPath(attachmentId);
+        org.springframework.core.io.Resource resource =
+                new org.springframework.core.io.FileSystemResource(storedPath);
+        if (!resource.exists()) {
+            return ResponseEntity.notFound().build();
+        }
+        return ResponseEntity.ok()
+                .header(HttpHeaders.CONTENT_DISPOSITION,
+                        "attachment; filename=\"" + attachment.get().name() + "\"")
+                .contentType(MediaType.APPLICATION_OCTET_STREAM)
+                .body(resource);
+    }
+
+    @DeleteMapping("/{issueId}/attachments/{attachmentId}")
+    public ApiResponse<Void> deleteAttachment(HttpServletRequest request, @PathVariable String projectId,
+                                              @PathVariable Long issueId, @PathVariable Long attachmentId) {
+        ApiResponse<Void> gate = gate(request, projectId);
+        if (gate != null) {
+            return ApiResponse.<Void>builder().code(gate.getCode()).message(gate.getMessage()).build();
+        }
+        Optional<IssueRepository.Attachment> found = issueRepository.findAttachment(attachmentId);
+        if (found.isEmpty() || !issueId.equals(found.get().issueId())) {
+            return ApiResponse.<Void>builder().code(404).message("附件不存在").build();
+        }
+        SecurityContext ctx = (SecurityContext) request.getAttribute(SecurityContext.ATTR_NAME);
+        Long userId = userIdOf(ctx);
+        boolean isUploader = ctx != null && ctx.username() != null
+                && ctx.username().equals(found.get().uploader());
+        if (!isLeadOrAdmin(request, projectId, ctx, userId) && !isUploader) {
+            return ApiResponse.<Void>builder().code(403).message("仅上传者可删除附件").build();
+        }
+        String path = issueRepository.findAttachmentPath(attachmentId);
+        issueRepository.deleteAttachment(attachmentId);
+        if (path != null) {
+            attachmentService.deleteFile(path);
+        }
+        return ApiResponse.success(null);
     }
 
     private String str(Object value) {

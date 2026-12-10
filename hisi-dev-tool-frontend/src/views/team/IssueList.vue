@@ -110,6 +110,31 @@
           <el-button type="primary" plain :loading="addingRelation" @click="handleAddRelation">添加</el-button>
         </div>
 
+        <el-divider>评论</el-divider>
+        <div v-for="c in comments" :key="c.id" class="comment-row">
+          <div class="comment-head">
+            <b>{{ c.author }}</b>
+            <span class="muted">{{ formatTime(c.createdAt) }}<template v-if="c.editedAt"> · 已编辑</template></span>
+            <el-button size="small" text type="danger" @click="handleDeleteComment(c)">删除</el-button>
+          </div>
+          <div class="comment-body">{{ c.body }}</div>
+        </div>
+        <div style="display: flex; gap: 8px; margin-top: 8px">
+          <el-input v-model="newCommentBody" placeholder="评论（Markdown，@用户名 提及）" />
+          <el-button type="primary" plain :loading="addingComment" @click="handleAddComment">发表</el-button>
+        </div>
+
+        <el-divider>附件</el-divider>
+        <div v-for="a in attachments" :key="a.id" class="sub-row">
+          <a :href="attachmentDownloadUrl(a)" target="_blank">{{ a.name }}</a>
+          <span class="muted">{{ formatSize(a.size) }}</span>
+          <el-button size="small" type="danger" text @click="handleDeleteAttachment(a)">删除</el-button>
+        </div>
+        <div style="display: flex; gap: 8px; margin-top: 8px">
+          <input ref="fileInput" type="file" style="display: none" @change="handleFileChosen" />
+          <el-button type="primary" plain :loading="uploading" @click="pickFile">上传附件</el-button>
+        </div>
+
         <el-divider>时间线</el-divider>
         <el-timeline>
           <el-timeline-item v-for="e in detail.events" :key="e.id" :timestamp="formatTime(e.createdAt)">
@@ -148,7 +173,7 @@
 <script setup lang="ts">
 import { ref, reactive, computed, onMounted } from 'vue'
 import { ElMessage } from 'element-plus'
-import { issueApi, type TeamIssue, type ColumnDef, type IssueRelation } from '@/api/issue'
+import { issueApi, type TeamIssue, type ColumnDef, type IssueRelation, type IssueComment, type IssueAttachment } from '@/api/issue'
 import { teamApi, type TeamProject } from '@/api/team'
 import { useAuthStore } from '@/stores/auth'
 
@@ -187,6 +212,13 @@ const addingSubtask = ref(false)
 const newRelationToId = ref('')
 const newRelationKind = ref('blocked_by')
 const addingRelation = ref(false)
+
+const comments = ref<IssueComment[]>([])
+const newCommentBody = ref('')
+const addingComment = ref(false)
+const attachments = ref<IssueAttachment[]>([])
+const fileInput = ref<HTMLInputElement | null>(null)
+const uploading = ref(false)
 
 const columnsVisible = ref(false)
 const columnDefs = ref<ColumnDef[]>([])
@@ -265,9 +297,84 @@ async function reloadChildrenAndRelations() {
   try {
     children.value = await issueApi.children(pid, iid)
     relations.value = await issueApi.relations(pid, iid)
+    comments.value = await issueApi.comments(pid, iid)
+    attachments.value = await issueApi.attachments(pid, iid)
   } catch {
     /* 面板加载失败不阻塞主详情 */
   }
+}
+
+async function handleAddComment() {
+  if (!detail.value || !newCommentBody.value.trim()) {
+    ElMessage.warning('请输入评论内容')
+    return
+  }
+  addingComment.value = true
+  try {
+    await issueApi.addComment(detail.value.issue.projectId, detail.value.issue.id, newCommentBody.value.trim())
+    newCommentBody.value = ''
+    ElMessage.success('评论已发表')
+    await reloadChildrenAndRelations()
+  } catch (err: unknown) {
+    ElMessage.error(err instanceof Error ? err.message : '评论失败')
+  } finally {
+    addingComment.value = false
+  }
+}
+
+async function handleDeleteComment(comment: IssueComment) {
+  if (!detail.value) return
+  try {
+    await issueApi.deleteComment(detail.value.issue.projectId, detail.value.issue.id, comment.id)
+    await reloadChildrenAndRelations()
+  } catch (err: unknown) {
+    ElMessage.error(err instanceof Error ? err.message : '删除失败')
+  }
+}
+
+function pickFile() {
+  fileInput.value?.click()
+}
+
+async function handleFileChosen(event: Event) {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  if (!file || !detail.value) return
+  uploading.value = true
+  try {
+    await issueApi.uploadAttachment(detail.value.issue.projectId, detail.value.issue.id, file)
+    ElMessage.success('附件已上传')
+    await reloadChildrenAndRelations()
+  } catch (err: unknown) {
+    ElMessage.error(err instanceof Error ? err.message : '上传失败')
+  } finally {
+    uploading.value = false
+  }
+}
+
+function attachmentDownloadUrl(attachment: IssueAttachment) {
+  if (!detail.value) return '#'
+  return issueApi.attachmentDownloadUrl(detail.value.issue.projectId, detail.value.issue.id, attachment.id)
+}
+
+async function handleDeleteAttachment(attachment: IssueAttachment) {
+  if (!detail.value) return
+  try {
+    await issueApi.deleteAttachment(detail.value.issue.projectId, detail.value.issue.id, attachment.id)
+    ElMessage.success('附件已删除')
+    await reloadChildrenAndRelations()
+  } catch (err: unknown) {
+    ElMessage.error(err instanceof Error ? err.message : '删除失败')
+  }
+}
+
+function formatSize(size: number | string) {
+  const bytes = Number(size)
+  if (!bytes) return '0 B'
+  if (bytes < 1024) return bytes + ' B'
+  if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB'
+  return (bytes / 1024 / 1024).toFixed(1) + ' MB'
 }
 
 async function handleAddSubtask() {
@@ -472,5 +579,28 @@ onMounted(async () => {
   align-items: center;
   gap: 8px;
   margin-bottom: 6px;
+}
+
+.comment-row {
+  margin-bottom: 10px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--el-border-color-lighter);
+}
+
+.comment-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+
+.comment-body {
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.muted {
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
 }
 </style>

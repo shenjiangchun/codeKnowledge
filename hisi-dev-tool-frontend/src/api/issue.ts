@@ -60,6 +60,27 @@ export interface IssueRelation {
   createdAt: number | string
 }
 
+export interface IssueComment {
+  id: number | string
+  issueId: number | string
+  author: string
+  body: string
+  revision: number | string
+  editedAt: number | string | null
+  createdAt: number | string
+}
+
+export interface IssueAttachment {
+  id: number | string
+  issueId: number | string
+  commentId: number | string | null
+  name: string
+  size: number | string
+  mime: string | null
+  uploader: string
+  createdAt: number | string
+}
+
 export const issueApi = {
   list(projectId: string, status?: string): Promise<TeamIssue[]> {
     return request.get(`/team/projects/${projectId}/issues`, { params: { status: status || undefined } })
@@ -89,6 +110,45 @@ export const issueApi = {
 
   removeRelation(projectId: string, issueId: number | string, relationId: number | string): Promise<void> {
     return request.delete(`/team/projects/${projectId}/issues/${issueId}/relations/${relationId}`)
+  },
+
+  comments(projectId: string, issueId: number | string): Promise<IssueComment[]> {
+    return request.get(`/team/projects/${projectId}/issues/${issueId}/comments`)
+  },
+
+  addComment(projectId: string, issueId: number | string, body: string): Promise<IssueComment> {
+    return request.post(`/team/projects/${projectId}/issues/${issueId}/comments`, { body })
+  },
+
+  updateComment(projectId: string, issueId: number | string, commentId: number | string,
+    body: string, revision: number | string): Promise<IssueComment> {
+    return request.put(`/team/projects/${projectId}/issues/${issueId}/comments/${commentId}`, { body, revision })
+  },
+
+  deleteComment(projectId: string, issueId: number | string, commentId: number | string): Promise<void> {
+    return request.delete(`/team/projects/${projectId}/issues/${issueId}/comments/${commentId}`)
+  },
+
+  attachments(projectId: string, issueId: number | string): Promise<IssueAttachment[]> {
+    return request.get(`/team/projects/${projectId}/issues/${issueId}/attachments`)
+  },
+
+  uploadAttachment(projectId: string, issueId: number | string, file: File): Promise<IssueAttachment> {
+    const form = new FormData()
+    form.append('file', file)
+    return request.post(`/team/projects/${projectId}/issues/${issueId}/attachments`, form, {
+      headers: { 'Content-Type': 'multipart/form-data' }
+    })
+  },
+
+  deleteAttachment(projectId: string, issueId: number | string, attachmentId: number | string): Promise<void> {
+    return request.delete(`/team/projects/${projectId}/issues/${issueId}/attachments/${attachmentId}`)
+  },
+
+  /** 下载链接（JWT 过滤器支持 ?token= 回退，EventSource 同款机制）。 */
+  attachmentDownloadUrl(projectId: string, issueId: number | string, attachmentId: number | string): string {
+    const token = localStorage.getItem('hisi-token') ?? ''
+    return `/api/team/projects/${projectId}/issues/${issueId}/attachments/${attachmentId}/download?token=${token}`
   },
 
   detail(projectId: string, issueId: number | string): Promise<{ issue: TeamIssue; properties: IssueProperty[]; events: IssueEvent[] }> {
