@@ -430,6 +430,11 @@ codehub:
   connect-timeout-ms: 3000
   read-timeout-ms: 10000
 
+# v7.0 M5.2：SSO（企业统一身份；未配置回退邀请登录；模拟件断言 = HMAC 签名的 username.expires）
+sso:
+  enabled: ${SSO_ENABLED:false}
+  secret: ${SSO_SECRET:}
+
 # v7.0 M2.9/M2.10：HiSi 厚运行时（平台内置 worker + 成员本机同引擎）
 hisi-runtime:
   enabled: true
