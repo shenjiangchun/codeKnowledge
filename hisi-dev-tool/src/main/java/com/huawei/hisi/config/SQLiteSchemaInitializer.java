@@ -658,6 +658,19 @@ public class SQLiteSchemaInitializer {
                 UNIQUE (squad_id, user_id)
             )
             """);
+        // v7.0 M5.4：项目级协作文档（Markdown + @#N 引用 issue + revision 防覆盖）
+        jdbcTemplate.execute("""
+            CREATE TABLE IF NOT EXISTS team_doc (
+                id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                project_id  TEXT NOT NULL,
+                title       TEXT NOT NULL,
+                content     TEXT,
+                author      TEXT,
+                revision    INTEGER NOT NULL DEFAULT 1,
+                created_at  INTEGER DEFAULT (strftime('%s','now')),
+                updated_at  INTEGER DEFAULT (strftime('%s','now'))
+            )
+            """);
         log.info("[SQLite] Created team_issue / label / column_def / property / event / relation / comment / attachment / saved_view / debt_map / notification / delivery / runtime / task / agent tables");
 
         // Task 75: Project grouping by appId

@@ -118,6 +118,12 @@ public class AdminOnlyInterceptor implements HandlerInterceptor {
             return true;
         }
 
+        // v7.0 M5.4：协作文档写操作（/api/team/projects/{id}/docs/**）登录即可进入，
+        // 由 DocController 按项目成员裁决
+        if (uri.startsWith("/api/team/projects/") && uri.contains("/docs")) {
+            return true;
+        }
+
         // v7.0 M1：邀请制建号（POST /api/users）登录即可进入，
         // 由 UserController 按 ADMIN / 项目负责人（仅可绑定自己负责的项目）双角色裁决
         if ("/api/users".equals(uri) && "POST".equals(method)) {
