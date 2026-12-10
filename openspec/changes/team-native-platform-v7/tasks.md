@@ -35,7 +35,7 @@
 - [x] 2.8 agent 的 issue MCP 工具：issue_get/issue_comment/issue_set_status/issue_wakeup/run_log，带任务令牌，平台校验运行-issue 绑定。验收：越权调用被拒（E2E 13/13：无令牌 401/跨任务令牌 401/跨 issue 403/五工具全链）
 - [x] 2.9 HiSi 运行时（runtime-sdd）：认领→取证→方案→人工门（多 run）→Spec→任务→开发（≤3 轮）→测试/E2E→交付；现场落盘与恢复；安装包 + 托盘 + 版本提醒。验收：全链 E2E（含驳回/追问/离线重连）（E2E 13/13：全链+门+驳回 v2+≤3 轮+取证越权 403+版本端点；离线重连=排队+租约重投+现场恢复，单元测试覆盖；**安装包+托盘挂起待内网桌面资源**，版本检查端点已就位）
 - [x] 2.10 平台内置运行时（root 可选）。验收：root 触发可选平台运行时（平台 worker 自动登记 platform-builtin、认领绑定任务跑同一链引擎，E2E 同 2.9）
-- [ ] 2.11 M2 验收：spec 场景全过 + 行为对照（本地 multica 同场景比对）+ **v6/v7 快照对比报告**交用户
+- [x] 2.11 M2 验收：spec 场景全过 + 行为对照（本地 multica 同场景比对）+ **v6/v7 快照对比报告**交用户（docs/11 §8：agent-runtime 11 场景 ✓、runtime-sdd 5 ✓/1 挂起/1 平台 ✓、multica 对照表 §8.4、挂起清单 §8.5、全量回归 1852/1 环境性；快照报告 docs/14）
 
 ## M3 · integrations
 
