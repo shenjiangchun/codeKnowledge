@@ -31,10 +31,13 @@ public class ScheduleController {
 
     @GetMapping("/{id}/runs")
     public ApiResponse<List<ScheduleRepository.ScheduleRun>> runs(@PathVariable Long id) {
-        if (scheduleService.list().stream().noneMatch(s -> s.id().equals(id))) {
+        boolean scheduleExists = scheduleService.list().stream().anyMatch(s -> s.id().equals(id));
+        List<ScheduleRepository.ScheduleRun> runs = scheduleService.runs(id);
+        // 删除后执行记录保留可查：仅当定时任务与记录都不存在时才 404
+        if (!scheduleExists && runs.isEmpty()) {
             return ApiResponse.<List<ScheduleRepository.ScheduleRun>>builder().code(404).message("定时任务不存在").build();
         }
-        return ApiResponse.success(scheduleService.runs(id));
+        return ApiResponse.success(runs);
     }
 
     @PostMapping
