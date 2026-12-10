@@ -6,6 +6,7 @@ import com.huawei.hisi.repository.AgentRepository;
 import com.huawei.hisi.repository.ChainStateRepository;
 import com.huawei.hisi.repository.IssueRepository;
 import com.huawei.hisi.repository.RuntimeRepository;
+import com.huawei.hisi.repository.SessionRepository;
 import com.huawei.hisi.repository.SkillRepository;
 import com.huawei.hisi.repository.WakeupRepository;
 import com.huawei.hisi.service.IssueTransitionService;
@@ -117,7 +118,7 @@ class HiSiChainEngineTest {
         issueTransitionService = mock(IssueTransitionService.class);
         engine = new HiSiChainEngine(chainStateRepository, runtimeRepository, protocolService,
                 issueRepository, issueTransitionService, new AgentRepository(jdbc), new SkillRepository(jdbc),
-                new EchoChainExecutor(), new ObjectMapper(), tempDir.toString());
+                mock(SessionRepository.class), new EchoChainExecutor(), new ObjectMapper(), tempDir.toString());
         gateService = new RuntimeGateService(chainStateRepository, runtimeRepository, issueRepository, new ObjectMapper());
     }
 

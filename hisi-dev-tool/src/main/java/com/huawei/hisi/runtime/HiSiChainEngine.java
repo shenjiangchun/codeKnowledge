@@ -7,6 +7,7 @@ import com.huawei.hisi.repository.AgentRepository;
 import com.huawei.hisi.repository.ChainStateRepository;
 import com.huawei.hisi.repository.IssueRepository;
 import com.huawei.hisi.repository.RuntimeRepository;
+import com.huawei.hisi.repository.SessionRepository;
 import com.huawei.hisi.repository.SkillRepository;
 import com.huawei.hisi.service.IssueTransitionService;
 import com.huawei.hisi.service.RuntimeProtocolService;
@@ -52,6 +53,7 @@ public class HiSiChainEngine {
     private final IssueTransitionService issueTransitionService;
     private final AgentRepository agentRepository;
     private final SkillRepository skillRepository;
+    private final SessionRepository sessionRepository;
     private final ChainExecutor executor;
     private final ObjectMapper objectMapper;
     private final Path workdir;
@@ -61,7 +63,8 @@ public class HiSiChainEngine {
     public HiSiChainEngine(ChainStateRepository chainStateRepository, RuntimeRepository runtimeRepository,
                            RuntimeProtocolService protocolService, IssueRepository issueRepository,
                            IssueTransitionService issueTransitionService, AgentRepository agentRepository,
-                           SkillRepository skillRepository, ChainExecutor executor,
+                           SkillRepository skillRepository, SessionRepository sessionRepository,
+                           ChainExecutor executor,
                            ObjectMapper objectMapper,
                            @Value("${hisi-runtime.workdir:${user.home}/.hisi-devtool/v7-runtime}") String workdir) {
         this.chainStateRepository = chainStateRepository;
@@ -71,6 +74,7 @@ public class HiSiChainEngine {
         this.issueTransitionService = issueTransitionService;
         this.agentRepository = agentRepository;
         this.skillRepository = skillRepository;
+        this.sessionRepository = sessionRepository;
         this.executor = executor;
         this.objectMapper = objectMapper;
         this.workdir = Path.of(workdir);
@@ -94,6 +98,8 @@ public class HiSiChainEngine {
         Map<String, Object> ctx = state == null ? new HashMap<>() : parse(state.stateJson());
         // v7.0 M4.1：agent 绑定的技能随链上下文生效（技能名 → 内容）
         ctx.put("skills", boundSkills(task.agentId()));
+        // v7.0 M4.2：运行时 CLI 会话统一入会话页（每次 run 一条，归属 agent 属主）
+        recordSession(task, issue);
         log.info("[HiSiRuntime] 任务启动 task={} issue={} stage={}", task.id(), issueId, stage);
 
         try {
@@ -226,6 +232,20 @@ public class HiSiChainEngine {
         log.info("[HiSiRuntime] 交付完成 task={} issue={} branch={}", task.id(), task.issueId(), branch);
     }
 
+    /** v7.0 M4.2：运行时 CLI 会话入统一会话页（归属 agent 属主，每次 run 一条）。 */
+    private void recordSession(RuntimeRepository.TaskRow task, TeamIssue issue) {
+        if (task.agentId() == null) {
+            return;
+        }
+        try {
+            agentRepository.findById(task.agentId()).ifPresent(agent ->
+                    sessionRepository.create(agent.owner(), "cli",
+                            issue.title() + "（#" + issue.identifier() + "）", task.id()));
+        } catch (Exception e) {
+            log.warn("[HiSiRuntime] 会话记录失败 task={}: {}", task.id(), e.getMessage());
+        }
+    }
+
     private boolean isFailed(String output) {
         return output == null || output.isBlank() || output.startsWith("FAILED:");
     }
@@ -262,8 +282,7 @@ public class HiSiChainEngine {
     }
 
     /** agent 绑定的技能（team_agent.skills JSON 名单）→ 名字到内容的映射。 */
-    private Map<String, Object> boundSkills(Long agentId) {
-        if (agentId == null) {
+    private Map<String, Object> boundSkills(Long agentId) {        if (agentId == null) {
             return Map.of();
         }
         Optional<AgentRepository.Agent> agent = agentRepository.findById(agentId);

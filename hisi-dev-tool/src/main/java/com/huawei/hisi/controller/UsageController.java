@@ -107,6 +107,52 @@ public class UsageController {
         return rows;
     }
 
+    /** 趋势图（v7.0 M4.3）：按天聚合（人/项目/模型同 summary 口径）。 */
+    @GetMapping("/trend")
+    public ApiResponse<List<Map<String, Object>>> trend(HttpServletRequest request,
+                                                        @org.springframework.web.bind.annotation.RequestParam(defaultValue = "7") int days) {
+        SecurityContext ctx = (SecurityContext) request.getAttribute(SecurityContext.ATTR_NAME);
+        if (ctx == null) {
+            return ApiResponse.<List<Map<String, Object>>>builder().code(401).message("请先登录").build();
+        }
+        String eligibleFilter = "";
+        Long userId = null;
+        if (!ctx.isAdmin()) {
+            userId = userRepository.findByUsername(ctx.username())
+                    .map(UserRepository.UserWithPassword::id).orElse(null);
+            if (userId == null) {
+                return ApiResponse.success(List.of());
+            }
+            eligibleFilter = """
+                     AND t.id IN (
+                        SELECT tt.id FROM team_task tt
+                        LEFT JOIN team_runtime r ON r.id = tt.runtime_id
+                        WHERE r.owner = ?
+                           OR tt.issue_id IN (
+                                SELECT i.id FROM team_issue i
+                                WHERE i.project_id IN (
+                                    SELECT m.project_id FROM sys_project_member m
+                                    WHERE m.user_id = ? AND m.role = 'LEAD' AND m.status = 'APPROVED'))
+                     )
+                    """;
+        }
+        int safeDays = Math.max(1, Math.min(days, 90));
+        String sql = """
+                SELECT date(u.created_at, 'unixepoch', 'localtime') AS day,
+                       COALESCE(SUM(u.in_tokens), 0) AS in_tokens,
+                       COALESCE(SUM(u.out_tokens), 0) AS out_tokens,
+                       COALESCE(SUM(u.duration_ms), 0) AS duration_ms,
+                       COUNT(DISTINCT u.task_id) AS tasks
+                FROM team_task_usage u JOIN team_task t ON t.id = u.task_id
+                WHERE u.created_at >= strftime('%s','now') - ? * 86400 %s
+                GROUP BY day ORDER BY day
+                """.formatted(eligibleFilter);
+        List<Map<String, Object>> rows = userId == null
+                ? jdbc.queryForList(sql, safeDays)
+                : jdbc.queryForList(sql, safeDays, ctx.username(), userId);
+        return ApiResponse.success(rows);
+    }
+
     private Map<String, Object> emptySummary() {
         return Map.of(
                 "total", Map.of("in_tokens", 0, "out_tokens", 0, "duration_ms", 0, "tasks", 0),

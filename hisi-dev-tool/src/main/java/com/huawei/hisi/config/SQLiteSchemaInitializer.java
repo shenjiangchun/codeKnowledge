@@ -625,6 +625,17 @@ public class SQLiteSchemaInitializer {
                 updated_at  INTEGER DEFAULT (strftime('%s','now'))
             )
             """);
+        // v7.0 M4.2：统一会话（平台会话 + 运行时 CLI 会话，仅本人可见）
+        jdbcTemplate.execute("""
+            CREATE TABLE IF NOT EXISTS team_session (
+                id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                owner       TEXT NOT NULL,
+                kind        TEXT NOT NULL,
+                title       TEXT,
+                task_id     INTEGER,
+                created_at  INTEGER DEFAULT (strftime('%s','now'))
+            )
+            """);
         log.info("[SQLite] Created team_issue / label / column_def / property / event / relation / comment / attachment / saved_view / debt_map / notification / delivery / runtime / task / agent tables");
 
         // Task 75: Project grouping by appId
