@@ -38,13 +38,16 @@ public class WebhookService {
     private final WebhookRepository webhookRepository;
     private final IssueRepository issueRepository;
     private final WakeupService wakeupService;
+    private final NotificationService notificationService;
     private final ObjectMapper objectMapper;
 
     public WebhookService(WebhookRepository webhookRepository, IssueRepository issueRepository,
-                          WakeupService wakeupService, ObjectMapper objectMapper) {
+                          WakeupService wakeupService, NotificationService notificationService,
+                          ObjectMapper objectMapper) {
         this.webhookRepository = webhookRepository;
         this.issueRepository = issueRepository;
         this.wakeupService = wakeupService;
+        this.notificationService = notificationService;
         this.objectMapper = objectMapper;
     }
 
@@ -132,6 +135,11 @@ public class WebhookService {
         }
         issueRepository.recordEvent(issue.get().id(), null, "webhook", issue.get().status(), targetStatus);
         wakeupService.onStatusChanged(issue.get().id(), targetStatus);
+        // MR 创建 → in_review：通知项目负责人与管理员评审（MR_PENDING，M1.8 四类事件之一）
+        if ("opened".equals(state)) {
+            notificationService.notifyDecisionMakers(issue.get().projectId(), NotificationService.TYPE_MR_PENDING,
+                    issue.get().id(), null, "MR 已创建：issue #" + identifier + "「" + issue.get().title() + "」待评审");
+        }
         log.info("[Webhook] MR {} → issue={} 置 {}（#{}）", state, issue.get().id(), targetStatus, identifier);
         return new Outcome(Result.OK, issue.get().id(), "MR " + state + " → " + targetStatus);
     }

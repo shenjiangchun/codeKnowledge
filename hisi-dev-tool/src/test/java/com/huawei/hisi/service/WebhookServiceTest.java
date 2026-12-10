@@ -23,6 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -40,6 +41,7 @@ class WebhookServiceTest {
     private WebhookRepository webhookRepository;
     private IssueRepository issueRepository;
     private WakeupService wakeupService;
+    private NotificationService notificationService;
     private WebhookService service;
 
     @BeforeEach
@@ -66,7 +68,9 @@ class WebhookServiceTest {
         webhookRepository = new WebhookRepository(jdbc);
         issueRepository = mock(IssueRepository.class);
         wakeupService = mock(WakeupService.class);
-        service = new WebhookService(webhookRepository, issueRepository, wakeupService, new ObjectMapper());
+        notificationService = mock(NotificationService.class);
+        service = new WebhookService(webhookRepository, issueRepository, wakeupService,
+                notificationService, new ObjectMapper());
     }
 
     private static byte[] payload(String title, String state) {
@@ -111,7 +115,7 @@ class WebhookServiceTest {
     }
 
     @Test
-    @DisplayName("MR 创建 → in_review；状态事件与时间线落库")
+    @DisplayName("MR 创建 → in_review；状态事件与时间线落库 + MR_PENDING 通知")
     void openedTransitions() throws Exception {
         webhookRepository.create("p1", SECRET, "merge_request");
         when(issueRepository.findByProjectAndIdentifier("p1", 3)).thenReturn(Optional.of(issue("todo")));
@@ -123,6 +127,8 @@ class WebhookServiceTest {
         assertEquals(42L, outcome.issueId());
         verify(issueRepository).setStatus(42L, 5, "in_review");
         verify(wakeupService).onStatusChanged(42L, "in_review");
+        verify(notificationService).notifyDecisionMakers(eq("p1"), eq(NotificationService.TYPE_MR_PENDING),
+                eq(42L), any(), anyString());
     }
 
     @Test
