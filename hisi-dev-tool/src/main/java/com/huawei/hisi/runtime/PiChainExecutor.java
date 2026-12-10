@@ -37,6 +37,12 @@ public class PiChainExecutor implements ChainExecutor {
     private String promptFor(String stage, ChainContext ctx) {
         Map<String, Object> state = ctx.state();
         String base = "你是修复流水线里的执行 agent。issue：\"" + ctx.title() + "\"（#" + ctx.issueId() + "）。";
+        if (state.get("skills") instanceof Map<?, ?> skills && !skills.isEmpty()) {
+            base += "\n本 agent 绑定的技能（按技能约束执行）：";
+            for (Map.Entry<?, ?> entry : skills.entrySet()) {
+                base += "\n## " + entry.getKey() + "\n" + entry.getValue();
+            }
+        }
         return switch (stage) {
             case "plan" -> base + (state.get("feedback") == null ? ""
                     : "\n上一版方案被驳回，原因：" + state.get("feedback"))

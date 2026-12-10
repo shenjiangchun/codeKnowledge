@@ -3,9 +3,11 @@ package com.huawei.hisi.runtime;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.huawei.hisi.model.TeamIssue;
+import com.huawei.hisi.repository.AgentRepository;
 import com.huawei.hisi.repository.ChainStateRepository;
 import com.huawei.hisi.repository.IssueRepository;
 import com.huawei.hisi.repository.RuntimeRepository;
+import com.huawei.hisi.repository.SkillRepository;
 import com.huawei.hisi.service.IssueTransitionService;
 import com.huawei.hisi.service.RuntimeProtocolService;
 import lombok.extern.slf4j.Slf4j;
@@ -15,7 +17,9 @@ import org.springframework.stereotype.Service;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
@@ -46,6 +50,8 @@ public class HiSiChainEngine {
     private final RuntimeProtocolService protocolService;
     private final IssueRepository issueRepository;
     private final IssueTransitionService issueTransitionService;
+    private final AgentRepository agentRepository;
+    private final SkillRepository skillRepository;
     private final ChainExecutor executor;
     private final ObjectMapper objectMapper;
     private final Path workdir;
@@ -54,7 +60,8 @@ public class HiSiChainEngine {
 
     public HiSiChainEngine(ChainStateRepository chainStateRepository, RuntimeRepository runtimeRepository,
                            RuntimeProtocolService protocolService, IssueRepository issueRepository,
-                           IssueTransitionService issueTransitionService, ChainExecutor executor,
+                           IssueTransitionService issueTransitionService, AgentRepository agentRepository,
+                           SkillRepository skillRepository, ChainExecutor executor,
                            ObjectMapper objectMapper,
                            @Value("${hisi-runtime.workdir:${user.home}/.hisi-devtool/v7-runtime}") String workdir) {
         this.chainStateRepository = chainStateRepository;
@@ -62,6 +69,8 @@ public class HiSiChainEngine {
         this.protocolService = protocolService;
         this.issueRepository = issueRepository;
         this.issueTransitionService = issueTransitionService;
+        this.agentRepository = agentRepository;
+        this.skillRepository = skillRepository;
         this.executor = executor;
         this.objectMapper = objectMapper;
         this.workdir = Path.of(workdir);
@@ -83,6 +92,8 @@ public class HiSiChainEngine {
         ChainStateRepository.ChainState state = chainStateRepository.findByIssue(issueId).orElse(null);
         String stage = state == null ? STAGE_EVIDENCE : state.stage();
         Map<String, Object> ctx = state == null ? new HashMap<>() : parse(state.stateJson());
+        // v7.0 M4.1：agent 绑定的技能随链上下文生效（技能名 → 内容）
+        ctx.put("skills", boundSkills(task.agentId()));
         log.info("[HiSiRuntime] 任务启动 task={} issue={} stage={}", task.id(), issueId, stage);
 
         try {
@@ -247,6 +258,29 @@ public class HiSiChainEngine {
             return objectMapper.readValue(json, new TypeReference<HashMap<String, Object>>() {});
         } catch (Exception e) {
             return new HashMap<>();
+        }
+    }
+
+    /** agent 绑定的技能（team_agent.skills JSON 名单）→ 名字到内容的映射。 */
+    private Map<String, Object> boundSkills(Long agentId) {
+        if (agentId == null) {
+            return Map.of();
+        }
+        Optional<AgentRepository.Agent> agent = agentRepository.findById(agentId);
+        if (agent.isEmpty() || agent.get().skills() == null) {
+            return Map.of();
+        }
+        try {
+            List<String> names = objectMapper.readValue(agent.get().skills(), new TypeReference<List<String>>() {});
+            Map<String, Object> skills = new HashMap<>();
+            for (String name : names) {
+                skillRepository.findByName(name)
+                        .ifPresent(s -> skills.put(s.name(), s.content() == null ? "" : s.content()));
+            }
+            return skills;
+        } catch (Exception e) {
+            log.warn("[HiSiRuntime] 技能名单解析失败 agent={}: {}", agentId, e.getMessage());
+            return Map.of();
         }
     }
 

@@ -12,7 +12,7 @@ public class EchoChainExecutor implements ChainExecutor {
     public String produce(String stage, ChainContext ctx) {
         Map<String, Object> state = ctx.state();
         return switch (stage) {
-            case "plan" -> (state.get("feedback") == null ? "演示方案 v1" : "演示方案 v2（回应驳回）")
+            case "plan" -> skillNote(ctx) + (state.get("feedback") == null ? "演示方案 v1" : "演示方案 v2（回应驳回）")
                     + "：定位根因并修复\n- 定位：示例\n- 修复：示例";
             case "spec" -> "Spec：实现规格正文（演示）";
             case "tasks" -> "任务：1) 改代码 2) 补测试 3) 跑 E2E";
@@ -21,6 +21,15 @@ public class EchoChainExecutor implements ChainExecutor {
             case "answer" -> "追问答复：按已确认方案补充说明（演示）";
             default -> "（演示产物）";
         };
+    }
+
+    /** 技能绑定生效的可见标记（E2E 断言点）。 */
+    private String skillNote(ChainContext ctx) {
+        Object skills = ctx.state().get("skills");
+        if (skills instanceof Map<?, ?> map && !map.isEmpty()) {
+            return "（绑定技能：" + String.join(", ", map.keySet().stream().map(String::valueOf).toList()) + "）";
+        }
+        return "";
     }
 
     /** FLAKY 注入：前两轮失败、第三轮成功（≤3 轮约束的真机验证点）。 */

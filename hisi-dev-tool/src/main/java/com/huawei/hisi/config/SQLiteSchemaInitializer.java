@@ -612,6 +612,19 @@ public class SQLiteSchemaInitializer {
                 updated_at       INTEGER DEFAULT (strftime('%s','now'))
             )
             """);
+        // v7.0 M4.1：团队技能库（agent 经 team_agent.skills JSON 绑定技能名）
+        jdbcTemplate.execute("""
+            CREATE TABLE IF NOT EXISTS team_skill (
+                id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                name        TEXT NOT NULL UNIQUE,
+                description TEXT,
+                content     TEXT,
+                version     INTEGER NOT NULL DEFAULT 1,
+                created_by  TEXT,
+                created_at  INTEGER DEFAULT (strftime('%s','now')),
+                updated_at  INTEGER DEFAULT (strftime('%s','now'))
+            )
+            """);
         log.info("[SQLite] Created team_issue / label / column_def / property / event / relation / comment / attachment / saved_view / debt_map / notification / delivery / runtime / task / agent tables");
 
         // Task 75: Project grouping by appId

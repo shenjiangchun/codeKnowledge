@@ -6,6 +6,7 @@ import com.huawei.hisi.repository.AgentRepository;
 import com.huawei.hisi.repository.ChainStateRepository;
 import com.huawei.hisi.repository.IssueRepository;
 import com.huawei.hisi.repository.RuntimeRepository;
+import com.huawei.hisi.repository.SkillRepository;
 import com.huawei.hisi.repository.WakeupRepository;
 import com.huawei.hisi.service.IssueTransitionService;
 import com.huawei.hisi.service.RuntimeProtocolService;
@@ -97,6 +98,13 @@ class HiSiChainEngineTest {
                     agent_id INTEGER, stage TEXT NOT NULL, state_json TEXT NOT NULL DEFAULT '{}',
                     gate_posted_at INTEGER, last_reminded_at INTEGER,
                     updated_at INTEGER DEFAULT (strftime('%s','now')))
+                """,
+                """
+                CREATE TABLE team_skill (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE,
+                    description TEXT, content TEXT, version INTEGER NOT NULL DEFAULT 1,
+                    created_by TEXT, created_at INTEGER DEFAULT (strftime('%s','now')),
+                    updated_at INTEGER DEFAULT (strftime('%s','now')))
                 """)) {
             jdbc.execute(ddl);
         }
@@ -108,8 +116,8 @@ class HiSiChainEngineTest {
         issueRepository = mock(IssueRepository.class);
         issueTransitionService = mock(IssueTransitionService.class);
         engine = new HiSiChainEngine(chainStateRepository, runtimeRepository, protocolService,
-                issueRepository, issueTransitionService, new EchoChainExecutor(), new ObjectMapper(),
-                tempDir.toString());
+                issueRepository, issueTransitionService, new AgentRepository(jdbc), new SkillRepository(jdbc),
+                new EchoChainExecutor(), new ObjectMapper(), tempDir.toString());
         gateService = new RuntimeGateService(chainStateRepository, runtimeRepository, issueRepository, new ObjectMapper());
     }
 
@@ -237,5 +245,23 @@ class HiSiChainEngineTest {
         runTask(task.id());
         assertEquals(RuntimeRepository.STATUS_FAILED, taskStatus(task.id()));
         assertEquals("任务未绑定 issue", runtimeRepository.findTaskById(task.id()).orElseThrow().failureReason());
+    }
+
+    @Test
+    @DisplayName("技能绑定生效（v7.0 M4.1）：agent 绑定技能后方案产物带技能标记")
+    void boundSkillsSurface() {
+        new SkillRepository(jdbc).create("code-review", "评审规范", "审查要点内容", "root");
+        new AgentRepository(jdbc).create("root", "skilled", null, null, "[\"code-review\"]",
+                AgentRepository.ACCESS_TEAM, null, 1);
+        // 任务 agentId=1（上面创建的 agent）
+        when(issueRepository.findById(6L)).thenReturn(Optional.of(issue(6L, "技能验证")));
+        RuntimeRepository.TaskRow task = runtimeRepository.createTask(1L, 6L, null);
+        runTask(task.id());
+
+        ChainStateRepository.ChainState state = chainStateRepository.findByIssue(6L).orElseThrow();
+        assertEquals(HiSiChainEngine.STAGE_GATE, state.stage());
+        assertTrue(state.stateJson().contains("code-review"), "绑定技能名入现场");
+        verify(issueRepository).addComment(eq(6L), eq("runtime"),
+                org.mockito.ArgumentMatchers.contains("绑定技能：code-review"));
     }
 }
