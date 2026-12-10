@@ -32,7 +32,7 @@
 - [x] 2.5 唤醒规则：条件清单照 agent-runtime spec（8 类）+ 周期扫描 + 上限 32；成员评论触发新 run 不与唤醒叠加；平台级定时自动化（一次性/周期，可暂停/删除）。验收：每类条件至少一个 E2E；定时任务触发一次 E2E（API E2E 23/23 + 定时 15/15）
 - [x] 2.6 webhook 触发：CodeHub MR 创建/合并 → issue 状态推进；签名校验。验收：模拟件 E2E（16/16：签名 403/幂等/opened→in_review/merged→done+mr_ci 唤醒/停用 404）
 - [x] 2.7 六 CLI 适配：pi（复用 PiFlowClient，one-shot 清单）、claude（本机已装，真机跑通 1 任务）、codex、dsh（上游 deepseek-ai/dsh stdio JSONL，先验证可获得性）、codearts/deveco（OpenCode 家族共用适配器 + 参数差异表）；缺真实 CLI 的适配器挂起并记录。验收：每个已装 CLI 真机跑通一个任务（claude ✓ 22s "ok"；codex/dsh/codearts/deveco 本机未装 → 适配器+夹具测试就绪，真机挂起待资源；pi 复用既有 PiFlowClient 真机验证）
-- [ ] 2.8 agent 的 issue MCP 工具：issue_get/issue_comment/issue_set_status/issue_wakeup/run_log，带任务令牌，平台校验运行-issue 绑定。验收：越权调用被拒
+- [x] 2.8 agent 的 issue MCP 工具：issue_get/issue_comment/issue_set_status/issue_wakeup/run_log，带任务令牌，平台校验运行-issue 绑定。验收：越权调用被拒（E2E 13/13：无令牌 401/跨任务令牌 401/跨 issue 403/五工具全链）
 - [ ] 2.9 HiSi 运行时（runtime-sdd）：认领→取证→方案→人工门（多 run）→Spec→任务→开发（≤3 轮）→测试/E2E→交付；现场落盘与恢复；安装包 + 托盘 + 版本提醒。验收：全链 E2E（含驳回/追问/离线重连）
 - [ ] 2.10 平台内置运行时（root 可选）。验收：root 触发可选平台运行时
 - [ ] 2.11 M2 验收：spec 场景全过 + 行为对照（本地 multica 同场景比对）+ **v6/v7 快照对比报告**交用户
