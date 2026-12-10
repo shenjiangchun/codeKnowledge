@@ -1,0 +1,123 @@
+package com.huawei.hisi.service;
+
+import com.huawei.hisi.model.User;
+import com.huawei.hisi.repository.ProjectRepository;
+import com.huawei.hisi.repository.UserRepository;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.RowMapper;
+import org.springframework.jdbc.support.GeneratedKeyHolder;
+import org.springframework.jdbc.support.KeyHolder;
+import org.springframework.stereotype.Service;
+
+import java.sql.PreparedStatement;
+import java.sql.Statement;
+import java.util.List;
+
+/**
+ * 站内收件箱（v7.0 M1.8）：四类事件（待我决策/指派给我/运行失败/MR 待评审）+ @提及。
+ * WeLink/邮件推送经 integrations 渠道（1.9）从同一事件源出。
+ */
+@Slf4j
+@Service
+public class NotificationService {
+
+    public static final String TYPE_DECISION_PENDING = "DECISION_PENDING";
+    public static final String TYPE_ASSIGNED = "ASSIGNED";
+    public static final String TYPE_RUN_FAILED = "RUN_FAILED";
+    public static final String TYPE_MR_PENDING = "MR_PENDING";
+    public static final String TYPE_MENTION = "MENTION";
+
+    private final JdbcTemplate jdbc;
+    private final UserRepository userRepository;
+    private final ProjectRepository projectRepository;
+
+    public NotificationService(JdbcTemplate jdbc, UserRepository userRepository,
+                               ProjectRepository projectRepository) {
+        this.jdbc = jdbc;
+        this.userRepository = userRepository;
+        this.projectRepository = projectRepository;
+    }
+
+    public record Notification(Long id, Long userId, String type, Long issueId, Long taskId,
+                               String body, Long readAt, Long createdAt) {}
+
+    private static final RowMapper<Notification> ROW_MAPPER = (rs, rowNum) ->
+            new Notification(rs.getLong("id"), rs.getLong("user_id"), rs.getString("type"),
+                    rs.getLong("issue_id") == 0 ? null : rs.getLong("issue_id"),
+                    rs.getLong("task_id") == 0 ? null : rs.getLong("task_id"),
+                    rs.getString("body"), rs.getLong("read_at") == 0 ? null : rs.getLong("read_at"),
+                    rs.getLong("created_at"));
+
+    public void notify(Long userId, String type, Long issueId, Long taskId, String body) {
+        if (userId == null) {
+            return;
+        }
+        KeyHolder keyHolder = new GeneratedKeyHolder();
+        jdbc.update(con -> {
+            PreparedStatement ps = con.prepareStatement("""
+                    INSERT INTO team_notification (user_id, type, issue_id, task_id, body)
+                    VALUES (?, ?, ?, ?, ?)
+                    """, Statement.RETURN_GENERATED_KEYS);
+            ps.setLong(1, userId);
+            ps.setString(2, type);
+            if (issueId == null) {
+                ps.setNull(3, java.sql.Types.INTEGER);
+            } else {
+                ps.setLong(3, issueId);
+            }
+            if (taskId == null) {
+                ps.setNull(4, java.sql.Types.INTEGER);
+            } else {
+                ps.setLong(4, taskId);
+            }
+            ps.setString(5, body);
+            return ps;
+        }, keyHolder);
+    }
+
+    /** 项目负责人 + 全局管理员（待我决策/运行失败等面向裁决者的通知）。 */
+    public void notifyDecisionMakers(String projectId, String type, Long issueId, Long taskId, String body) {
+        if (projectId != null) {
+            for (var member : projectRepository.listMembers(projectId)) {
+                if (ProjectRepository.ROLE_LEAD.equals(member.role())) {
+                    notify(member.userId(), type, issueId, taskId, body);
+                }
+            }
+        }
+        for (User admin : userRepository.findAll()) {
+            if ("ADMIN".equals(admin.role())) {
+                notify(admin.id(), type, issueId, taskId, body);
+            }
+        }
+    }
+
+    public List<Notification> listMine(Long userId) {
+        return jdbc.query("""
+                SELECT id, user_id, type, issue_id, task_id, body, read_at, created_at
+                FROM team_notification WHERE user_id = ? ORDER BY id DESC LIMIT 200
+                """, ROW_MAPPER, userId);
+    }
+
+    public long unreadCount(Long userId) {
+        Long count = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM team_notification WHERE user_id = ? AND read_at IS NULL",
+                Long.class, userId);
+        return count == null ? 0 : count;
+    }
+
+    public boolean markRead(Long userId, Long notificationId) {
+        int rows = jdbc.update("""
+                UPDATE team_notification SET read_at = strftime('%s','now')
+                WHERE id = ? AND user_id = ? AND read_at IS NULL
+                """, notificationId, userId);
+        return rows > 0;
+    }
+
+    public int markAllRead(Long userId) {
+        return jdbc.update("""
+                UPDATE team_notification SET read_at = strftime('%s','now')
+                WHERE user_id = ? AND read_at IS NULL
+                """, userId);
+    }
+}

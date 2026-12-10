@@ -94,6 +94,12 @@ public class AdminOnlyInterceptor implements HandlerInterceptor {
             return true;
         }
 
+        // v7.0 M1.8：收件箱（/api/team/inbox/**）写操作（已读）登录即可进入，
+        // 由 InboxController 按 owner 隔离裁决
+        if (uri.startsWith("/api/team/inbox")) {
+            return true;
+        }
+
         // v7.0 M1：邀请制建号（POST /api/users）登录即可进入，
         // 由 UserController 按 ADMIN / 项目负责人（仅可绑定自己负责的项目）双角色裁决
         if ("/api/users".equals(uri) && "POST".equals(method)) {

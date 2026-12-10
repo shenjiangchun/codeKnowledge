@@ -433,7 +433,21 @@ public class SQLiteSchemaInitializer {
                 created_at       INTEGER DEFAULT (strftime('%s','now'))
             )
             """);
-        log.info("[SQLite] Created team_issue / label / column_def / property / event / relation / comment / attachment / saved_view / debt_map tables");
+        // v7.0 M1.8：站内收件箱（四类事件 + @提及；WeLink/邮件推送经 integrations 渠道，见 1.9）
+        jdbcTemplate.execute("""
+            CREATE TABLE IF NOT EXISTS team_notification (
+                id         INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id    INTEGER NOT NULL,
+                type       TEXT NOT NULL,
+                issue_id   INTEGER,
+                task_id    INTEGER,
+                body       TEXT,
+                read_at    INTEGER,
+                created_at INTEGER DEFAULT (strftime('%s','now'))
+            )
+            """);
+        jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_team_notification_user ON team_notification(user_id, read_at)");
+        log.info("[SQLite] Created team_issue / label / column_def / property / event / relation / comment / attachment / saved_view / debt_map / notification tables");
 
         // Task 75: Project grouping by appId
         jdbcTemplate.execute("""

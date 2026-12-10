@@ -10,6 +10,7 @@ import com.huawei.hisi.repository.ProjectRepository;
 import com.huawei.hisi.repository.UserRepository;
 import com.huawei.hisi.repository.UserRepository.UserWithPassword;
 import com.huawei.hisi.service.AttachmentService;
+import com.huawei.hisi.service.NotificationService;
 import com.huawei.hisi.service.ProjectAccessService;
 import jakarta.servlet.http.HttpServletRequest;
 import org.junit.jupiter.api.BeforeEach;
@@ -51,7 +52,7 @@ class IssueControllerTest {
         userRepository = mock(UserRepository.class);
         accessService = mock(ProjectAccessService.class);
         attachmentService = mock(AttachmentService.class);
-        controller = new IssueController(issueRepository, projectRepository, userRepository, accessService, attachmentService);
+        controller = new IssueController(issueRepository, projectRepository, userRepository, accessService, attachmentService, mock(NotificationService.class));
         request = mock(HttpServletRequest.class);
         allowAccess();
     }

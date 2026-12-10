@@ -256,6 +256,15 @@ const routes: RouteRecordRaw[] = [
       title: '技术债看板'
     }
   },
+  {
+    // 站内收件箱（v7.0 M1.8）：四类事件 + @提及
+    path: '/team/inbox',
+    name: 'Inbox',
+    component: () => import('@/views/team/InboxView.vue'),
+    meta: {
+      title: '收件箱'
+    }
+  },
 ]
 
 const router = createRouter({

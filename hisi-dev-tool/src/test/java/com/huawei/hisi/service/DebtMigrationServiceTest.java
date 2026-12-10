@@ -3,6 +3,7 @@ package com.huawei.hisi.service;
 import com.huawei.hisi.model.Project;
 import com.huawei.hisi.repository.IssueRepository;
 import com.huawei.hisi.repository.ProjectRepository;
+import com.huawei.hisi.repository.UserRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -30,7 +31,7 @@ class DebtMigrationServiceTest {
         dataSource.setDriverClassName("org.sqlite.JDBC");
         jdbc = new JdbcTemplate(dataSource);
         for (String ddl : List.of(
-                "CREATE TABLE sys_user (id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT, password TEXT, role TEXT)",
+                "CREATE TABLE sys_user (id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT, password TEXT, role TEXT, status TEXT DEFAULT 'ACTIVE', created_at INTEGER DEFAULT (strftime('%s','now')), updated_at INTEGER DEFAULT (strftime('%s','now')))",
                 """
                 CREATE TABLE sys_project (
                     id TEXT PRIMARY KEY, name TEXT NOT NULL, codehub_url TEXT,
@@ -76,10 +77,16 @@ class DebtMigrationServiceTest {
                     debt_id INTEGER PRIMARY KEY, issue_id INTEGER NOT NULL,
                     issue_identifier INTEGER NOT NULL, project_path TEXT,
                     created_at INTEGER DEFAULT (strftime('%s','now')))
+                """,
+                """
+                CREATE TABLE team_notification (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL,
+                    type TEXT NOT NULL, issue_id INTEGER, task_id INTEGER, body TEXT,
+                    read_at INTEGER, created_at INTEGER DEFAULT (strftime('%s','now')))
                 """)) {
             jdbc.execute(ddl);
         }
-        service = new DebtMigrationService(jdbc, new IssueRepository(jdbc), new ProjectRepository(jdbc));
+        service = new DebtMigrationService(jdbc, new IssueRepository(jdbc), new ProjectRepository(jdbc), new NotificationService(jdbc, new UserRepository(jdbc), new ProjectRepository(jdbc)));
     }
 
     private void seedItem(String key, String source, String path, String severity, String status) {

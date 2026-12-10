@@ -32,12 +32,14 @@ public class DebtMigrationService implements ApplicationRunner {
     private final JdbcTemplate jdbc;
     private final IssueRepository issueRepository;
     private final ProjectRepository projectRepository;
+    private final NotificationService notificationService;
 
     public DebtMigrationService(JdbcTemplate jdbc, IssueRepository issueRepository,
-                                ProjectRepository projectRepository) {
+                                ProjectRepository projectRepository, NotificationService notificationService) {
         this.jdbc = jdbc;
         this.issueRepository = issueRepository;
         this.projectRepository = projectRepository;
+        this.notificationService = notificationService;
     }
 
     @Override
@@ -91,6 +93,11 @@ public class DebtMigrationService implements ApplicationRunner {
                 INSERT INTO team_debt_issue_map (debt_id, issue_id, issue_identifier, project_path)
                 VALUES (?, ?, ?, ?)
                 """, row.id(), issue.id(), issue.identifier(), row.projectPath());
+        // v7.0 M1.8：历史 FAILED（修复运行失败）→ 通知裁决者重新派发
+        if ("FAILED".equals(row.status())) {
+            notificationService.notifyDecisionMakers(projectId, NotificationService.TYPE_RUN_FAILED,
+                    issue.id(), null, "技术债「" + row.title() + "」历史修复失败，待重新派发");
+        }
     }
 
     private boolean isMapped(Long debtId) {

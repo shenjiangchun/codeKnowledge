@@ -8,6 +8,7 @@ import com.huawei.hisi.repository.IssueRepository;
 import com.huawei.hisi.repository.ProjectRepository;
 import com.huawei.hisi.repository.UserRepository;
 import com.huawei.hisi.service.AttachmentService;
+import com.huawei.hisi.service.NotificationService;
 import com.huawei.hisi.service.ProjectAccessService;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.RequiredArgsConstructor;
@@ -40,6 +41,7 @@ public class IssueController {
     private final UserRepository userRepository;
     private final ProjectAccessService accessService;
     private final AttachmentService attachmentService;
+    private final NotificationService notificationService;
 
     /** 项目可见性裁决：非成员访问私有项目一律 404/403，不泄露存在性。 */
     private ApiResponse<Void> gate(HttpServletRequest request, String projectId) {
@@ -227,6 +229,11 @@ public class IssueController {
         if ("done".equals(status)) {
             emitDependencyResolvedEvents(issueId);
         }
+        // v7.0 M1.8：技术债进入 in_review（待确认/待决策）→ 通知项目负责人与管理员
+        if ("in_review".equals(status) && "debt".equals(issue.type())) {
+            notificationService.notifyDecisionMakers(projectId, NotificationService.TYPE_DECISION_PENDING,
+                    issueId, null, "技术债「" + issue.title() + "」等待确认/决策");
+        }
         return ApiResponse.success(issueRepository.findById(issueId).orElse(issue));
     }
 
@@ -266,6 +273,12 @@ public class IssueController {
         issueRepository.setAssignee(issueId, ctx.username(), assigneeId);
         issueRepository.recordEvent(issueId, ctx.username(), "assigned",
                 String.valueOf(found.get().assigneeId()), String.valueOf(assigneeId));
+        // v7.0 M1.8：指派给我
+        Long operatorId = userIdOf(ctx);
+        if (assigneeId != null && !assigneeId.equals(operatorId)) {
+            notificationService.notify(assigneeId, NotificationService.TYPE_ASSIGNED,
+                    issueId, null, "issue #" + found.get().identifier() + "「" + found.get().title() + "」已指派给你");
+        }
         return ApiResponse.success(issueRepository.findById(issueId).orElseThrow());
     }
 
@@ -555,7 +568,21 @@ public class IssueController {
         if (text == null || text.isBlank()) {
             return ApiResponse.<IssueRepository.Comment>builder().code(400).message("评论内容不能为空").build();
         }
-        return ApiResponse.success(issueRepository.addComment(issueId, ctx == null ? null : ctx.username(), text));
+        IssueRepository.Comment comment = issueRepository.addComment(issueId,
+                ctx == null ? null : ctx.username(), text);
+        // v7.0 M1.8：@提及 → 被提及者收件箱（本人提及自己除外）
+        java.util.regex.Matcher matcher = java.util.regex.Pattern.compile("@([a-zA-Z0-9_]{2,32})").matcher(text);
+        String author = ctx == null ? null : ctx.username();
+        while (matcher.find()) {
+            String mentioned = matcher.group(1);
+            if (mentioned.equals(author)) {
+                continue;
+            }
+            userRepository.findByUsername(mentioned).ifPresent(u ->
+                    notificationService.notify(u.id(), NotificationService.TYPE_MENTION,
+                            issueId, null, author + " 在评论中提及了你"));
+        }
+        return ApiResponse.success(comment);
     }
 
     /** 编辑评论（revision 防覆盖，409）：仅评论作者或负责人/管理员。 */
