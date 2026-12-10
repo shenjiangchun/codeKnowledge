@@ -6,21 +6,51 @@
         <el-select v-model="projectId" style="width: 280px" filterable placeholder="选择项目" @change="reload">
           <el-option v-for="p in projects" :key="p.id" :label="`${p.name} (${p.id.slice(0, 8)}…)`" :value="p.id" />
         </el-select>
-        <el-select v-model="statusFilter" style="width: 140px" clearable placeholder="状态筛选" @change="loadIssues">
-          <el-option v-for="s in statuses" :key="s.value" :label="s.label" :value="s.value" />
-        </el-select>
+        <el-radio-group v-model="viewMode" size="small">
+          <el-radio-button value="list">列表</el-radio-button>
+          <el-radio-button value="board">看板</el-radio-button>
+          <el-radio-button value="table">表格</el-radio-button>
+        </el-radio-group>
         <el-button type="primary" :disabled="!projectId" @click="openCreate">新建 Issue</el-button>
         <el-button :disabled="!projectId || !isPrivileged" @click="openColumns">自定义列</el-button>
       </div>
     </div>
 
-    <el-table :data="issues" v-loading="loading" border stripe>
+    <div class="filter-bar">
+      <el-select v-model="filters.status" style="width: 130px" clearable placeholder="状态" @change="loadIssues">
+        <el-option v-for="s in statuses" :key="s.value" :label="s.label" :value="s.value" />
+      </el-select>
+      <el-select v-model="filters.priority" style="width: 110px" clearable placeholder="优先级" @change="loadIssues">
+        <el-option v-for="p in priorities" :key="p" :label="p" :value="p" />
+      </el-select>
+      <el-select v-model="filters.labelId" style="width: 130px" clearable placeholder="标签" @change="loadIssues">
+        <el-option v-for="l in projectLabels" :key="String(l.id)" :label="l.name" :value="String(l.id)" />
+      </el-select>
+      <el-input v-model="filters.assigneeId" placeholder="负责人 ID" style="width: 110px" clearable @change="loadIssues" />
+      <el-input v-model="filters.source" placeholder="来源" style="width: 110px" clearable @change="loadIssues" />
+      <el-button size="small" @click="openSaveView">保存视图</el-button>
+      <el-dropdown v-if="savedViews.length" @command="applySavedView">
+        <el-button size="small">我的视图 ▾</el-button>
+        <template #dropdown>
+          <el-dropdown-menu>
+            <el-dropdown-item v-for="v in savedViews" :key="String(v.id)" :command="v">
+              {{ v.name }}
+              <el-button size="small" text type="danger" @click.stop="handleDeleteView(v)">删</el-button>
+            </el-dropdown-item>
+          </el-dropdown-menu>
+        </template>
+      </el-dropdown>
+    </div>
+
+    <!-- 列表 / 表格 -->
+    <el-table v-if="viewMode !== 'board'" :data="issues" v-loading="loading" border stripe>
       <el-table-column prop="identifier" label="#" width="70" />
       <el-table-column prop="title" label="标题" min-width="220">
         <template #default="{ row }">
           <el-link type="primary" @click="openDetail(row)">{{ row.title }}</el-link>
         </template>
       </el-table-column>
+      <el-table-column v-if="viewMode === 'table'" prop="description" label="描述" min-width="180" show-overflow-tooltip />
       <el-table-column label="状态" width="130">
         <template #default="{ row }">
           <el-tag :type="statusTagType(row.status)" size="small">{{ statusLabel(row.status) }}</el-tag>
@@ -40,7 +70,40 @@
         </template>
       </el-table-column>
       <el-table-column prop="reporter" label="创建人" width="100" />
+      <el-table-column v-if="viewMode === 'table'" label="创建时间" width="160">
+        <template #default="{ row }">{{ formatTime(row.createdAt) }}</template>
+      </el-table-column>
     </el-table>
+
+    <!-- 看板 -->
+    <div v-else class="board" v-loading="loading">
+      <div v-for="s in statuses" :key="s.value" class="board-col">
+        <div class="board-col-head">
+          {{ s.label }}
+          <el-tag size="small" type="info">{{ issuesOf(s.value).length }}</el-tag>
+        </div>
+        <div v-for="row in issuesOf(s.value)" :key="row.id" class="board-card" @click="openDetail(row)">
+          <div class="board-card-title">#{{ row.identifier }} {{ row.title }}</div>
+          <div class="board-card-meta">
+            <el-tag :type="priorityTagType(row.priority)" size="small">{{ row.priority }}</el-tag>
+            <span class="muted">{{ row.assigneeName ?? '未指派' }}</span>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 保存视图 -->
+    <el-dialog v-model="saveViewVisible" title="保存视图" width="420px" :close-on-click-modal="false">
+      <el-form label-position="top">
+        <el-form-item label="视图名">
+          <el-input v-model="saveViewName" placeholder="如：我的待办" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="saveViewVisible = false">取消</el-button>
+        <el-button type="primary" :loading="savingView" @click="handleSaveView">保存</el-button>
+      </template>
+    </el-dialog>
 
     <!-- 新建 Issue -->
     <el-dialog v-model="createVisible" title="新建 Issue" width="520px" :close-on-click-modal="false">
@@ -173,7 +236,7 @@
 <script setup lang="ts">
 import { ref, reactive, computed, onMounted } from 'vue'
 import { ElMessage } from 'element-plus'
-import { issueApi, type TeamIssue, type ColumnDef, type IssueRelation, type IssueComment, type IssueAttachment } from '@/api/issue'
+import { issueApi, viewApi, type TeamIssue, type ColumnDef, type IssueRelation, type IssueComment, type IssueAttachment, type TeamLabel, type SavedView } from '@/api/issue'
 import { teamApi, type TeamProject } from '@/api/team'
 import { useAuthStore } from '@/stores/auth'
 
@@ -191,9 +254,15 @@ const priorities = ['low', 'medium', 'high', 'urgent']
 
 const projects = ref<TeamProject[]>([])
 const projectId = ref('')
-const statusFilter = ref('')
+const viewMode = ref<'list' | 'board' | 'table'>('list')
+const filters = reactive({ status: '', priority: '', assigneeId: '', labelId: '', source: '' })
 const issues = ref<TeamIssue[]>([])
 const loading = ref(false)
+const projectLabels = ref<TeamLabel[]>([])
+const savedViews = ref<SavedView[]>([])
+const saveViewVisible = ref(false)
+const saveViewName = ref('')
+const savingView = ref(false)
 
 const createVisible = ref(false)
 const creating = ref(false)
@@ -240,11 +309,90 @@ async function loadIssues() {
   if (!projectId.value) return
   loading.value = true
   try {
-    issues.value = await issueApi.list(projectId.value, statusFilter.value || undefined)
+    issues.value = await issueApi.list(projectId.value, {
+      status: filters.status || undefined,
+      priority: filters.priority || undefined,
+      assigneeId: filters.assigneeId || undefined,
+      labelId: filters.labelId || undefined,
+      source: filters.source || undefined
+    })
   } catch {
     ElMessage.error('加载 issue 列表失败')
   } finally {
     loading.value = false
+  }
+}
+
+async function loadLabelsAndViews() {
+  try {
+    if (projectId.value) {
+      projectLabels.value = await issueApi.labels(projectId.value)
+    }
+    savedViews.value = await viewApi.list()
+  } catch {
+    /* 非关键面板 */
+  }
+}
+
+function issuesOf(status: string) {
+  return issues.value.filter(i => i.status === status)
+}
+
+function openSaveView() {
+  saveViewName.value = ''
+  saveViewVisible.value = true
+}
+
+async function handleSaveView() {
+  if (!saveViewName.value.trim()) {
+    ElMessage.warning('请输入视图名')
+    return
+  }
+  savingView.value = true
+  try {
+    await viewApi.create(saveViewName.value.trim(), {
+      projectId: projectId.value,
+      status: filters.status || null,
+      priority: filters.priority || null,
+      assigneeId: filters.assigneeId || null,
+      labelId: filters.labelId || null,
+      source: filters.source || null
+    })
+    ElMessage.success('视图已保存')
+    saveViewVisible.value = false
+    await loadLabelsAndViews()
+  } catch (err: unknown) {
+    ElMessage.error(err instanceof Error ? err.message : '保存失败')
+  } finally {
+    savingView.value = false
+  }
+}
+
+async function applySavedView(view: SavedView) {
+  try {
+    const f = JSON.parse(view.filters || '{}')
+    if (f.projectId && f.projectId !== projectId.value) {
+      projectId.value = f.projectId
+      await loadProjects()
+    }
+    filters.status = f.status ?? ''
+    filters.priority = f.priority ?? ''
+    filters.assigneeId = f.assigneeId ?? ''
+    filters.labelId = f.labelId ?? ''
+    filters.source = f.source ?? ''
+    await loadIssues()
+    ElMessage.success(`已应用视图「${view.name}」`)
+  } catch {
+    ElMessage.error('视图数据非法')
+  }
+}
+
+async function handleDeleteView(view: SavedView) {
+  try {
+    await viewApi.remove(view.id)
+    savedViews.value = await viewApi.list()
+  } catch (err: unknown) {
+    ElMessage.error(err instanceof Error ? err.message : '删除失败')
   }
 }
 
@@ -548,6 +696,7 @@ function formatTime(ts: number | string) {
 onMounted(async () => {
   await loadProjects()
   await loadIssues()
+  await loadLabelsAndViews()
 })
 </script>
 
@@ -602,5 +751,55 @@ onMounted(async () => {
 .muted {
   color: var(--el-text-color-secondary);
   font-size: 12px;
+}
+
+.filter-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 16px;
+}
+
+.board {
+  display: flex;
+  gap: 12px;
+  overflow-x: auto;
+  padding-bottom: 8px;
+}
+
+.board-col {
+  flex: 1;
+  min-width: 220px;
+  background: var(--el-fill-color-lighter, #f5f7fa);
+  border-radius: 6px;
+  padding: 8px;
+}
+
+.board-col-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-weight: 600;
+  margin-bottom: 8px;
+}
+
+.board-card {
+  background: #fff;
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: 6px;
+  padding: 8px;
+  margin-bottom: 8px;
+  cursor: pointer;
+}
+
+.board-card-title {
+  font-size: 13px;
+  margin-bottom: 6px;
+}
+
+.board-card-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 </style>

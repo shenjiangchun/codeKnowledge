@@ -412,7 +412,18 @@ public class SQLiteSchemaInitializer {
                 created_at INTEGER DEFAULT (strftime('%s','now'))
             )
             """);
-        log.info("[SQLite] Created team_issue / label / column_def / property / event / relation / comment / attachment tables");
+        // v7.0 M1.6：保存视图（本人可见；筛选条件 JSON 落库）
+        jdbcTemplate.execute("""
+            CREATE TABLE IF NOT EXISTS team_saved_view (
+                id         INTEGER PRIMARY KEY AUTOINCREMENT,
+                owner      TEXT NOT NULL,
+                name       TEXT NOT NULL,
+                filters    TEXT NOT NULL DEFAULT '{}',
+                created_at INTEGER DEFAULT (strftime('%s','now')),
+                updated_at INTEGER DEFAULT (strftime('%s','now'))
+            )
+            """);
+        log.info("[SQLite] Created team_issue / label / column_def / property / event / relation / comment / attachment / saved_view tables");
 
         // Task 75: Project grouping by appId
         jdbcTemplate.execute("""

@@ -95,12 +95,17 @@ public class IssueController {
 
     @GetMapping
     public ApiResponse<List<TeamIssue>> list(HttpServletRequest request, @PathVariable String projectId,
-                                             @RequestParam(required = false) String status) {
+                                             @RequestParam(required = false) String status,
+                                             @RequestParam(required = false) String priority,
+                                             @RequestParam(required = false) Long assigneeId,
+                                             @RequestParam(required = false) Long labelId,
+                                             @RequestParam(required = false) String source) {
         ApiResponse<Void> gate = gate(request, projectId);
         if (gate != null) {
             return ApiResponse.<List<TeamIssue>>builder().code(gate.getCode()).message(gate.getMessage()).build();
         }
-        return ApiResponse.success(issueRepository.listByProject(projectId, status));
+        return ApiResponse.success(
+                issueRepository.listByProject(projectId, status, priority, assigneeId, labelId, source));
     }
 
     @PostMapping

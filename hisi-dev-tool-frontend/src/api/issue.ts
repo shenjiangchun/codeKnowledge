@@ -81,9 +81,48 @@ export interface IssueAttachment {
   createdAt: number | string
 }
 
+export interface SavedView {
+  id: number | string
+  owner: string
+  name: string
+  filters: string
+  createdAt: number | string
+  updatedAt: number | string
+}
+
+export const viewApi = {
+  list(): Promise<SavedView[]> {
+    return request.get('/team/views')
+  },
+
+  create(name: string, filters: unknown): Promise<SavedView> {
+    return request.post('/team/views', { name, filters })
+  },
+
+  update(id: number | string, name: string, filters: unknown): Promise<SavedView> {
+    return request.put(`/team/views/${id}`, { name, filters })
+  },
+
+  remove(id: number | string): Promise<void> {
+    return request.delete(`/team/views/${id}`)
+  }
+}
+
 export const issueApi = {
-  list(projectId: string, status?: string): Promise<TeamIssue[]> {
-    return request.get(`/team/projects/${projectId}/issues`, { params: { status: status || undefined } })
+  list(projectId: string, filters?: {
+    status?: string
+    priority?: string
+    assigneeId?: number | string
+    labelId?: number | string
+    source?: string
+  }): Promise<TeamIssue[]> {
+    const params: Record<string, string> = {}
+    if (filters?.status) params.status = filters.status
+    if (filters?.priority) params.priority = filters.priority
+    if (filters?.assigneeId) params.assigneeId = String(filters.assigneeId)
+    if (filters?.labelId) params.labelId = String(filters.labelId)
+    if (filters?.source) params.source = filters.source
+    return request.get(`/team/projects/${projectId}/issues`, { params })
   },
 
   create(projectId: string, payload: {

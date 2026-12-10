@@ -108,12 +108,37 @@ public class IssueRepository {
     }
 
     public List<TeamIssue> listByProject(String projectId, String status) {
+        return listByProject(projectId, status, null, null, null, null);
+    }
+
+    /**
+     * 视图筛选（v7.0 M1.6）：状态/优先级/负责人/标签/来源（证据来源，技术债用）。
+     * 任一条件为空即不过滤该维度。
+     */
+    public List<TeamIssue> listByProject(String projectId, String status, String priority,
+                                         Long assigneeId, Long labelId, String source) {
         StringBuilder sql = new StringBuilder(BASE_SELECT).append(" WHERE i.project_id = ?");
         List<Object> args = new ArrayList<>();
         args.add(projectId);
         if (status != null && !status.isBlank()) {
             sql.append(" AND i.status = ?");
             args.add(status);
+        }
+        if (priority != null && !priority.isBlank()) {
+            sql.append(" AND i.priority = ?");
+            args.add(priority);
+        }
+        if (assigneeId != null) {
+            sql.append(" AND i.assignee_id = ?");
+            args.add(assigneeId);
+        }
+        if (source != null && !source.isBlank()) {
+            sql.append(" AND i.evidence_source = ?");
+            args.add(source);
+        }
+        if (labelId != null) {
+            sql.append(" AND i.id IN (SELECT issue_id FROM team_issue_label WHERE label_id = ?)");
+            args.add(labelId);
         }
         sql.append(" ORDER BY i.identifier");
         List<TeamIssue> rows = jdbc.query(sql.toString(), ROW_MAPPER, args.toArray());
