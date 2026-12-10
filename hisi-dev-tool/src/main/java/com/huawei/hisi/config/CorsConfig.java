@@ -41,7 +41,9 @@ public class CorsConfig implements WebMvcConfigurer {
                         // pi 模型出口代理：只供本机 pi 进程调用（回环 + 代理令牌校验见 LlmProxyController）
                         "/api/llm-proxy/**",
                         // OTLP trace 上报：被测目标进程是另一个 JVM，带不了用户 JWT；回环限制见 OtlpLoopbackFilter
-                        "/v1/traces");
+                        "/v1/traces",
+                        // v7.0 M2.1 运行时协议：自带运行时/任务令牌鉴权（protocol-version 头），不走用户 JWT
+                        "/api/v1/runtime/**");
     }
 
     @Bean

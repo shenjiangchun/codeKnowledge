@@ -1,0 +1,265 @@
+package com.huawei.hisi.repository;
+
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.RowMapper;
+import org.springframework.jdbc.support.GeneratedKeyHolder;
+import org.springframework.jdbc.support.KeyHolder;
+import org.springframework.stereotype.Repository;
+
+import java.sql.PreparedStatement;
+import java.sql.Statement;
+import java.util.List;
+import java.util.Optional;
+
+/**
+ * 运行时协议 v1 仓储（v7.0 M2.1）：team_runtime / team_task / team_task_message / team_task_usage。
+ * 状态机：queued → dispatched → running → succeeded|failed|cancelled（waiting_local_directory 可选态）。
+ */
+@Repository
+public class RuntimeRepository {
+
+    public static final String STATUS_QUEUED = "queued";
+    public static final String STATUS_DISPATCHED = "dispatched";
+    public static final String STATUS_RUNNING = "running";
+    public static final String STATUS_WAITING_LOCAL_DIR = "waiting_local_directory";
+    public static final String STATUS_SUCCEEDED = "succeeded";
+    public static final String STATUS_FAILED = "failed";
+    public static final String STATUS_CANCELLED = "cancelled";
+
+    private final JdbcTemplate jdbc;
+
+    public RuntimeRepository(JdbcTemplate jdbc) {
+        this.jdbc = jdbc;
+    }
+
+    // ──────────────────────────── runtime ────────────────────────────
+
+    public record RuntimeRow(Long id, String owner, String name, String version,
+                             String tokenHash, String status, Long lastSeenAt, Long createdAt) {}
+
+    private static final RowMapper<RuntimeRow> RUNTIME_MAPPER = (rs, n) ->
+            new RuntimeRow(rs.getLong("id"), rs.getString("owner"), rs.getString("name"),
+                    rs.getString("version"), rs.getString("token_hash"), rs.getString("status"),
+                    rs.getLong("last_seen_at") == 0 ? null : rs.getLong("last_seen_at"),
+                    rs.getLong("created_at"));
+
+    public RuntimeRow createRuntime(String owner, String name, String version, String tokenHash) {
+        KeyHolder keyHolder = new GeneratedKeyHolder();
+        jdbc.update(con -> {
+            PreparedStatement ps = con.prepareStatement("""
+                    INSERT INTO team_runtime (owner, name, version, token_hash, status, last_seen_at)
+                    VALUES (?, ?, ?, ?, 'ONLINE', strftime('%s','now'))
+                    """, Statement.RETURN_GENERATED_KEYS);
+            ps.setString(1, owner);
+            ps.setString(2, name);
+            ps.setString(3, version);
+            ps.setString(4, tokenHash);
+            return ps;
+        }, keyHolder);
+        Long id = keyHolder.getKey() == null ? null : keyHolder.getKey().longValue();
+        return findRuntimeById(id).orElseThrow();
+    }
+
+    public Optional<RuntimeRow> findRuntimeById(Long id) {
+        return jdbc.query("SELECT * FROM team_runtime WHERE id = ?", RUNTIME_MAPPER, id).stream().findFirst();
+    }
+
+    public Optional<RuntimeRow> findRuntimeByTokenHash(String tokenHash) {
+        return jdbc.query("SELECT * FROM team_runtime WHERE token_hash = ?", RUNTIME_MAPPER, tokenHash)
+                .stream().findFirst();
+    }
+
+    public void heartbeat(Long runtimeId, long now) {
+        jdbc.update("""
+                UPDATE team_runtime SET last_seen_at = ?, status = 'ONLINE' WHERE id = ?
+                """, now, runtimeId);
+    }
+
+    public List<RuntimeRow> listOfflineSince(long thresholdSeconds) {
+        return jdbc.query("""
+                SELECT * FROM team_runtime
+                WHERE status = 'ONLINE'
+                  AND (last_seen_at IS NULL OR last_seen_at < ?)
+                """, RUNTIME_MAPPER, thresholdSeconds);
+    }
+
+    public void markOffline(Long runtimeId) {
+        jdbc.update("UPDATE team_runtime SET status = 'OFFLINE' WHERE id = ?", runtimeId);
+    }
+
+    // ──────────────────────────── task ────────────────────────────
+
+    public record TaskRow(Long id, Long agentId, Long runtimeId, Long issueId, String status,
+                          Long dispatchedAt, Long leaseExpiresAt, Long startedAt, Long lastHeartbeatAt,
+                          Long graceDeadlineAt, boolean cancelRequested, String failureReason,
+                          Long priorTaskId, Long createdAt, Long updatedAt) {}
+
+    private static final RowMapper<TaskRow> TASK_MAPPER = (rs, n) ->
+            new TaskRow(rs.getLong("id"), rs.getLong("agent_id") == 0 ? null : rs.getLong("agent_id"),
+                    rs.getLong("runtime_id") == 0 ? null : rs.getLong("runtime_id"),
+                    rs.getLong("issue_id") == 0 ? null : rs.getLong("issue_id"),
+                    rs.getString("status"),
+                    rs.getLong("dispatched_at") == 0 ? null : rs.getLong("dispatched_at"),
+                    rs.getLong("lease_expires_at") == 0 ? null : rs.getLong("lease_expires_at"),
+                    rs.getLong("started_at") == 0 ? null : rs.getLong("started_at"),
+                    rs.getLong("last_heartbeat_at") == 0 ? null : rs.getLong("last_heartbeat_at"),
+                    rs.getLong("grace_deadline_at") == 0 ? null : rs.getLong("grace_deadline_at"),
+                    rs.getInt("cancel_requested") != 0,
+                    rs.getString("failure_reason"),
+                    rs.getLong("prior_task_id") == 0 ? null : rs.getLong("prior_task_id"),
+                    rs.getLong("created_at"), rs.getLong("updated_at"));
+
+    public TaskRow createTask(Long agentId, Long issueId, Long priorTaskId) {
+        KeyHolder keyHolder = new GeneratedKeyHolder();
+        jdbc.update(con -> {
+            PreparedStatement ps = con.prepareStatement("""
+                    INSERT INTO team_task (agent_id, issue_id, prior_task_id)
+                    VALUES (?, ?, ?)
+                    """, Statement.RETURN_GENERATED_KEYS);
+            if (agentId == null) {
+                ps.setNull(1, java.sql.Types.INTEGER);
+            } else {
+                ps.setLong(1, agentId);
+            }
+            if (issueId == null) {
+                ps.setNull(2, java.sql.Types.INTEGER);
+            } else {
+                ps.setLong(2, issueId);
+            }
+            if (priorTaskId == null) {
+                ps.setNull(3, java.sql.Types.INTEGER);
+            } else {
+                ps.setLong(3, priorTaskId);
+            }
+            return ps;
+        }, keyHolder);
+        Long id = keyHolder.getKey() == null ? null : keyHolder.getKey().longValue();
+        return findTaskById(id).orElseThrow();
+    }
+
+    public Optional<TaskRow> findTaskById(Long id) {
+        return jdbc.query("SELECT * FROM team_task WHERE id = ?", TASK_MAPPER, id).stream().findFirst();
+    }
+
+    public List<TaskRow> listTasksByRuntime(Long runtimeId) {
+        return jdbc.query("SELECT * FROM team_task WHERE runtime_id = ? ORDER BY id DESC", TASK_MAPPER, runtimeId);
+    }
+
+    public List<TaskRow> listQueued() {
+        return jdbc.query("SELECT * FROM team_task WHERE status = 'queued' ORDER BY id", TASK_MAPPER);
+    }
+
+    /** claim：仅 queued → dispatched 原子成功（claim 是取任务唯一途径）。 */
+    public boolean claim(Long taskId, Long runtimeId, long dispatchedAt, long leaseExpiresAt) {
+        int rows = jdbc.update("""
+                UPDATE team_task
+                SET runtime_id = ?, status = 'dispatched', dispatched_at = ?, lease_expires_at = ?,
+                    updated_at = strftime('%s','now')
+                WHERE id = ? AND status = 'queued'
+                """, runtimeId, dispatchedAt, leaseExpiresAt, taskId);
+        return rows > 0;
+    }
+
+    /** start：dispatched → running，dispatched_at 逐字校验（不匹配 409 语义）。 */
+    public boolean start(Long taskId, long expectedDispatchedAt, long now) {
+        int rows = jdbc.update("""
+                UPDATE team_task
+                SET status = 'running', started_at = ?, last_heartbeat_at = ?,
+                    updated_at = strftime('%s','now')
+                WHERE id = ? AND status = 'dispatched' AND dispatched_at = ?
+                """, now, now, taskId, expectedDispatchedAt);
+        return rows > 0;
+    }
+
+    public boolean setStatus(Long taskId, String status, String failureReason) {
+        int rows = jdbc.update("""
+                UPDATE team_task SET status = ?, failure_reason = ?, updated_at = strftime('%s','now')
+                WHERE id = ?
+                """, status, failureReason, taskId);
+        return rows > 0;
+    }
+
+    public void heartbeatTask(Long taskId, long now) {
+        jdbc.update("UPDATE team_task SET last_heartbeat_at = ? WHERE id = ?", now, taskId);
+    }
+
+    public void setGraceDeadline(Long taskId, long deadline) {
+        jdbc.update("UPDATE team_task SET grace_deadline_at = ? WHERE id = ?", deadline, taskId);
+    }
+
+    public void requestCancel(Long taskId) {
+        jdbc.update("UPDATE team_task SET cancel_requested = 1 WHERE id = ?", taskId);
+    }
+
+    /** 租约到期重投：dispatched 且租约过期 → queued（清 runtime/时间戳）。 */
+    public int redeliverExpiredLeases(long now) {
+        return jdbc.update("""
+                UPDATE team_task
+                SET status = 'queued', runtime_id = NULL, dispatched_at = NULL,
+                    lease_expires_at = NULL, updated_at = strftime('%s','now')
+                WHERE status = 'dispatched' AND lease_expires_at IS NOT NULL AND lease_expires_at < ?
+                """, now);
+    }
+
+    /** dispatched 超 5 分钟未启动判失败（外层兜底）。 */
+    public int failStaleDispatched(long thresholdSeconds) {
+        return jdbc.update("""
+                UPDATE team_task
+                SET status = 'failed', failure_reason = 'dispatched 超时未启动',
+                    updated_at = strftime('%s','now')
+                WHERE status = 'dispatched' AND dispatched_at IS NOT NULL AND dispatched_at < ?
+                """, thresholdSeconds);
+    }
+
+    /** 离线运行中任务超过宽限期判失败（重连宽限 3h 内不失败）。 */
+    public int failTasksPastGrace(long now) {
+        return jdbc.update("""
+                UPDATE team_task
+                SET status = 'failed', failure_reason = '离线超过宽限期',
+                    updated_at = strftime('%s','now')
+                WHERE status = 'running' AND grace_deadline_at IS NOT NULL AND grace_deadline_at < ?
+                """, now);
+    }
+
+    public List<TaskRow> listRunning() {
+        return jdbc.query("SELECT * FROM team_task WHERE status = 'running'", TASK_MAPPER);
+    }
+
+    // ──────────────────────────── messages / usage ────────────────────────────
+
+    public record MessageRow(Long id, Long taskId, int seq, String type, String content,
+                             boolean outputTruncated, Long createdAt) {}
+
+    /** seq 递增不重（唯一约束防重放）；返回实际落库 seq（重复时返回既有）。 */
+    public int appendMessage(Long taskId, int seq, String type, String content, boolean truncated) {
+        jdbc.update("""
+                INSERT OR IGNORE INTO team_task_message (task_id, seq, type, content, output_truncated)
+                VALUES (?, ?, ?, ?, ?)
+                """, taskId, seq, type, content, truncated ? 1 : 0);
+        return seq;
+    }
+
+    public List<MessageRow> listMessages(Long taskId) {
+        return jdbc.query("""
+                SELECT id, task_id, seq, type, content, output_truncated, created_at
+                FROM team_task_message WHERE task_id = ? ORDER BY seq
+                """, (rs, n) -> new MessageRow(rs.getLong("id"), rs.getLong("task_id"), rs.getInt("seq"),
+                rs.getString("type"), rs.getString("content"), rs.getInt("output_truncated") != 0,
+                rs.getLong("created_at")), taskId);
+    }
+
+    public void recordUsage(Long taskId, String model, Integer inTokens, Integer outTokens, Integer durationMs) {
+        jdbc.update("""
+                INSERT INTO team_task_usage (task_id, model, in_tokens, out_tokens, duration_ms)
+                VALUES (?, ?, ?, ?, ?)
+                """, taskId, model, inTokens, outTokens, durationMs);
+    }
+
+    /** 任务令牌哈希（独立列，避免扩大 TaskRow 投影面）。 */
+    public String taskTokenHash(Long taskId) {
+        List<String> rows = jdbc.query(
+                "SELECT task_token_hash FROM team_task WHERE id = ?",
+                (rs, n) -> rs.getString("task_token_hash"), taskId);
+        return rows.stream().findFirst().orElse(null);
+    }
+}

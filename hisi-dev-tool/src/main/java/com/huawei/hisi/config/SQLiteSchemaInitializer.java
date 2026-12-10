@@ -458,7 +458,63 @@ public class SQLiteSchemaInitializer {
                 created_at INTEGER DEFAULT (strftime('%s','now'))
             )
             """);
-        log.info("[SQLite] Created team_issue / label / column_def / property / event / relation / comment / attachment / saved_view / debt_map / notification / delivery tables");
+        // v7.0 M2.1：运行时协议 v1（状态机与常量照 design 2.1）
+        jdbcTemplate.execute("""
+            CREATE TABLE IF NOT EXISTS team_runtime (
+                id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+                owner              TEXT,
+                name               TEXT NOT NULL,
+                version            TEXT,
+                token_hash         TEXT,
+                status             TEXT NOT NULL DEFAULT 'ONLINE',
+                last_seen_at       INTEGER,
+                created_at         INTEGER DEFAULT (strftime('%s','now'))
+            )
+            """);
+        jdbcTemplate.execute("""
+            CREATE TABLE IF NOT EXISTS team_task (
+                id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+                agent_id           INTEGER,
+                runtime_id         INTEGER,
+                issue_id           INTEGER,
+                status             TEXT NOT NULL DEFAULT 'queued',
+                task_token_hash    TEXT,
+                dispatched_at      INTEGER,
+                lease_expires_at   INTEGER,
+                started_at         INTEGER,
+                last_heartbeat_at  INTEGER,
+                grace_deadline_at  INTEGER,
+                cancel_requested   INTEGER DEFAULT 0,
+                failure_reason     TEXT,
+                prior_task_id      INTEGER,
+                created_at         INTEGER DEFAULT (strftime('%s','now')),
+                updated_at         INTEGER DEFAULT (strftime('%s','now'))
+            )
+            """);
+        jdbcTemplate.execute("""
+            CREATE TABLE IF NOT EXISTS team_task_message (
+                id                INTEGER PRIMARY KEY AUTOINCREMENT,
+                task_id           INTEGER NOT NULL,
+                seq               INTEGER NOT NULL,
+                type              TEXT NOT NULL,
+                content           TEXT,
+                output_truncated  INTEGER DEFAULT 0,
+                created_at        INTEGER DEFAULT (strftime('%s','now')),
+                UNIQUE (task_id, seq)
+            )
+            """);
+        jdbcTemplate.execute("""
+            CREATE TABLE IF NOT EXISTS team_task_usage (
+                id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                task_id     INTEGER NOT NULL,
+                model       TEXT,
+                in_tokens   INTEGER,
+                out_tokens  INTEGER,
+                duration_ms INTEGER,
+                created_at  INTEGER DEFAULT (strftime('%s','now'))
+            )
+            """);
+        log.info("[SQLite] Created team_issue / label / column_def / property / event / relation / comment / attachment / saved_view / debt_map / notification / delivery / runtime / task tables");
 
         // Task 75: Project grouping by appId
         jdbcTemplate.execute("""
