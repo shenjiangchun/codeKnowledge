@@ -175,9 +175,15 @@ function isActive(item: MenuItem): boolean {
     top: 0;
     left: 0;
     height: 100vh;
+    width: var(--rail-w);
     z-index: 1200;
     transform: translateX(-100%);
     transition: transform var(--dur) ease;
+  }
+
+  /* 抽屉展开时始终全宽（收起态只属于桌面） */
+  .app-sidebar.collapsed {
+    width: var(--rail-w);
   }
 
   .app-sidebar.mobile-open {
@@ -340,6 +346,24 @@ function isActive(item: MenuItem): boolean {
   .app-sidebar .nav-item {
     justify-content: center;
     padding: 0;
+  }
+}
+
+/* v7.0 M5.1：移动端抽屉展开时强制全宽 + 标签可见（置于 collapsed 规则之后才能覆盖） */
+@media (max-width: 720px) {
+  .app-sidebar.collapsed {
+    width: var(--rail-w);
+  }
+
+  .app-sidebar.collapsed .brand-name,
+  .app-sidebar.collapsed .nav-group-label,
+  .app-sidebar.collapsed .grow {
+    display: inline-block;
+  }
+
+  .app-sidebar.collapsed .nav-item {
+    justify-content: flex-start;
+    padding: 0 12px 0 16px;
   }
 }
 </style>
