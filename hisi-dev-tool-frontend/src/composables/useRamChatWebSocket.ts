@@ -1,5 +1,6 @@
 import { ref, onUnmounted } from 'vue'
 import { useRamChatStore } from '@/stores/ramChatStore'
+import { wsUrl } from '@/utils/wsUrl'
 
 export function useRamChatWebSocket() {
   const ws = ref<WebSocket | null>(null)
@@ -28,9 +29,7 @@ export function useRamChatWebSocket() {
 
   function connect(sid: string) {
     disconnect()
-    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
-    const host = window.location.host
-    const url = `${protocol}//${host}/ws/ram-chat?sessionId=${sid}`
+    const url = wsUrl(`/ws/ram-chat?sessionId=${sid}`)
 
     ws.value = new WebSocket(url)
 

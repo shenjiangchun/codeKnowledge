@@ -105,15 +105,23 @@ class AgentRegistryTest {
     }
 
     @Test
-    @DisplayName("动作工具只出现在 ram-act 清单里，其它只读流拿不到")
-    void actionToolsAreExclusiveToRamAct() {
-        assertThat(FlowToolManifest.forFlow("ram-act").tools())
-                .anyMatch(t -> t.contains("act_submit_clarification"));
-        for (String flow : List.of("arch-react", "ram", "log-analysis", "chat-read", "workbench-read")) {
+    @DisplayName("没有任何流清单持有动作工具（v6.0 T2.3：发起/继续/确认改在平台页面操作，MCP 不含写工具）")
+    void noFlowCarriesActionTools() {
+        for (String flow : List.of("arch-react", "ram", "ram-act", "log-analysis", "chat-read", "workbench-read",
+                "workbench-dev", FlowToolManifest.WORKBENCH_DEV, FlowToolManifest.WORKBENCH_MA)) {
             assertThat(FlowToolManifest.forFlow(flow).tools())
                     .as(flow + " 不得持有动作工具")
-                    .noneMatch(t -> t.contains("act_"));
+                    .noneMatch(t -> simpleName(t).startsWith("act_"));
         }
+        // RAM 对话助手与其它只读流同一张清单：只读图谱工具，不带任何动作
+        assertThat(AgentRegistry.agent("ram-chat")).isPresent();
+        assertThat(AgentRegistry.agent("ram-chat").orElseThrow().flow()).isEqualTo("ram");
+        assertThat(AgentRegistry.agent("ram-chat").orElseThrow().skills()).contains("ram-assistant");
+    }
+
+    /** 去掉 MCP 前缀后的工具名（内置工具没有前缀，原样返回）。 */
+    private static String simpleName(String tool) {
+        return tool.substring(tool.lastIndexOf("__") + 1);
     }
 
     @Test

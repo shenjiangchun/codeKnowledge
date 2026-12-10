@@ -34,10 +34,12 @@ import { executeTechPlan, getRamHealth, getRamSession, rerunFromNode, listClarif
 import { exportRamSessionMd } from '@/api/ram'
 import { downloadBlob } from '@/utils/download'
 import { useRamStore } from '@/stores/ram'
+import { useAuthStore } from '@/stores/auth'
 
 const route = useRoute()
 const router = useRouter()
 const ramStore = useRamStore()
+const authStore = useAuthStore()
 const session = useRamSession()
 
 const sid = computed<string>(() => String(route.params.sid ?? ''))
@@ -516,6 +518,7 @@ onBeforeUnmount(() => {
       </span>
       <div class="topbar-spacer" />
       <el-button
+        v-write
         v-if="canReopenClarify"
         type="warning"
         size="small"
@@ -525,6 +528,7 @@ onBeforeUnmount(() => {
         继续澄清
       </el-button>
       <el-button
+        v-write
         v-if="canReopenConfirm"
         type="warning"
         size="small"
@@ -545,6 +549,7 @@ onBeforeUnmount(() => {
         查看图谱
       </el-button>
       <el-button
+        v-write
         v-if="canTriggerTechPlan"
         type="success"
         size="small"
@@ -554,7 +559,7 @@ onBeforeUnmount(() => {
         生成技术方案
       </el-button>
       <span class="topbar-divider" />
-      <el-button size="small" text :disabled="session.status.value !== 'running'" @click="onAbort">
+      <el-button v-write size="small" text :disabled="session.status.value !== 'running'" @click="onAbort">
         中止
       </el-button>
       <el-button size="small" text :loading="exportingMd" @click="handleExportMd">
@@ -572,7 +577,7 @@ onBeforeUnmount(() => {
       <template #title>
         <div class="clarify-alert-content">
           <span>需要澄清：分析器需要更多信息才能继续。</span>
-          <el-button type="primary" size="small" @click="showClarify = true; showClarifyAlert = false">
+          <el-button v-write type="primary" size="small" @click="showClarify = true; showClarifyAlert = false">
             打开
           </el-button>
         </div>
@@ -588,6 +593,7 @@ onBeforeUnmount(() => {
         <header class="detail-header">
           <h2>{{ detailTitle }}</h2>
           <el-button
+            v-write
             v-if="canRerun(activeNode)"
             size="small"
             type="warning"
@@ -618,7 +624,7 @@ onBeforeUnmount(() => {
           <div v-else-if="activeNode === 'tech_plan' && !techPlanOutputData" class="detail-techplan-prompt">
             <template v-if="canTriggerTechPlan">
               <p>验证阶段已完成，可以生成技术方案。</p>
-              <el-button type="success" :loading="techPlanTriggering" @click="onTriggerTechPlan">
+              <el-button v-write type="success" :loading="techPlanTriggering" @click="onTriggerTechPlan">
                 生成技术方案
               </el-button>
             </template>
@@ -644,6 +650,7 @@ onBeforeUnmount(() => {
                 <div class="round-header">
                   <el-tag size="small" effect="plain">第 {{ round.roundNo }} 轮</el-tag>
                   <el-button
+                    v-write
                     v-if="session.status.value !== 'running'"
                     size="small"
                     type="warning"
@@ -689,7 +696,9 @@ onBeforeUnmount(() => {
 
     </section>
 
+    <!-- 澄清 / 确认是写操作（后端要管理员）：成员看草稿不弹这两个人工门 -->
     <ClarifyModal
+      v-if="authStore.isAdmin"
       :schema="session.clarifyQuestions.value"
       :visible="showClarify"
       @submit="onClarifySubmit"
@@ -698,6 +707,7 @@ onBeforeUnmount(() => {
     />
 
     <ConfirmModal
+      v-if="authStore.isAdmin"
       :schema="session.hitlSchema.value"
       :visible="showConfirm"
       @confirm="onConfirmAction"

@@ -282,6 +282,7 @@ async function handleImportFile(e: Event): Promise<void> {
       <el-text size="small" type="info" tag="b">测试用例</el-text>
       <div class="tc-actions">
         <el-button
+          v-write
           size="small"
           text
           :disabled="!hasProject"
@@ -302,6 +303,7 @@ async function handleImportFile(e: Event): Promise<void> {
           导出
         </el-button>
         <el-button
+          v-write
           size="small"
           type="primary"
           text
@@ -351,6 +353,7 @@ async function handleImportFile(e: Event): Promise<void> {
         </div>
         <div class="tc-item-actions">
           <el-button
+            v-write
             size="small"
             text
             type="primary"
@@ -360,6 +363,7 @@ async function handleImportFile(e: Event): Promise<void> {
             <el-icon><Edit /></el-icon>
           </el-button>
           <el-button
+            v-write
             size="small"
             text
             type="danger"

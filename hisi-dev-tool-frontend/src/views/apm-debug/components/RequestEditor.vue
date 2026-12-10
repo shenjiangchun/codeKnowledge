@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import { ref, computed, watch } from 'vue'
 import { useApmStore } from '@/stores/apmStore'
+import { useAuthStore } from '@/stores/auth'
 
 const store = useApmStore()
+const authStore = useAuthStore()
 
 const httpMethods = ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'HEAD', 'OPTIONS']
 const activeTab = ref('params')
@@ -169,7 +171,9 @@ function formatResponseBody(body: string): string {
           </el-tag>
         </el-option>
       </el-select>
+      <!-- 回车即发送（写接口）：el-autocomplete 的根节点不是单个元素，v-write 落不到输入框上，只能按角色不渲染 -->
       <el-autocomplete
+        v-if="authStore.isAdmin"
         :model-value="store.requestConfig.url"
         :fetch-suggestions="querySearch"
         placeholder="/api/... (输入搜索或选择 API)"
@@ -199,6 +203,7 @@ function formatResponseBody(body: string): string {
         </template>
       </el-autocomplete>
       <el-button
+        v-write
         type="primary"
         :disabled="!store.canExecute"
         :loading="store.status === 'EXECUTING'"

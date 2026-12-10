@@ -25,10 +25,10 @@
             <el-button type="primary" :loading="loading" :disabled="!report || viewingSnapshot" @click="saveSnapshot">
               保存快照
             </el-button>
-            <el-button :disabled="!report" @click="exportMarkdown">
+            <el-button v-write :disabled="!report" @click="exportMarkdown">
               导出 Markdown
             </el-button>
-            <el-button type="primary" plain :loading="deepRunning" :disabled="!hasProject" @click="startDeepAnalysis">
+            <el-button v-write type="primary" plain :loading="deepRunning" :disabled="!hasProject" @click="startDeepAnalysis">
               ✦ AI 深度分析
             </el-button>
           </div>
@@ -376,7 +376,8 @@
           </div>
         </el-tab-pane>
 
-        <el-tab-pane label="AI 深度分析" name="deep">
+        <!-- AI 深度分析要调模型（写操作，后端要管理员）：成员不出这个页签 -->
+        <el-tab-pane v-if="authStore.isAdmin" label="AI 深度分析" name="deep">
           <AiDeepAnalysisPanel
             ref="deepPanel"
             :available-projects="availableProjects"
@@ -393,12 +394,14 @@ import { ElMessage } from 'element-plus'
 import * as echarts from 'echarts'
 import { chartColors } from '@/constants/chartColors'
 import { useAppStore } from '@/stores/app'
+import { useAuthStore } from '@/stores/auth'
 import { getReport, getSnapshots, getSnapshotReport, exportReport } from '@/api/architectureDiagnosis'
 import type { DiagnosisReport, SnapshotItem, MethodHotspot, ClassMetric } from '@/types/architectureDiagnosis'
 import DsmMatrix from '@/views/knowledge-graph/components/DsmMatrix.vue'
 import AiDeepAnalysisPanel from './AiDeepAnalysisPanel.vue'
 
 const appStore = useAppStore()
+const authStore = useAuthStore()
 
 const realtimeProjectName = ref('')
 const report = ref<DiagnosisReport | null>(null)

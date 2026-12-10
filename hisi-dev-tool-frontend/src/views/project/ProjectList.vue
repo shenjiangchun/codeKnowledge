@@ -37,6 +37,7 @@
             <span>项目管理</span>
             <div class="header-buttons">
               <el-button
+                v-write
                 type="info"
                 @click="showGroupDialog = true"
               >
@@ -44,6 +45,7 @@
                 项目分组
               </el-button>
               <el-button
+                v-write
                 type="warning"
                 @click="handleUpdateAll"
                 :loading="updatingAll"
@@ -61,15 +63,15 @@
                 <el-icon><FolderOpened /></el-icon>
                 扫描仓库
               </el-button>
-              <el-button @click="openKgExcludeDialog">
+              <el-button v-write @click="openKgExcludeDialog">
                 <el-icon><Setting /></el-icon>
                 图谱屏蔽目录
               </el-button>
-              <el-button @click="openGlossaryDialog">
+              <el-button v-write @click="openGlossaryDialog">
                 <el-icon><EditPen /></el-icon>
                 术语配置
               </el-button>
-              <el-button type="primary" @click="showCloneDialog = true">
+              <el-button v-write type="primary" @click="showCloneDialog = true">
                 <el-icon><Plus /></el-icon>
                 克隆项目
               </el-button>
@@ -82,6 +84,7 @@
                 确认选择 ({{ selectedProjects.length }})
               </el-button>
               <el-button
+                v-write
                 type="success"
                 @click="handleBatchGenerateKG"
                 :disabled="selectedProjects.length === 0"
@@ -191,6 +194,7 @@
                       选择
                     </el-button>
                     <el-button
+                      v-write
                       type="info"
                       link
                       @click="showCommitDialog(row)"
@@ -200,6 +204,7 @@
                       提交分析
                     </el-button>
                     <el-button
+                      v-write
                       type="success"
                       link
                       @click="handleGenerateKnowledgeGraph(row)"
@@ -210,6 +215,7 @@
                       生成图谱
                     </el-button>
                     <el-button
+                      v-write
                       type="primary"
                       link
                       @click="handleGenerateVector(row)"
@@ -220,6 +226,7 @@
                       描述&amp;向量
                     </el-button>
                     <el-button
+                      v-write
                       type="warning"
                       link
                       @click="handleArchitectureAnalysis(row)"
@@ -228,15 +235,17 @@
                     >
                       架构现状
                     </el-button>
+                    <!-- 组件有多个根节点（下拉 + 两个弹窗），v-write 落不到元素上会被忽略，只能按角色整块不渲染 -->
                     <GitOperations
-                      v-if="hasGit(row) && appStore.projectDirConfigured"
+                      v-if="hasGit(row) && appStore.projectDirConfigured && authStore.isAdmin"
                       :project-path="getProjectPath(row.name)"
                     />
-                    <el-button type="info" link @click="handleRefreshProject(row)" :disabled="!appStore.projectDirConfigured">
+                    <el-button v-write type="info" link @click="handleRefreshProject(row)" :disabled="!appStore.projectDirConfigured">
                       <el-icon><Refresh /></el-icon>
                       图谱刷新
                     </el-button>
                     <el-button
+                      v-write
                       v-if="knowledgeGraphTaskStatusMap[normalizePath(row.path)]?.status === 'PENDING'"
                       type="danger"
                       link
@@ -256,11 +265,11 @@
           <div class="card-header tab-header">
             <span>远端项目管理</span>
             <div class="header-buttons">
-              <el-button type="info" @click="showGroupDialog = true">
+              <el-button v-write type="info" @click="showGroupDialog = true">
                 <el-icon><FolderAdd /></el-icon>
                 项目分组
               </el-button>
-              <el-button type="primary" @click="handleAddRemote">
+              <el-button v-write type="primary" @click="handleAddRemote">
                 <el-icon><Plus /></el-icon>
                 添加远端项目
               </el-button>
@@ -277,15 +286,16 @@
                 选择 ({{ selectedRemoteProjects.filter(p => p.cloneStatus === 'CLONED').length }})
               </el-button>
               <!-- 公共功能按钮 -->
-              <el-button @click="openKgExcludeDialog">
+              <el-button v-write @click="openKgExcludeDialog">
                 <el-icon><Setting /></el-icon>
                 图谱屏蔽目录
               </el-button>
-              <el-button @click="openGlossaryDialogForRemote">
+              <el-button v-write @click="openGlossaryDialogForRemote">
                 <el-icon><EditPen /></el-icon>
                 术语配置
               </el-button>
               <el-button
+                v-write
                 type="success"
                 @click="handleBatchGenerateKGRemote"
                 :disabled="selectedRemoteClonedProjects.length === 0"
@@ -388,7 +398,8 @@
                     <span v-else class="text-muted">-</span>
                   </template>
                 </el-table-column>
-                <el-table-column label="操作" width="420">
+                <!-- 远端项目的操作列全是写操作（编辑/克隆/拉取/建图/删除…），成员不出这一列 -->
+                <el-table-column v-if="authStore.isAdmin" label="操作" width="420">
                   <template #default="{ row }">
                     <el-button type="primary" link @click="handleEditRemote(row)">编辑</el-button>
                     <el-button
@@ -891,6 +902,7 @@ import { listKgSchedules, createKgSchedule, updateKgSchedule } from '@/api/kg-sc
 import { projectGroupApi, type ProjectGroup } from '@/api/projectGroup'
 import type { RemoteProject, CreateRemoteProjectRequest, UpdateRemoteProjectRequest } from '@/types/remote-project'
 import { useAppStore } from '@/stores/app'
+import { useAuthStore } from '@/stores/auth'
 import { ramChatApi } from '@/api/ramChat'
 import ProjectDirConfig from '@/components/ProjectDirConfig.vue'
 import GitOperations from '@/components/GitOperations.vue'
@@ -898,6 +910,7 @@ import type { GitRepositoryInfo } from '@/types/callchain'
 
 const router = useRouter()
 const appStore = useAppStore()
+const authStore = useAuthStore()
 
 // 标准化路径格式（将反斜杠转换为正斜杠，与后端保持一致）
 const normalizePath = (path: string): string => {

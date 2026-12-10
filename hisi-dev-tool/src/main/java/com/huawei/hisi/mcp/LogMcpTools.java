@@ -141,14 +141,15 @@ public class LogMcpTools {
     // ==================== log_report ====================
 
     @McpTool(name = "log_report",
-            description = "获取日志分析报告详情，包含根因分析、修复建议和代码片段。传入 log_analyze 返回的 reportId。"
+            description = "获取日志分析报告详情，包含根因分析、修复建议和代码片段。传入 log_analyze 返回的 reportId（原样作为字符串传）。"
                     + "若报告仍在处理中，先调用 log_report_status 确认完成。")
     public Object logReport(
-            @McpToolParam(description = "由 log_analyze 返回的报告ID", required = true) Long reportId) {
-        if (reportId == null) {
+            @McpToolParam(description = "由 log_analyze 返回的报告ID，按字符串原样传入（18 位雪花 ID 转成数字会丢精度）", required = true) String reportId) {
+        Long id = parseReportId(reportId);
+        if (id == null) {
             return McpToolSupport.error("log_report", "reportId 不能为空");
         }
-        return McpToolSupport.envelope("log_report", logAnalysisController.getReport(reportId));
+        return McpToolSupport.envelope("log_report", logAnalysisController.getReport(id));
     }
 
     // ==================== log_report_status ====================
@@ -156,14 +157,31 @@ public class LogMcpTools {
     @McpTool(name = "log_report_status",
             description = "查询日志分析报告状态（pending/processing/completed/failed）")
     public Object logReportStatus(
-            @McpToolParam(description = "由 log_analyze 返回的报告ID", required = true) Long reportId) {
-        if (reportId == null) {
+            @McpToolParam(description = "由 log_analyze 返回的报告ID，按字符串原样传入（18 位雪花 ID 转成数字会丢精度）", required = true) String reportId) {
+        Long id = parseReportId(reportId);
+        if (id == null) {
             return McpToolSupport.error("log_report_status", "reportId 不能为空");
         }
-        return McpToolSupport.envelope("log_report_status", logAnalysisController.getReportStatus(reportId));
+        return McpToolSupport.envelope("log_report_status", logAnalysisController.getReportStatus(id));
     }
 
     // ==================== 内部辅助 ====================
+
+    /**
+     * 报告 ID 是 18 位雪花号，超出 JS 的安全整数范围。入参声明成 number 时，agent 侧（JS）一解析就把末几位抹成 0：
+     * 2026-12-08 全量 E2E 实测，报告追问拿着 …720 来查，到后端成了 …700，报告查不到，追问只能脱离报告作答。
+     * 所以这两个工具的入参按字符串收，到这里再转成 Long。
+     */
+    static Long parseReportId(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return null;
+        }
+        try {
+            return Long.parseLong(raw.trim());
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
 
     /** 没传的字段不进请求体（与 Node 版建请求体的写法一致）。 */
     private static void put(ObjectNode body, String field, String value) {

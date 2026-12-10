@@ -171,8 +171,8 @@ onMounted(() => {
         </div>
       </div>
       <div class="header-right">
-        <el-button type="primary" :icon="Download" :loading="installing" :disabled="allInstalled" @click="handleInstallAll">一键安装全部</el-button>
-        <el-button type="danger" :icon="Delete" :loading="installing" :disabled="noneInstalled" @click="handleUninstallAll">一键卸载全部</el-button>
+        <el-button v-write type="primary" :icon="Download" :loading="installing" :disabled="allInstalled" @click="handleInstallAll">一键安装全部</el-button>
+        <el-button v-write type="danger" :icon="Delete" :loading="installing" :disabled="noneInstalled" @click="handleUninstallAll">一键卸载全部</el-button>
         <el-button :icon="RefreshRight" :loading="loading" @click="loadKitList">刷新</el-button>
       </div>
     </div>
@@ -194,8 +194,8 @@ onMounted(() => {
           </div>
         </div>
         <div class="card-footer">
-          <el-button v-if="skill.installed" type="danger" size="small" :icon="Delete" :loading="installing" @click="handleUninstall(skill)">卸载</el-button>
-          <el-button v-else type="primary" size="small" :icon="Download" :loading="installing" @click="handleInstall(skill)">安装</el-button>
+          <el-button v-write v-if="skill.installed" type="danger" size="small" :icon="Delete" :loading="installing" @click="handleUninstall(skill)">卸载</el-button>
+          <el-button v-write v-else type="primary" size="small" :icon="Download" :loading="installing" @click="handleInstall(skill)">安装</el-button>
         </div>
       </div>
     </div>

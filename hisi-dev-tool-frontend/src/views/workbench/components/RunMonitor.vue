@@ -160,8 +160,8 @@ watch(() => props.runId, () => {
       <span class="mo-status" :class="run.status">{{ waiting ? '等你确认方案' : queued ? '排队中，尚未开始' : run.status }}</span>
       <span class="spacer" />
       <span class="wb-muted mo-hint">流程在后台运行，关闭监视器不会中断 · Esc 关闭</span>
-      <el-button v-if="run.status === 'RUNNING' || run.status === 'QUEUED'" size="small" type="danger" plain :loading="busy" @click="abortRun">中止</el-button>
-      <el-button v-if="run.status === 'INTERRUPTED' || run.status === 'FAILED'" size="small" type="primary" :loading="busy" @click="resumeRun">继续</el-button>
+      <el-button v-write v-if="run.status === 'RUNNING' || run.status === 'QUEUED'" size="small" type="danger" plain :loading="busy" @click="abortRun">中止</el-button>
+      <el-button v-write v-if="run.status === 'INTERRUPTED' || run.status === 'FAILED'" size="small" type="primary" :loading="busy" @click="resumeRun">继续</el-button>
       <el-button circle :icon="Close" @click="emit('close')" />
     </header>
 
@@ -215,9 +215,9 @@ watch(() => props.runId, () => {
           </div>
           <label class="push-choice"><input v-model="pushChoice" type="checkbox" />验证通过后推送到 origin 同名分支（不合并主干）</label>
           <div class="confirm-actions">
-            <el-button type="primary" size="small" :loading="busy" @click="confirm">确认并继续</el-button>
+            <el-button v-write type="primary" size="small" :loading="busy" @click="confirm">确认并继续</el-button>
             <el-input v-model="feedback" size="small" placeholder="驳回原因（重新生成方案）" style="width: 240px" />
-            <el-button size="small" :loading="busy" @click="reject">驳回重出</el-button>
+            <el-button v-write size="small" :loading="busy" @click="reject">驳回重出</el-button>
           </div>
         </div>
       </section>

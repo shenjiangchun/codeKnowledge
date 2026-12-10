@@ -34,6 +34,9 @@ public class GitStatusService {
 
     private static final String GIT_DIR = ".git";
 
+    /** 工具自己写进被分析项目的产物目录（深度分析的证据包归档 `.hisi-devtool/arch-evidence/` 等）。 */
+    static final String OWN_ARTIFACT_DIR = ".hisi-devtool";
+
     /**
      * 检测工作目录是否干净
      * 使用 git status --porcelain 命令检查
@@ -48,11 +51,36 @@ public class GitStatusService {
 
         try {
             String result = executeGitCommand(workingDirectory, "git", "status", "--porcelain");
-            return result == null || result.trim().isEmpty();
+            if (result == null) {
+                return true;
+            }
+            for (String line : result.split("\n")) {
+                if (line.isBlank() || isOwnUntrackedArtifact(line)) {
+                    continue;
+                }
+                return false;
+            }
+            return true;
         } catch (Exception e) {
             log.error("检查工作目录状态失败: {}", workingDirectory, e);
             return false;
         }
+    }
+
+    /**
+     * {@code git status --porcelain} 的这一行是否只是工具自己的未跟踪产物（{@code ?? .hisi-devtool/} 或其下的文件）。
+     * 证据包归档是深度分析自己写进项目目录的，不是用户没提交的更改；算进去的话，做过一次深度分析的项目就再也建不了图。
+     * 已跟踪文件的改动、其它未跟踪文件都不算在内。
+     */
+    static boolean isOwnUntrackedArtifact(String line) {
+        if (line == null || !line.startsWith("?? ")) {
+            return false;
+        }
+        String path = line.substring(3);
+        if (path.length() >= 2 && path.startsWith("\"") && path.endsWith("\"")) {
+            path = path.substring(1, path.length() - 1);
+        }
+        return path.equals(OWN_ARTIFACT_DIR) || path.startsWith(OWN_ARTIFACT_DIR + "/");
     }
 
     /**

@@ -7,6 +7,7 @@ import * as ElementPlusIconsVue from '@element-plus/icons-vue'
 import App from './App.vue'
 import router from './router'
 import pinia from './stores'
+import { createWriteDirective } from '@/directives/write'
 import '@/styles/global.css'
 
 // 开发环境 Mock WebSocket 已禁用
@@ -24,5 +25,7 @@ for (const [key, component] of Object.entries(ElementPlusIconsVue)) {
 app.use(ElementPlus)
 app.use(router)
 app.use(pinia)
+// v6.0 team-platform：写操作入口按角色隐藏（v-write）
+app.directive('write', createWriteDirective(pinia))
 
 app.mount('#app')

@@ -296,6 +296,7 @@ async function onStartPhase2(): Promise<void> {
               {{ isSuccess ? '已完成' : isFailed ? '失败' : '运行中' }}
             </el-tag>
             <el-button
+              v-write
               v-if="canStartPhase2"
               type="primary"
               size="small"
@@ -422,7 +423,7 @@ async function onStartPhase2(): Promise<void> {
       </el-form>
       <template #footer>
         <el-button @click="showPhase2Dialog = false">取消</el-button>
-        <el-button type="primary" :loading="phase2Submitting" @click="onStartPhase2">
+        <el-button v-write type="primary" :loading="phase2Submitting" @click="onStartPhase2">
           开始精确分析
         </el-button>
       </template>

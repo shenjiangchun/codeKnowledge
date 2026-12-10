@@ -79,7 +79,7 @@ function truncate(s: string | null, max = 80): string {
         <p class="rs-sub">从需求描述到影响面、实现方案与验证的多智能体流水线</p>
       </div>
       <div class="rs-actions">
-        <el-button type="primary" size="small" @click="gotoNew">创建新分析</el-button>
+        <el-button v-write type="primary" size="small" @click="gotoNew">创建新分析</el-button>
       </div>
     </header>
     <!-- V3 分组页签：需求分析（本页）/ 项目现状（精准定位） -->

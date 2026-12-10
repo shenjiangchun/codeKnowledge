@@ -71,7 +71,7 @@ async function onDeleteSession(sid: string) {
       </div>
       <div v-else class="chat-empty">
         <p>请从左侧选择会话，或创建新对话</p>
-        <el-button type="primary" @click="showPicker = true">新建对话</el-button>
+        <el-button v-write type="primary" @click="showPicker = true">新建对话</el-button>
       </div>
     </div>
     <ProjectPickerDialog v-model="showPicker" @created="onSessionCreated" />

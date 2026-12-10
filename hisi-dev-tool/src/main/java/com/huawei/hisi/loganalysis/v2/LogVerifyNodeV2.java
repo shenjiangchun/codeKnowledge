@@ -56,8 +56,8 @@ public class LogVerifyNodeV2 implements LogAnalysisDagNode {
     private static final String EVALUATOR_SYSTEM_PROMPT = """
             你是独立的故障诊断评审员，没有参与前面的分析。你的职责是找出问题，不是重写结论。
 
-            对照「证据表」逐条检查每个假设，重点查三类缺陷：
-            1. 幻觉解读：结论与证据内容不符，或证据里根本没有提到所依据的类、方法、配置。
+            对照「证据表」和「源码片段」逐条检查每个假设，重点查三类缺陷：
+            1. 幻觉解读：结论与证据内容不符，或证据表与源码片段里根本没有提到所依据的类、方法、配置。
             2. 症状当根因：把异常抛出点直接当成根因，却没有说明上游为什么会产生这个结果。
             3. 缺少交叉验证：结论只有一个来源支撑，存在同样说得通的其它解释而没有排除。
 
@@ -120,7 +120,7 @@ public class LogVerifyNodeV2 implements LogAnalysisDagNode {
         List<String> evaluatorIssues = new ArrayList<>();
         boolean evaluatorRan = false;
         if (evaluatorEnabled && !verdicts.isEmpty() && llm.isAvailable()) {
-            List<String> result = runEvaluator(pack, hypotheses, verdicts);
+            List<String> result = runEvaluator(input, pack, hypotheses, verdicts);
             if (result != null) {
                 evaluatorIssues.addAll(result);
                 evaluatorRan = true;
@@ -258,11 +258,14 @@ public class LogVerifyNodeV2 implements LogAnalysisDagNode {
     }
 
     @SuppressWarnings("unchecked")
-    private List<String> runEvaluator(EvidencePack pack, List<Map<String, Object>> hypotheses,
-                                      List<Map<String, Object>> verdicts) {
+    private List<String> runEvaluator(Map<String, Object> input, EvidencePack pack,
+                                      List<Map<String, Object>> hypotheses, List<Map<String, Object>> verdicts) {
         try {
             StringBuilder user = new StringBuilder("## 证据表（编号 | 类型 | 说明）\n")
-                    .append(pack.render(12000)).append("\n## 待评审的假设\n");
+                    .append(pack.render(12000));
+            // 与假设生成看同一份源码：否则依据源码内容写出的因果链在评审眼里都是「证据里没提到」
+            LogHypothesisNodeV2.appendCodeBodies(user, LogHypothesisNodeV2.bodiesOf(input));
+            user.append("\n## 待评审的假设\n");
             for (Map<String, Object> h : hypotheses) {
                 user.append("- ").append(h.get("id")).append("：").append(h.get("title")).append('\n');
                 user.append("  根因：").append(h.get("rootCause")).append('\n');

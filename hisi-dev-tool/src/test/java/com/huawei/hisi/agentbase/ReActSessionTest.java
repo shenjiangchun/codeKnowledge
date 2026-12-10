@@ -99,16 +99,16 @@ class ReActSessionTest {
     }
 
     @Test
-    @DisplayName("动作 agent 的令牌透传给 MCP 通道；只读 agent 不透传")
-    void theScopeTokenReachesOnlyActionAgents() {
+    @DisplayName("带了令牌的调用把令牌透传给 MCP 通道；不带令牌的不透传")
+    void theScopeTokenIsForwardedOnlyWhenGiven() {
         when(pi.runWithToken(anyString(), anyString(), any(), any(), anyString(), anyString(), any(), any(), any()))
                 .thenReturn(ok("好的"));
 
         session.run(agent("ram-chat"), "s1", Path.of("."), "系统", "用户", null, () -> false, "user-jwt");
         session.run(agent("ram-clarify"), "s2", Path.of("."), "系统", "用户", null, () -> false, null);
 
-        // ram-chat 的首轮调用带令牌；ram-clarify 的只读调用不带
-        verify(pi, atLeast(1)).runWithToken(eq("ram-act"), anyString(), any(), any(), anyString(), anyString(), any(), any(), eq("user-jwt"));
+        // 第一轮调用带令牌；第二轮不带（v6.0 T2.3 起两个 agent 都是只读的 ram 清单，对话助手实际不再带令牌）
+        verify(pi, atLeast(1)).runWithToken(eq("ram"), anyString(), any(), any(), anyString(), anyString(), any(), any(), eq("user-jwt"));
         verify(pi, atLeast(1)).runWithToken(eq("ram"), anyString(), any(), any(), anyString(), anyString(), any(), any(), isNull());
     }
 

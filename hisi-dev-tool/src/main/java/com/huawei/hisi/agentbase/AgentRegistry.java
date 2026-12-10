@@ -65,8 +65,9 @@ public final class AgentRegistry {
                 "日志根因探查：查图谱与日志形成假设");
         react("log-followup", "log-analysis", List.of("log-triage"), null, 0,
                 "日志追问：围绕报告继续问答");
-        react("ram-chat", "ram-act", List.of("ram-assistant"), null, 0,
-                "RAM 对话助手：查图谱答疑，可发起分析与提交澄清（动作工具，每次运行带用户令牌）");
+        // v6.0 T2.3：对话助手纯只读，发起/继续/确认分析在平台页面操作（原 ram-act 清单与动作工具已下线）
+        react("ram-chat", "ram", List.of("ram-assistant"), null, 0,
+                "RAM 对话助手：查图谱答疑，引导用户到页面上发起分析、提交澄清、确认节点");
         react("merge-impact", FlowToolManifest.ONE_SHOT, List.of("merge-triage"), null, 0,
                 "合并影响面：对 diff 归类影响面与风险");
         react("merge-test-scope", FlowToolManifest.ONE_SHOT, List.of("merge-triage"), null, 0,

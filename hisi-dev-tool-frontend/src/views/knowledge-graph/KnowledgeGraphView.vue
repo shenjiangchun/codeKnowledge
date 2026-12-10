@@ -15,7 +15,7 @@
               {{ showGroupedView ? '分组视图' : '扁平视图' }}
             </el-button>
             <!-- Task 74: 管理分组按钮 -->
-            <el-button size="small" @click="showProjectNameGroupDialog = true">
+            <el-button v-write size="small" @click="showProjectNameGroupDialog = true">
               管理分组
             </el-button>
             <!-- 分组视图 -->
@@ -86,6 +86,7 @@
             </div>
             <!-- 向量生成按钮 -->
             <el-button
+              v-write
               type="primary"
               :loading="isGeneratingVector"
               @click="handleGenerateVector"
@@ -95,6 +96,7 @@
             </el-button>
             <!-- 术语配置按钮 -->
             <el-button
+              v-write
               @click="showGlossaryDialog = true"
               :disabled="!projectPath"
             >
@@ -102,6 +104,7 @@
             </el-button>
             <!-- 前端→后端跨层匹配：建图后自动局部重连、0 点全局重算，按钮只做一次性手动全局重算 -->
             <el-button
+              v-write
               type="success"
               :loading="relinkingFb"
               @click="relinkFrontendBackend"
@@ -117,6 +120,7 @@
             </el-button>
             <!-- 补齐缺失向量按钮 -->
             <el-button
+              v-write
               v-if="missingInfo && missingInfo.missingCount > 0"
               type="warning"
               :loading="isRefreshingMissing"
@@ -136,6 +140,7 @@
             </el-button>
             <!-- 全量生成按钮 + 构建模式选择 -->
             <el-select
+              v-write
               v-model="buildMode"
               size="default"
               style="width: 150px"
@@ -145,6 +150,7 @@
               <el-option label="全量-全删" value="wipe" />
             </el-select>
             <el-button
+              v-write
               type="primary"
               :loading="isGenerating"
               @click="handleFullGenerate"
@@ -154,6 +160,7 @@
             </el-button>
             <!-- 增量生成按钮（仅在有历史记录时显示） -->
             <el-button
+              v-write
               v-if="hasGeneratedRecord"
               type="success"
               :loading="isGenerating"
@@ -221,7 +228,8 @@
             <el-button type="primary" @click="router.push('/project')">去项目管理</el-button>
           </el-empty>
         </el-tab-pane>
-        <el-tab-pane label="语义搜索" name="semanticSearch">
+        <!-- 语义搜索（POST 检索）与生成中心（AI 生成建议）后端都要管理员：成员不出这两个页签 -->
+        <el-tab-pane v-if="authStore.isAdmin" label="语义搜索" name="semanticSearch">
           <SemanticSearchPanel
             v-if="projectPath"
             :project-path="projectPath"
@@ -294,7 +302,7 @@
             </template>
           </el-empty>
         </el-tab-pane>
-        <el-tab-pane label="生成中心" name="generationCenter">
+        <el-tab-pane v-if="authStore.isAdmin" label="生成中心" name="generationCenter">
           <GenerationCenterPanel v-if="activeTab === 'generationCenter'" :project-paths="projectPaths" />
         </el-tab-pane>
       </el-tabs>
@@ -331,6 +339,7 @@
           还有 {{ missingInfo.missingCount - missingInfo.preview.length }} 个方法未显示
         </div>
         <el-button
+          v-write
           type="warning"
           :loading="isRefreshingMissing"
           @click="handleRefreshMissing"
@@ -446,6 +455,7 @@
           </el-form-item>
           <el-form-item>
             <el-button
+              v-write
               type="primary"
               :loading="pathMigrationLoading"
               @click="handleMigratePaths"
@@ -574,6 +584,7 @@ import type { RemoteProject } from '@/types/remote-project'
 import type { GitRepositoryInfo } from '@/types/callchain'
 import type { VectorSearchResult } from '@/api/vectorSearch'
 import { useAppStore } from '@/stores/app'
+import { useAuthStore } from '@/stores/auth'
 import CodeUnderstandingTab from './components/CodeUnderstandingTab.vue'
 import SemanticSearchPanel from './components/SemanticSearchPanel.vue'
 import MethodReferenceGraph from '@/views/call-chain/MethodReferenceGraph.vue'
@@ -585,6 +596,7 @@ import GenerationCenterPanel from './components/GenerationCenterPanel.vue'
 const route = useRoute()
 const router = useRouter()
 const appStore = useAppStore()
+const authStore = useAuthStore()
 
 interface ProjectInfo {
   name: string

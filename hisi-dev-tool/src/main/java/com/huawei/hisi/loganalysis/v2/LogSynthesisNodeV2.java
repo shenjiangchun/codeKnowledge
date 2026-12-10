@@ -171,11 +171,11 @@ public class LogSynthesisNodeV2 implements LogAnalysisDagNode {
         return sb.toString();
     }
 
-    /** LLM 不可用时的报告：只陈述证据里能直接读到的事实。 */
+    /** 没有可用假设时的报告：只陈述证据里能直接读到的事实。 */
     @SuppressWarnings("unchecked")
     private String buildEvidenceOnlyMarkdown(Map<String, Object> input, EvidencePack pack, String patternType) {
         StringBuilder sb = new StringBuilder("## 根因结论\n\n");
-        sb.append("> LLM 未参与本次分析，以下内容由确定性规则根据堆栈与调用图整理，置信度：低。\n\n");
+        sb.append(fallbackBanner(input)).append("\n\n");
         Map<String, Object> parsedError = input.get("parsedError") instanceof Map<?, ?> m ? (Map<String, Object>) m : Map.of();
         sb.append("- 故障模式：").append(patternType).append('\n');
         sb.append("- 根因异常：").append(textOr(parsedError.get("rootCauseException"), "未知")).append('\n');
@@ -195,6 +195,24 @@ public class LogSynthesisNodeV2 implements LogAnalysisDagNode {
             entries.forEach(a -> sb.append("- ").append(a.summary()).append(" [[").append(a.id()).append("]]\n"));
         }
         return sb.toString();
+    }
+
+    /**
+     * 退化报告开头的说明。「模型没参与」（不可用，或没给出假设）与「模型给出的假设都没通过验证」是两回事：
+     * 后者模型其实参与了，写成「未参与」与事实不符（2026-12-08 全量 E2E 实测）。
+     */
+    @SuppressWarnings("unchecked")
+    static String fallbackBanner(Map<String, Object> input) {
+        Object total = null;
+        if (input.get(LogVerifyNodeV2.KEY_VERIFICATION) instanceof Map<?, ?> verification
+                && verification.get("overall") instanceof Map<?, ?> overall) {
+            total = overall.get("total");
+        }
+        if (total instanceof Number n && n.intValue() > 0) {
+            return "> 模型给出了 " + n + " 条根因假设，均未通过验证（理由见「验证结果」），"
+                    + "以下内容由确定性规则根据堆栈与调用图整理，置信度：低。";
+        }
+        return "> LLM 未参与本次分析，以下内容由确定性规则根据堆栈与调用图整理，置信度：低。";
     }
 
     /** LLM 综合成文失败时的报告：按假设逐条列出，不加工。 */

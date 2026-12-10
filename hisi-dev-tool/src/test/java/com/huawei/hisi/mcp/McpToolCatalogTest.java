@@ -31,7 +31,9 @@ import static org.assertj.core.api.Assertions.assertThat;
  *
  * <p>类型规则（实测得出）：入参 schema 的属性名与类型直接取自 Java 形参，字符串入参只有在声明成
  * Java 枚举、且常量名与合同取值逐字相同时才会带上枚举；框架按常量名转换取值。
- * number 入参必须能装下雪花 ID（Long），Integer 会在 3.8e17 量级的 reportId 上溢出。</p>
+ * number 入参必须能装下 ID（Long），Integer 会在 3.8e17 量级的 reportId 上溢出。
+ * 但 number 也只解决了 Java 这一侧：雪花 ID 超出 JS 的安全整数范围，agent 侧一解析就丢精度，
+ * 所以 {@code log_report} / {@code log_report_status} 的 reportId 有意偏离 Node 版合同，按字符串收。</p>
  */
 @DisplayName("进程内 MCP 工具与 Node 版合同一致")
 class McpToolCatalogTest {
@@ -43,16 +45,14 @@ class McpToolCatalogTest {
     private record Param(boolean required, String type, List<String> allowed) {
     }
 
-    /** 原 Node 版 MCP 服务真实吐出的 tools/list（2026-11-27 导出）：工具名 → （入参名 → 形态）。 */
+    /**
+     * 原 Node 版 MCP 服务真实吐出的 tools/list（2026-11-27 导出）：工具名 → （入参名 → 形态）。
+     * v6.0 T2.3 起其中 5 个 act_* 动作工具下线（发起/继续/确认分析改在平台页面操作，MCP 不含写工具），不再列入合同。
+     */
     private static final Map<String, Map<String, Param>> CONTRACT = contract();
 
     static Map<String, Map<String, Param>> contract() {
         Map<String, Map<String, Param>> out = new TreeMap<>();
-        out.put("act_confirm_node", params("session_id", p(true, "string"), "node_name", p(true, "string"), "action", p(true, "string", "approve", "reject"), "feedback", p(false, "string")));
-        out.put("act_resume_session", params("session_id", p(true, "string")));
-        out.put("act_start_analysis", params("raw_input", p(true, "string"), "project_path", p(true, "string"), "mode", p(false, "string")));
-        out.put("act_start_status", params("project_path", p(true, "string"), "question", p(false, "string")));
-        out.put("act_submit_clarification", params("session_id", p(true, "string"), "answers", p(true, "object")));
         out.put("apm_execute_request", params("sessionId", p(true, "string"), "method", p(true, "string", "GET", "POST", "PUT", "DELETE", "PATCH"), "path", p(true, "string"), "body", p(false, "string"), "headers", p(false, "object")));
         out.put("apm_get_report", params("sessionId", p(true, "string")));
         out.put("apm_get_trace", params("traceId", p(true, "string")));
@@ -88,8 +88,9 @@ class McpToolCatalogTest {
         out.put("kg_upstream", params("nodeId", p(true, "string"), "maxDepth", p(false, "number"), "projectPaths", p(true, "array"), "projectPath", p(false, "string"), "crossService", p(false, "boolean"), "language", p(false, "string", "java", "python", "typescript")));
         out.put("log_analyze", params("message", p(false, "string"), "stackTrace", p(false, "string"), "serviceName", p(false, "string"), "traceId", p(false, "string"), "errorType", p(false, "string")));
         out.put("log_query", params("keyword", p(false, "string"), "logLevel", p(false, "string", "ERROR", "WARN", "INFO", "DEBUG"), "appId", p(false, "string"), "traceId", p(false, "string"), "contentContains", p(false, "string"), "dslQuery", p(false, "string"), "startTime", p(false, "string"), "endTime", p(false, "string"), "size", p(false, "number"), "errorOnly", p(false, "boolean"), "sortOrder", p(false, "string", "asc", "desc")));
-        out.put("log_report", params("reportId", p(true, "number")));
-        out.put("log_report_status", params("reportId", p(true, "number")));
+        // 报告 ID 是雪花号：按 number 收时 agent 侧（JS）解析会丢精度（…720 → …700），这两处有意偏离 Node 版合同，改成字符串
+        out.put("log_report", params("reportId", p(true, "string")));
+        out.put("log_report_status", params("reportId", p(true, "string")));
         out.put("ma_diff_files", params("worktree", p(true, "string"), "runId", p(true, "number")));
         out.put("ma_impact_entries", params("worktree", p(true, "string"), "runId", p(true, "number")));
         out.put("ma_test_scope", params("worktree", p(true, "string"), "runId", p(true, "number"), "entryId", p(false, "string")));
@@ -147,7 +148,7 @@ class McpToolCatalogTest {
     void everyManifestMcpToolIsExposed() throws Exception {
         Set<String> exposed = exposedTools().keySet();
         List<String> missing = new ArrayList<>();
-        for (String flow : List.of("arch-react", "log-analysis", "ram", "ram-act", "chat-read",
+        for (String flow : List.of("arch-react", "log-analysis", "ram", "chat-read",
                 "workbench-read", "workbench-dev", FlowToolManifest.ONE_SHOT)) {
             for (String tool : FlowToolManifest.forFlow(flow).tools()) {
                 if (tool.startsWith("mcp__") && !exposed.contains(tool.substring(MCP_PREFIX.length()))) {

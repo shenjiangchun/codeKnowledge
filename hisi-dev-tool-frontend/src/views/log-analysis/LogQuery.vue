@@ -7,7 +7,8 @@
       </div>
     </header>
     <el-tabs v-model="activeTab" type="border-card">
-      <el-tab-pane label="日志查询" name="query">
+      <!-- 日志查询与粘贴分析都走 POST（后端要管理员）：成员不出这个页签 -->
+      <el-tab-pane v-if="authStore.isAdmin" label="日志查询" name="query">
         <!-- 粘贴堆栈直接分析:不依赖内网日志云,是离开 LogCloud 的用户进入诊断旅程的唯一入口 -->
         <el-card shadow="never" class="paste-analyze-card">
           <template #header>
@@ -310,7 +311,7 @@
             配置定时任务自动拉取指定应用的错误日志，系统将按设定间隔自动执行日志查询并入库分析。
           </el-alert>
 
-          <el-button type="primary" @click="showAddConfigDialog" style="margin-bottom: 16px">
+          <el-button v-write type="primary" @click="showAddConfigDialog" style="margin-bottom: 16px">
             <el-icon><Plus /></el-icon> 新增配置
           </el-button>
 
@@ -333,8 +334,9 @@
             <el-table-column label="操作" width="200">
               <template #default="{ row }">
                 <el-button type="success" link size="small" @click="viewConfigReports(row)">查看报告</el-button>
-                <el-button type="primary" link size="small" @click="editConfig(row)">编辑</el-button>
+                <el-button v-write type="primary" link size="small" @click="editConfig(row)">编辑</el-button>
                 <el-button
+                  v-write
                   :type="row.enabled ? 'warning' : 'success'"
                   link
                   size="small"
@@ -342,7 +344,7 @@
                 >
                   {{ row.enabled ? '禁用' : '启用' }}
                 </el-button>
-                <el-button type="danger" link size="small" @click="deleteConfig(row)">删除</el-button>
+                <el-button v-write type="danger" link size="small" @click="deleteConfig(row)">删除</el-button>
               </template>
             </el-table-column>
           </el-table>
@@ -459,10 +461,10 @@
                 <el-button type="info" link size="small" @click="viewReportSnapshot(row)">
                   查看快照
                 </el-button>
-                <el-button type="warning" link size="small" @click="handleReanalyzeReport(row)" :disabled="row.status === 'processing' || row.reanalyzing" :loading="row.reanalyzing">
+                <el-button v-write type="warning" link size="small" @click="handleReanalyzeReport(row)" :disabled="row.status === 'processing' || row.reanalyzing" :loading="row.reanalyzing">
                   重新分析
                 </el-button>
-                <el-button type="danger" link size="small" @click="handleDeleteReport(row)">
+                <el-button v-write type="danger" link size="small" @click="handleDeleteReport(row)">
                   删除
                 </el-button>
               </template>
@@ -746,8 +748,10 @@ import type { LogEntry, Report } from '@/types/log'
 import { parseJavaErrorLog, type ParsedErrorLog } from '@/utils/logParser'
 import { renderMarkdown } from '@/utils/markdown'
 import { downloadBlob } from '@/utils/download'
+import { useAuthStore } from '@/stores/auth'
 
 const router = useRouter()
+const authStore = useAuthStore()
 
 const loading = ref(false)
 const logs = ref<LogEntry[]>([])
@@ -756,6 +760,12 @@ const selectedLog = ref<LogEntry | null>(null)
 
 // ========== Tab 状态 ==========
 const activeTab = ref('query')
+// 成员没有「日志查询」页签；登录态回来后发现当前页签不可见，就退到「分析报告」
+watch([activeTab, () => authStore.initialized, () => authStore.isAdmin], ([tab, ready, admin]) => {
+  if (ready && !admin && tab === 'query') {
+    activeTab.value = 'reports'
+  }
+}, { immediate: true })
 
 // ========== 配置管理 ==========
 const configLoading = ref(false)

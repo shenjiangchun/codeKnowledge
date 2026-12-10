@@ -16,16 +16,16 @@
           clearable
         >
           <template #append>
-            <el-button @click="selectDirectory">选择目录</el-button>
+            <el-button v-write @click="selectDirectory">选择目录</el-button>
           </template>
         </el-input>
       </el-form-item>
 
       <el-form-item>
-        <el-button type="primary" @click="handleSave" :loading="saving">
+        <el-button v-write type="primary" @click="handleSave" :loading="saving">
           保存配置
         </el-button>
-        <el-button @click="handleReset">重置</el-button>
+        <el-button v-write @click="handleReset">重置</el-button>
       </el-form-item>
     </el-form>
 

@@ -4,6 +4,8 @@ import { nextTick } from 'vue'
 import { createPinia, setActivePinia, type Pinia } from 'pinia'
 import ElementPlus from 'element-plus'
 import { useAppStore } from '@/stores/app'
+import { useAuthStore } from '@/stores/auth'
+import { createWriteDirective } from '@/directives/write'
 import ArchitectureDiagnosisView from '../ArchitectureDiagnosisView.vue'
 
 // Mock the API module so report generation / snapshot loading is fully controllable.
@@ -77,6 +79,8 @@ describe('ArchitectureDiagnosisView history snapshot flow', () => {
     localStorage.clear()
     pinia = createPinia()
     setActivePinia(pinia)
+    // 这组用例看的是管理员视角（导出、AI 深度分析页签对成员隐藏）
+    useAuthStore(pinia).role = 'ADMIN'
     getReportMock.mockReset()
     getSnapshotsMock.mockReset()
     getSnapshotReportMock.mockReset()
@@ -91,7 +95,7 @@ describe('ArchitectureDiagnosisView history snapshot flow', () => {
     getSnapshotsMock.mockResolvedValue({ snapshots: [snapshot(7, 88, 'B')], total: 1 })
     getSnapshotReportMock.mockResolvedValue(reportOf(88, 'B'))
 
-    const wrapper = mount(ArchitectureDiagnosisView, { global: { plugins: [ElementPlus, pinia] } })
+    const wrapper = mount(ArchitectureDiagnosisView, { global: { plugins: [ElementPlus, pinia], directives: { write: createWriteDirective(pinia) } } })
     await flushPromises()
     await nextTick()
 
@@ -106,7 +110,7 @@ describe('ArchitectureDiagnosisView history snapshot flow', () => {
     localStorage.setItem('hisi-selected-projects', JSON.stringify([{ name: 'A', path: '/a' }]))
     getSnapshotsMock.mockResolvedValue({ snapshots: [], total: 0 })
 
-    const wrapper = mount(ArchitectureDiagnosisView, { global: { plugins: [ElementPlus, pinia] } })
+    const wrapper = mount(ArchitectureDiagnosisView, { global: { plugins: [ElementPlus, pinia], directives: { write: createWriteDirective(pinia) } } })
     await flushPromises()
     await nextTick()
 
@@ -125,7 +129,7 @@ describe('ArchitectureDiagnosisView history snapshot flow', () => {
       return id === 1 ? reportOf(88, 'B') : reportOf(60, 'C')
     })
 
-    const wrapper = mount(ArchitectureDiagnosisView, { global: { plugins: [ElementPlus, pinia] } })
+    const wrapper = mount(ArchitectureDiagnosisView, { global: { plugins: [ElementPlus, pinia], directives: { write: createWriteDirective(pinia) } } })
     await flushPromises()
     await nextTick()
 
@@ -148,7 +152,7 @@ describe('ArchitectureDiagnosisView history snapshot flow', () => {
     getSnapshotReportMock.mockResolvedValue(reportOf(88, 'B'))
     exportReportMock.mockResolvedValue(new Blob(['markdown']))
 
-    const wrapper = mount(ArchitectureDiagnosisView, { global: { plugins: [ElementPlus, pinia] } })
+    const wrapper = mount(ArchitectureDiagnosisView, { global: { plugins: [ElementPlus, pinia], directives: { write: createWriteDirective(pinia) } } })
     await flushPromises()
     await nextTick()
 
@@ -177,7 +181,7 @@ describe('ArchitectureDiagnosisView history snapshot flow', () => {
     })
 
     const store = useAppStore()
-    const wrapper = mount(ArchitectureDiagnosisView, { global: { plugins: [ElementPlus, pinia] } })
+    const wrapper = mount(ArchitectureDiagnosisView, { global: { plugins: [ElementPlus, pinia], directives: { write: createWriteDirective(pinia) } } })
     await flushPromises()
     await nextTick()
 
