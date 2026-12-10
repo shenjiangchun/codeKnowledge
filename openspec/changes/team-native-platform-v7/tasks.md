@@ -16,7 +16,7 @@
 - [x] 1.4 子任务/依赖：parent_id + blocked_by；依赖收齐事件。验收：子任务列表、阻塞解阻触发
 - [x] 1.5 评论与附件：Markdown + @提及 + 文件系统附件；revision 防覆盖。验收：并发编辑冲突返回 409
 - [x] 1.6 视图：列表/看板/表格 + 筛选 + 保存视图。验收：三视图切换与筛选正确；保存视图可命名/恢复/重命名/删除
-- [ ] 1.7 技术债迁移：`workbench_item` 全量映射为 issue（243 条，含 DONE/FAILED）；`team_debt_issue_map` 建立；看板页 = 筛选视图 + KPI 头。验收：228 条未清零可派发、历史可追溯、旧表不删
+- [x] 1.7 技术债迁移：`workbench_item` 全量映射为 issue（243 条，含 DONE/FAILED）；`team_debt_issue_map` 建立；看板页 = 筛选视图 + KPI 头。验收：228 条未清零可派发、历史可追溯、旧表不删
 - [ ] 1.8 收件箱与通知：通知表、已读、四类事件（待我决策/指派给我/运行失败/MR 待评审）；"待确认中心"并入。验收：四类事件各触发一次收件箱可见
 - [ ] 1.9 WeLink/邮件 桩：渠道抽象 + 本地模拟件。验收：模拟件收到推送
 - [ ] 1.10 SQLite WAL：启动时 `PRAGMA journal_mode=WAL` + busy_timeout=5000 + 单写者队列 + 读连接池；与 `SqliteLegacyDatabaseAdoption` 协调。验收：并发写不报 locked；重启数据完好
