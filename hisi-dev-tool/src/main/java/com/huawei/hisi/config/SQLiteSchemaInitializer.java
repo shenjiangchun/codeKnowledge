@@ -538,7 +538,7 @@ public class SQLiteSchemaInitializer {
                 updated_at     INTEGER DEFAULT (strftime('%s','now'))
             )
             """);
-                // v7.0 M2.5：issue 唤醒规则（8 类条件，上限 32/issue；done 后全部关闭）
+        // v7.0 M2.5：issue 唤醒规则（8 类条件，上限 32/issue；done 后全部关闭）
         jdbcTemplate.execute("""
             CREATE TABLE IF NOT EXISTS team_wakeup (
                 id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -549,6 +549,31 @@ public class SQLiteSchemaInitializer {
                 agent_id    INTEGER,
                 active      INTEGER NOT NULL DEFAULT 1,
                 last_fired_at INTEGER,
+                created_at  INTEGER DEFAULT (strftime('%s','now'))
+            )
+            """);
+        // v7.0 M2.5：平台级定时自动化（一次性/周期，可暂停/删除，执行记录保留）
+        jdbcTemplate.execute("""
+            CREATE TABLE IF NOT EXISTS team_schedule (
+                id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                name        TEXT NOT NULL,
+                work_kind   TEXT NOT NULL,
+                trigger_kind TEXT NOT NULL,
+                condition   TEXT NOT NULL DEFAULT '{}',
+                agent_id    INTEGER,
+                issue_id    INTEGER,
+                active      INTEGER NOT NULL DEFAULT 1,
+                last_run_at INTEGER,
+                created_at  INTEGER DEFAULT (strftime('%s','now'))
+            )
+            """);
+        jdbcTemplate.execute("""
+            CREATE TABLE IF NOT EXISTS team_schedule_run (
+                id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                schedule_id INTEGER NOT NULL,
+                task_id     INTEGER,
+                status      TEXT NOT NULL DEFAULT 'fired',
+                note        TEXT,
                 created_at  INTEGER DEFAULT (strftime('%s','now'))
             )
             """);
