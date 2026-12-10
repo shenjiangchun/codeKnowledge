@@ -18,6 +18,9 @@ const shell = useShell()
 const authStore = useAuthStore()
 const appStore = useAppStore()
 
+// v7.0 M5.1：移动端菜单按钮（≤720px 时顶栏菜单键同时开抽屉）
+const emit = defineEmits<{ (e: 'toggle-menu'): void }>()
+
 const paletteOpen = ref(false)
 const inboxOpen = ref(false)
 const trayOpen = ref(false)
@@ -79,7 +82,8 @@ watch(() => authStore.isLoggedIn, (v) => {
 
 <template>
   <el-header class="app-header">
-    <button class="tb-btn menu-btn" type="button" aria-label="收起/展开导航" @click="toggleRail">
+    <button class="tb-btn menu-btn" type="button" aria-label="收起/展开导航"
+            @click="toggleRail(); emit('toggle-menu')">
       <el-icon><Menu /></el-icon>
     </button>
 

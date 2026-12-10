@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import AppHeader from './AppHeader.vue'
 import AppSidebar from './AppSidebar.vue'
@@ -11,13 +11,19 @@ onMounted(() => authStore.init())
 const route = useRoute()
 // 图谱类整宽页面由路由 meta.fullBleed 逃生，不走 1320px 内容上限
 const fullBleed = computed(() => Boolean(route.meta.fullBleed))
+
+// v7.0 M5.1：移动端侧栏抽屉（≤720px 覆盖式展开，路由切换自动收起）
+const mobileOpen = ref(false)
+watch(() => route.fullPath, () => {
+  mobileOpen.value = false
+})
 </script>
 
 <template>
   <el-container class="app-layout">
-    <AppSidebar />
+    <AppSidebar :mobile-open="mobileOpen" @close="mobileOpen = false" />
     <el-container class="main-container">
-      <AppHeader />
+      <AppHeader @toggle-menu="mobileOpen = !mobileOpen" />
       <el-main class="app-main">
         <div :class="fullBleed ? 'page-bleed' : 'page-in'">
           <router-view v-slot="{ Component, route: r }">

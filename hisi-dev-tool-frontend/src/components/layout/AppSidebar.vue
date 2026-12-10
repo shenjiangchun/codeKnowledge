@@ -77,6 +77,10 @@ const authStore = useAuthStore()
 // 顶层解构:模板里 railCollapsed 才会被自动解包(嵌套在 shell 对象里不会,曾导致恒真恒收起)
 const { railCollapsed } = useShell()
 
+// v7.0 M5.1：移动端抽屉（≤720px 覆盖式展开；点击遮罩关闭）
+defineProps<{ mobileOpen?: boolean }>()
+const emit = defineEmits<{ (e: 'close'): void }>()
+
 /** 不可用菜单保留可见但禁用（提示先选项目），管理员在平台管理组拼接用户管理 */
 const groups = computed(() => {
   const gs = baseGroups.map(g => ({
@@ -116,7 +120,7 @@ function isActive(item: MenuItem): boolean {
 </script>
 
 <template>
-  <aside class="app-sidebar" :class="{ collapsed: railCollapsed }">
+  <aside class="app-sidebar" :class="{ collapsed: railCollapsed, 'mobile-open': mobileOpen }">
     <div class="sidebar-brand">
       <span class="brand-glyph" aria-hidden="true">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -145,6 +149,7 @@ function isActive(item: MenuItem): boolean {
       </template>
     </nav>
   </aside>
+  <div v-if="mobileOpen" class="sidebar-backdrop" aria-hidden="true" @click="emit('close')" />
 </template>
 
 <style scoped>
@@ -157,6 +162,35 @@ function isActive(item: MenuItem): boolean {
   flex-shrink: 0;
   overflow: hidden;
   transition: width var(--dur) ease;
+}
+
+/* v7.0 M5.1：移动端（≤720px）侧栏改为覆盖式抽屉 */
+.sidebar-backdrop {
+  display: none;
+}
+
+@media (max-width: 720px) {
+  .app-sidebar {
+    position: fixed;
+    top: 0;
+    left: 0;
+    height: 100vh;
+    z-index: 1200;
+    transform: translateX(-100%);
+    transition: transform var(--dur) ease;
+  }
+
+  .app-sidebar.mobile-open {
+    transform: translateX(0);
+  }
+
+  .sidebar-backdrop {
+    display: block;
+    position: fixed;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.4);
+    z-index: 1199;
+  }
 }
 
 /* ── 品牌区 ── */
