@@ -1,50 +1,50 @@
 import request from '@/utils/request'
 
 export interface TeamIssue {
-  id: number
-  identifier: number
+  id: number | string
+  identifier: number | string
   projectId: string
   type: string
   title: string
   description: string
   status: string
   priority: string
-  assigneeId: number | null
+  assigneeId: number | string | null
   assigneeName: string | null
   reporter: string
-  parentId: number | null
-  revision: number
-  createdAt: number
-  updatedAt: number
+  parentId: number | string | null
+  revision: number | string
+  createdAt: number | string
+  updatedAt: number | string
   labels: string[]
 }
 
 export interface ColumnDef {
-  id: number
+  id: number | string
   projectId: string
   name: string
   type: 'select' | 'text' | 'number'
   options: string
-  sortOrder: number
+  sortOrder: number | string
 }
 
 export interface IssueProperty {
-  defId: number
+  defId: number | string
   name: string
   value: string
 }
 
 export interface IssueEvent {
-  id: number
+  id: number | string
   actor: string
   kind: string
   fromValue: string
   toValue: string
-  createdAt: number
+  createdAt: number | string
 }
 
 export interface TeamLabel {
-  id: number
+  id: number | string
   projectId: string
   name: string
   color: string
@@ -64,31 +64,31 @@ export const issueApi = {
     return request.post(`/team/projects/${projectId}/issues`, payload)
   },
 
-  detail(projectId: string, issueId: number): Promise<{ issue: TeamIssue; properties: IssueProperty[]; events: IssueEvent[] }> {
+  detail(projectId: string, issueId: number | string): Promise<{ issue: TeamIssue; properties: IssueProperty[]; events: IssueEvent[] }> {
     return request.get(`/team/projects/${projectId}/issues/${issueId}`)
   },
 
-  update(projectId: string, issueId: number, payload: { title?: string; description?: string; priority?: string; revision: number }): Promise<TeamIssue> {
+  update(projectId: string, issueId: number | string, payload: { title?: string; description?: string; priority?: string; revision: number | string }): Promise<TeamIssue> {
     return request.put(`/team/projects/${projectId}/issues/${issueId}`, payload)
   },
 
-  changeStatus(projectId: string, issueId: number, status: string, revision: number): Promise<TeamIssue> {
+  changeStatus(projectId: string, issueId: number | string, status: string, revision: number | string): Promise<TeamIssue> {
     return request.put(`/team/projects/${projectId}/issues/${issueId}/status`, { status, revision })
   },
 
-  assign(projectId: string, issueId: number, assigneeId: number | null): Promise<TeamIssue> {
+  assign(projectId: string, issueId: number | string, assigneeId: number | null): Promise<TeamIssue> {
     return request.put(`/team/projects/${projectId}/issues/${issueId}/assignee`, { assigneeId })
   },
 
-  setPriority(projectId: string, issueId: number, priority: string): Promise<TeamIssue> {
+  setPriority(projectId: string, issueId: number | string, priority: string): Promise<TeamIssue> {
     return request.put(`/team/projects/${projectId}/issues/${issueId}/priority`, { priority })
   },
 
-  setLabels(projectId: string, issueId: number, labelIds: number[]): Promise<TeamIssue> {
+  setLabels(projectId: string, issueId: number | string, labelIds: number[]): Promise<TeamIssue> {
     return request.put(`/team/projects/${projectId}/issues/${issueId}/labels`, { labelIds })
   },
 
-  setProperty(projectId: string, issueId: number, defId: number, value: string): Promise<void> {
+  setProperty(projectId: string, issueId: number | string, defId: number | string, value: string): Promise<void> {
     return request.put(`/team/projects/${projectId}/issues/${issueId}/properties/${defId}`, { value })
   },
 
@@ -100,7 +100,7 @@ export const issueApi = {
     return request.post(`/team/projects/${projectId}/issues/columns`, payload)
   },
 
-  deleteColumn(projectId: string, defId: number): Promise<void> {
+  deleteColumn(projectId: string, defId: number | string): Promise<void> {
     return request.delete(`/team/projects/${projectId}/issues/columns/${defId}`)
   },
 

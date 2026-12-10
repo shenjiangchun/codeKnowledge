@@ -77,6 +77,15 @@ public class IssueController {
         return projectRepository.isLead(projectId, userId);
     }
 
+    /** 「自己负责」= 指派给我，或未指派时由创建者负责（v7.0 M1.3）。 */
+    private boolean owns(TeamIssue issue, SecurityContext ctx, Long userId) {
+        if (issue.assigneeId() != null && issue.assigneeId().equals(userId)) {
+            return true;
+        }
+        return issue.assigneeId() == null && ctx != null
+                && ctx.username() != null && ctx.username().equals(issue.reporter());
+    }
+
     @GetMapping
     public ApiResponse<List<TeamIssue>> list(HttpServletRequest request, @PathVariable String projectId,
                                              @RequestParam(required = false) String status) {
@@ -107,7 +116,7 @@ public class IssueController {
         if (priority != null && !List.of("low", "medium", "high", "urgent").contains(priority)) {
             return ApiResponse.<TeamIssue>builder().code(400).message("priority 只允许 low/medium/high/urgent").build();
         }
-        Long assigneeId = body.get("assigneeId") instanceof Number n ? n.longValue() : null;
+        Long assigneeId = toLong(body.get("assigneeId"));
         TeamIssue issue = issueRepository.create(projectId, "task", title.trim(),
                 str(body.get("description")), priority == null ? "medium" : priority,
                 ctx.username(), assigneeId);
@@ -147,10 +156,11 @@ public class IssueController {
         Long userId = userIdOf(ctx);
         TeamIssue issue = found.get();
         boolean privileged = isLeadOrAdmin(request, projectId, ctx, userId);
-        if (!privileged && (issue.assigneeId() == null || !issue.assigneeId().equals(userId))) {
+        if (!privileged && !owns(issue, ctx, userId)) {
             return ApiResponse.<TeamIssue>builder().code(403).message("仅自己负责的 issue 可编辑（负责人/管理员不限）").build();
         }
-        int revision = body.get("revision") instanceof Number n ? n.intValue() : issue.revision();
+        int revision = body.get("revision") == null ? issue.revision()
+                : Math.toIntExact(toLong(body.get("revision")));
         String priority = str(body.get("priority"));
         if (priority != null && !privileged) {
             return ApiResponse.<TeamIssue>builder().code(403).message("优先级仅负责人/管理员可改").build();
@@ -185,10 +195,11 @@ public class IssueController {
         Long userId = userIdOf(ctx);
         TeamIssue issue = found.get();
         boolean privileged = isLeadOrAdmin(request, projectId, ctx, userId);
-        if (!privileged && (issue.assigneeId() == null || !issue.assigneeId().equals(userId))) {
+        if (!privileged && !owns(issue, ctx, userId)) {
             return ApiResponse.<TeamIssue>builder().code(403).message("仅自己负责的 issue 可流转状态").build();
         }
-        int revision = body.get("revision") instanceof Number n ? n.intValue() : issue.revision();
+        int revision = body.get("revision") == null ? issue.revision()
+                : Math.toIntExact(toLong(body.get("revision")));
         boolean ok = issueRepository.setStatus(issueId, revision, status);
         if (!ok) {
             return ApiResponse.<TeamIssue>builder().code(409).message("内容已被他人修改，请刷新后重试").build();
@@ -213,7 +224,7 @@ public class IssueController {
         if (found.isEmpty() || !projectId.equals(found.get().projectId())) {
             return ApiResponse.<TeamIssue>builder().code(404).message("issue 不存在").build();
         }
-        Long assigneeId = body.get("assigneeId") instanceof Number n ? n.longValue() : null;
+        Long assigneeId = toLong(body.get("assigneeId"));
         if (assigneeId != null && !userRepository.existsById(assigneeId)) {
             return ApiResponse.<TeamIssue>builder().code(400).message("用户不存在").build();
         }
@@ -264,8 +275,9 @@ public class IssueController {
         if (found.isEmpty() || !projectId.equals(found.get().projectId())) {
             return ApiResponse.<TeamIssue>builder().code(404).message("issue 不存在").build();
         }
-        List<Long> labelIds = body.get("labelIds") instanceof List<?> list
-                ? list.stream().filter(o -> o instanceof Number).map(o -> ((Number) o).longValue()).toList()
+        Object raw = body.get("labelIds");
+        List<Long> labelIds = raw instanceof List<?> list
+                ? list.stream().filter(o -> o != null).map(this::toLong).filter(java.util.Objects::nonNull).toList()
                 : List.of();
         issueRepository.setIssueLabels(issueId, labelIds);
         return ApiResponse.success(issueRepository.findById(issueId).orElseThrow());
@@ -374,5 +386,19 @@ public class IssueController {
 
     private String str(Object value) {
         return value == null ? null : String.valueOf(value);
+    }
+
+    /**
+     * 数字解析：全局 Jackson 配置把 Long 序列化为字符串（雪花 ID 防前端精度丢失），
+     * 因此入参里的 id/revision 可能是字符串，Number 与数字字符串都接受。
+     */
+    private Long toLong(Object value) {
+        if (value instanceof Number n) {
+            return n.longValue();
+        }
+        if (value instanceof String s && s.matches("\\d+")) {
+            return Long.parseLong(s);
+        }
+        return null;
     }
 }

@@ -148,7 +148,7 @@ const creating = ref(false)
 const createForm = reactive({ title: '', description: '', priority: 'medium' })
 
 const detailVisible = ref(false)
-const detail = ref<{ issue: TeamIssue; properties: unknown[]; events: { id: number; actor: string; kind: string; fromValue: string; toValue: string; createdAt: number }[] } | null>(null)
+const detail = ref<{ issue: TeamIssue; properties: unknown[]; events: { id: number | string; actor: string; kind: string; fromValue: string; toValue: string; createdAt: number | string }[] } | null>(null)
 const statusDraft = ref('')
 const priorityDraft = ref('')
 const descDraft = ref('')
@@ -212,7 +212,7 @@ async function handleCreate() {
 
 async function openDetail(issue: TeamIssue) {
   try {
-    detail.value = await issueApi.detail(issue.projectId, issue.id)
+    detail.value = await issueApi.detail(issue.projectId, Number(issue.id))
     statusDraft.value = detail.value.issue.status
     priorityDraft.value = detail.value.issue.priority
     descDraft.value = detail.value.issue.description
@@ -225,7 +225,7 @@ async function openDetail(issue: TeamIssue) {
 async function handleStatus(value: string) {
   if (!detail.value) return
   try {
-    await issueApi.changeStatus(detail.value.issue.projectId, detail.value.issue.id, value, detail.value.issue.revision)
+    await issueApi.changeStatus(detail.value.issue.projectId, Number(detail.value.issue.id), value, detail.value.issue.revision)
     ElMessage.success('状态已更新')
     await openDetail(detail.value.issue)
     await loadIssues()
@@ -237,7 +237,7 @@ async function handleStatus(value: string) {
 async function handlePriority(value: string) {
   if (!detail.value) return
   try {
-    await issueApi.setPriority(detail.value.issue.projectId, detail.value.issue.id, value)
+    await issueApi.setPriority(detail.value.issue.projectId, Number(detail.value.issue.id), value)
     await openDetail(detail.value.issue)
     await loadIssues()
   } catch (err: unknown) {
@@ -248,7 +248,7 @@ async function handlePriority(value: string) {
 async function handleSaveDesc() {
   if (!detail.value) return
   try {
-    await issueApi.update(detail.value.issue.projectId, detail.value.issue.id, {
+    await issueApi.update(detail.value.issue.projectId, Number(detail.value.issue.id), {
       description: descDraft.value,
       revision: detail.value.issue.revision
     })
@@ -323,9 +323,9 @@ function eventLabel(e: { kind: string; actor: string; fromValue: string; toValue
   return `${e.actor ?? '系统'} ${kind}${detail}`
 }
 
-function formatTime(ts: number) {
+function formatTime(ts: number | string) {
   if (!ts) return '-'
-  return new Date(ts * 1000).toLocaleString()
+  return new Date(Number(ts) * 1000).toLocaleString()
 }
 
 onMounted(loadProjects)

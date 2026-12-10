@@ -290,4 +290,23 @@ class AdminOnlyInterceptorTest {
             verify(resp).setStatus(403);
         }
     }
+
+    @Test
+    @DisplayName("issue 写操作（…/issues/**）登录即可进入（v7.0 M1.3），由 IssueController 裁决")
+    void issueEndpointsAreControllerDecided() throws Exception {
+        SecurityContext member = new SecurityContext("alice", "MEMBER");
+        for (String uri : List.of(
+                "/api/team/projects/7/issues",
+                "/api/team/projects/7/issues/12",
+                "/api/team/projects/7/issues/12/status",
+                "/api/team/projects/7/issues/12/assignee",
+                "/api/team/projects/7/issues/12/labels",
+                "/api/team/projects/7/issues/columns",
+                "/api/team/projects/7/issues/labels")) {
+            String method = uri.endsWith("columns") || uri.endsWith("issues") || uri.endsWith("labels")
+                    ? "POST" : "PUT";
+            assertThat(interceptor.preHandle(request(method, uri, member), response(), new Object()))
+                    .as(method + " " + uri).isTrue();
+        }
+    }
 }

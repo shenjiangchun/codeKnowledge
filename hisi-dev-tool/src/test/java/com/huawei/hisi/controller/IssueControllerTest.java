@@ -180,4 +180,23 @@ class IssueControllerTest {
         assertEquals(200, resp.getCode());
         assertEquals(10L, ((TeamIssue) resp.getData().get("issue")).id());
     }
+
+    @Test
+    @DisplayName("字符串数字入参（全局 Long→String 序列化协议）：labelIds/assigneeId/revision 均可解析")
+    void stringNumericInputsAreParsed() {
+        asAdmin();
+        when(issueRepository.findById(10L)).thenReturn(Optional.of(issue(10L, 7L, 3)));
+        ApiResponse<TeamIssue> labels = controller.setLabels(request, "p1", 10L,
+                Map.of("labelIds", java.util.List.of("2", "3")));
+        assertEquals(200, labels.getCode());
+        verify(issueRepository).setIssueLabels(10L, java.util.List.of(2L, 3L));
+
+        when(userRepository.existsById(9L)).thenReturn(true);
+        when(issueRepository.setAssignee(eq(10L), anyString(), eq(9L))).thenReturn(true);
+        assertEquals(200, controller.assign(request, "p1", 10L, Map.of("assigneeId", "9")).getCode());
+
+        when(issueRepository.setStatus(10L, 3, "done")).thenReturn(true);
+        assertEquals(200, controller.changeStatus(request, "p1", 10L,
+                Map.of("status", "done", "revision", "3")).getCode());
+    }
 }
