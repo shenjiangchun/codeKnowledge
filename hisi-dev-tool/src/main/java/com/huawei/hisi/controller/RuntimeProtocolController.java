@@ -1,5 +1,6 @@
 package com.huawei.hisi.controller;
 
+import com.huawei.hisi.config.SecurityContext;
 import com.huawei.hisi.repository.RuntimeRepository;
 import com.huawei.hisi.service.RuntimeProtocolService;
 import jakarta.servlet.http.HttpServletRequest;
@@ -212,9 +213,13 @@ public class RuntimeProtocolController {
         return ok(data);
     }
 
-    /** 平台侧建任务（管理员，走 /api/** 拦截器 ADMIN 闸）。 */
+    /** 平台侧建任务（管理员，经用户 JWT 校验——本控制器整体豁免 ADMIN 拦截器，此处自检）。 */
     @PostMapping("/admin/tasks")
-    public Map<String, Object> createTask(@RequestBody Map<String, Object> body) {
+    public Map<String, Object> createTask(HttpServletRequest request, @RequestBody Map<String, Object> body) {
+        SecurityContext ctx = (SecurityContext) request.getAttribute(SecurityContext.ATTR_NAME);
+        if (ctx == null || !ctx.isAdmin()) {
+            return error(403, "仅管理员可建任务");
+        }
         RuntimeRepository.TaskRow task = protocolService.createTask(
                 body.get("agentId") == null ? null : Long.parseLong(String.valueOf(body.get("agentId"))),
                 body.get("issueId") == null ? null : Long.parseLong(String.valueOf(body.get("issueId"))),
