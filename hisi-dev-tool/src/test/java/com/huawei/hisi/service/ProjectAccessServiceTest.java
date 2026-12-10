@@ -49,7 +49,7 @@ class ProjectAccessServiceTest {
     }
 
     private void user(long id, String username) {
-        when(userRepository.findByUsername(username)).thenReturn(Optional.of(new UserWithPassword(id, username, "x", "MEMBER", 1L)));
+        when(userRepository.findByUsername(username)).thenReturn(Optional.of(new UserWithPassword(id, username, "x", "MEMBER", "ACTIVE", 1L)));
     }
 
     @Test

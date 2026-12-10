@@ -5,12 +5,14 @@ import com.huawei.hisi.config.SecurityContext;
 import com.huawei.hisi.model.ApiResponse;
 import com.huawei.hisi.model.User;
 import com.huawei.hisi.repository.UserRepository;
+import com.huawei.hisi.service.InvitationService;
 import com.huawei.hisi.service.SseTicketService;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.Map;
+import java.util.Optional;
 
 @RestController
 @RequestMapping("/api/auth")
@@ -20,13 +22,15 @@ public class AuthController {
     private final PasswordEncoder passwordEncoder;
     private final JwtTokenProvider tokenProvider;
     private final SseTicketService sseTicketService;
+    private final InvitationService invitationService;
 
     public AuthController(UserRepository userRepo, PasswordEncoder passwordEncoder, JwtTokenProvider tokenProvider,
-                          SseTicketService sseTicketService) {
+                          SseTicketService sseTicketService, InvitationService invitationService) {
         this.userRepo = userRepo;
         this.passwordEncoder = passwordEncoder;
         this.tokenProvider = tokenProvider;
         this.sseTicketService = sseTicketService;
+        this.invitationService = invitationService;
     }
 
     /**
@@ -59,8 +63,13 @@ public class AuthController {
         if (userOpt.isEmpty() || !passwordEncoder.matches(password, userOpt.get().password())) {
             return ApiResponse.error(401, "用户名或密码错误");
         }
-
         var user = userOpt.get();
+        if ("DISABLED".equals(user.status())) {
+            return ApiResponse.error(403, "账号已禁用，请联系管理员");
+        }
+        if ("INVITED".equals(user.status())) {
+            return ApiResponse.error(403, "账号尚未激活，请先通过邀请链接设置密码");
+        }
         String token = tokenProvider.generateToken(user.username(), user.role());
         return ApiResponse.success(Map.of(
                 "token", token,
@@ -69,28 +78,40 @@ public class AuthController {
         ));
     }
 
-    @PostMapping("/register")
-    public ApiResponse<Map<String, Object>> register(@RequestBody Map<String, String> body) {
-        String username = body.get("username");
+    /** 邀请信息（匿名）：邀请页展示被邀用户名与绑定项目。 */
+    @GetMapping("/invite-info")
+    public ApiResponse<Map<String, Object>> inviteInfo(@RequestParam String token) {
+        Optional<UserRepository.InviteRow> row = invitationService.resolve(token);
+        if (row.isEmpty()) {
+            return ApiResponse.error(404, "邀请不存在或已过期");
+        }
+        UserRepository.InviteRow invite = row.get();
+        return ApiResponse.success(Map.of(
+                "username", invite.username(),
+                "role", invite.role(),
+                "projectId", invite.projectId() == null ? "" : invite.projectId()
+        ));
+    }
+
+    /** 邀请激活（匿名）：被邀者凭一次性令牌设置密码，激活后自动登录（v7.0 M1 邀请制）。 */
+    @PostMapping("/activate")
+    public ApiResponse<Map<String, Object>> activate(@RequestBody Map<String, String> body) {
+        String token = body.get("token");
         String password = body.get("password");
-        if (username == null || username.isBlank() || password == null || password.isBlank()) {
-            return ApiResponse.error(400, "用户名和密码不能为空");
+        if (token == null || token.isBlank()) {
+            return ApiResponse.error(400, "缺少邀请令牌");
         }
-        if (username.length() < 2 || username.length() > 32) {
-            return ApiResponse.error(400, "用户名长度需在2-32之间");
-        }
-        if (password.length() < 4) {
+        if (password == null || password.length() < 4) {
             return ApiResponse.error(400, "密码长度不能少于4位");
         }
-        if (userRepo.existsByUsername(username)) {
-            return ApiResponse.error(409, "用户名已存在");
+        Optional<User> activated = invitationService.activate(token, password);
+        if (activated.isEmpty()) {
+            return ApiResponse.error(404, "邀请不存在、已过期或已激活");
         }
-
-        String encoded = passwordEncoder.encode(password);
-        User user = userRepo.save(username, encoded, "MEMBER");
-        String token = tokenProvider.generateToken(user.username(), user.role());
+        User user = activated.get();
+        String jwt = tokenProvider.generateToken(user.username(), user.role());
         return ApiResponse.success(Map.of(
-                "token", token,
+                "token", jwt,
                 "username", user.username(),
                 "role", user.role()
         ));

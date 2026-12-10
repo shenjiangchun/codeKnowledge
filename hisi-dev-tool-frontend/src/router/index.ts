@@ -8,6 +8,13 @@ const routes: RouteRecordRaw[] = [
     redirect: '/workbench'
   },
   {
+    // 邀请激活（匿名可达，v7.0 M1 邀请制）：?token= 一次性令牌
+    path: '/activate',
+    name: 'Activate',
+    component: () => import('@/views/auth/ActivateView.vue'),
+    meta: { title: '接受邀请' }
+  },
+  {
     path: '/workbench',
     name: 'Workbench',
     component: () => import('@/views/workbench/WorkbenchView.vue'),

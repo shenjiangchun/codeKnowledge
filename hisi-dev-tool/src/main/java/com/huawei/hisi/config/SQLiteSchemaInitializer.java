@@ -267,6 +267,12 @@ public class SQLiteSchemaInitializer {
             )
             """);
 
+        // v7.0 M1：邀请制账号——状态与一次性邀请令牌（激活时绑定项目，绑定关系随邀请落库）
+        addColumnIfAbsent("sys_user", "status", "TEXT NOT NULL DEFAULT 'ACTIVE'");
+        addColumnIfAbsent("sys_user", "invite_token", "TEXT");
+        addColumnIfAbsent("sys_user", "invite_expires_at", "INTEGER");
+        addColumnIfAbsent("sys_user", "invite_project_id", "TEXT");
+
         // Seed root admin account (idempotent)
         seedRootAccount();
 

@@ -27,6 +27,7 @@ export interface UserInfo {
   id: number
   username: string
   role: 'ADMIN' | 'MEMBER'
+  status: 'ACTIVE' | 'DISABLED' | 'INVITED'
   createdAt: number
 }
 

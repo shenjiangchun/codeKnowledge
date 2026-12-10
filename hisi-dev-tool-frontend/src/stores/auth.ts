@@ -54,10 +54,10 @@ export const useAuthStore = defineStore('auth', () => {
     showLoginDialog.value = false
   }
 
-  async function register(user: string, password: string) {
-    const res = await authApi.register(user, password)
+  /** 邀请激活：凭一次性令牌设置密码，成功后自动登录（v7.0 M1 邀请制）。 */
+  async function activate(token: string, password: string) {
+    const res = await authApi.activate(token, password)
     setAuth(res.token, res.username, res.role)
-    showLoginDialog.value = false
   }
 
   function logout() {
@@ -67,6 +67,6 @@ export const useAuthStore = defineStore('auth', () => {
   return {
     token, username, role, showLoginDialog, initialized,
     isLoggedIn, isAdmin,
-    init, login, register, logout
+    init, login, activate, logout
   }
 })

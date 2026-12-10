@@ -47,7 +47,7 @@ class ProjectRegistryControllerTest {
     private void asMember(String username, Long userId) {
         when(request.getAttribute(SecurityContext.ATTR_NAME)).thenReturn(new SecurityContext(username, "MEMBER"));
         when(userRepository.findByUsername(username))
-                .thenReturn(Optional.of(new UserWithPassword(userId, username, "x", "MEMBER", 1L)));
+                .thenReturn(Optional.of(new UserWithPassword(userId, username, "x", "MEMBER", "ACTIVE", 1L)));
     }
 
     private void projectExists(String id) {

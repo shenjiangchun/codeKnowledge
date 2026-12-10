@@ -1,5 +1,6 @@
 package com.huawei.hisi.config;
 
+import com.huawei.hisi.repository.UserRepository;
 import io.jsonwebtoken.Claims;
 import io.jsonwebtoken.JwtException;
 import jakarta.servlet.Filter;
@@ -21,9 +22,11 @@ public class JwtAuthFilter implements Filter {
     private static final String BEARER_PREFIX = "Bearer ";
 
     private final JwtTokenProvider tokenProvider;
+    private final UserRepository userRepo;
 
-    public JwtAuthFilter(JwtTokenProvider tokenProvider) {
+    public JwtAuthFilter(JwtTokenProvider tokenProvider, UserRepository userRepo) {
         this.tokenProvider = tokenProvider;
+        this.userRepo = userRepo;
     }
 
     @Override
@@ -45,8 +48,13 @@ public class JwtAuthFilter implements Filter {
                 Claims claims = tokenProvider.validateToken(token);
                 String username = claims.getSubject();
                 String role = claims.get("role", String.class);
-                httpRequest.setAttribute(SecurityContext.ATTR_NAME,
-                        new SecurityContext(username, role));
+                // v7.0 M1：禁用的账号即使持有未过期令牌也一律失效（每请求一次索引查询）。
+                if (userRepo.findStatusByUsername(username).map("DISABLED"::equals).orElse(false)) {
+                    log.debug("Token of disabled user ignored: {}", username);
+                } else {
+                    httpRequest.setAttribute(SecurityContext.ATTR_NAME,
+                            new SecurityContext(username, role));
+                }
             } catch (JwtException e) {
                 log.debug("Invalid JWT token: {}", e.getMessage());
             }
