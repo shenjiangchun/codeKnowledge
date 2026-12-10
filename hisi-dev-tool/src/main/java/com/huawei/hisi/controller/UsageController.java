@@ -137,6 +137,7 @@ public class UsageController {
                     """;
         }
         int safeDays = Math.max(1, Math.min(days, 90));
+        // 注意：不能用 String.formatted —— SQLite 的 strftime('%s',...) 里的 %s 会被当格式符吃掉
         String sql = """
                 SELECT date(u.created_at, 'unixepoch', 'localtime') AS day,
                        COALESCE(SUM(u.in_tokens), 0) AS in_tokens,
@@ -144,9 +145,10 @@ public class UsageController {
                        COALESCE(SUM(u.duration_ms), 0) AS duration_ms,
                        COUNT(DISTINCT u.task_id) AS tasks
                 FROM team_task_usage u JOIN team_task t ON t.id = u.task_id
-                WHERE u.created_at >= strftime('%s','now') - ? * 86400 %s
-                GROUP BY day ORDER BY day
-                """.formatted(eligibleFilter);
+                WHERE u.created_at >= strftime('%s','now') - ? * 86400
+                """ + eligibleFilter + """
+                 GROUP BY day ORDER BY day
+                """;
         List<Map<String, Object>> rows = userId == null
                 ? jdbc.queryForList(sql, safeDays)
                 : jdbc.queryForList(sql, safeDays, ctx.username(), userId);
