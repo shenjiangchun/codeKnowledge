@@ -89,7 +89,7 @@ public class HiSiPlatformWorker {
         }
         platformRuntimeId = repository.findRuntimeByName(PLATFORM_RUNTIME_NAME)
                 .map(RuntimeRepository.RuntimeRow::id)
-                .orElseGet(() -> protocolService.register("root", PLATFORM_RUNTIME_NAME, "7.0.0").runtimeId());
+                .orElseGet(() -> protocolService.register("root", PLATFORM_RUNTIME_NAME, "7.0.0", "platform").runtimeId());
         return platformRuntimeId;
     }
 

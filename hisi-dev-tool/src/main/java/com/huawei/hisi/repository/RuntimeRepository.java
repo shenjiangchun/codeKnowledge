@@ -36,27 +36,35 @@ public class RuntimeRepository {
 
     public record RuntimeRow(Long id, String owner, String name, String version,
                              String tokenHash, String status, Long lastSeenAt, Long createdAt,
-                             Long tokenExpiresAt) {}
+                             Long tokenExpiresAt, String location) {}
 
     private static final RowMapper<RuntimeRow> RUNTIME_MAPPER = (rs, n) ->
             new RuntimeRow(rs.getLong("id"), rs.getString("owner"), rs.getString("name"),
                     rs.getString("version"), rs.getString("token_hash"), rs.getString("status"),
                     rs.getLong("last_seen_at") == 0 ? null : rs.getLong("last_seen_at"),
                     rs.getLong("created_at"),
-                    rs.getLong("token_expires_at") == 0 ? null : rs.getLong("token_expires_at"));
+                    rs.getLong("token_expires_at") == 0 ? null : rs.getLong("token_expires_at"),
+                    rs.getString("location"));
 
     public RuntimeRow createRuntime(String owner, String name, String version, String tokenHash, long tokenExpiresAt) {
+        return createRuntime(owner, name, version, tokenHash, tokenExpiresAt, "local");
+    }
+
+    /** v7.0 M5.7：执行位置（local/remote/platform）。 */
+    public RuntimeRow createRuntime(String owner, String name, String version, String tokenHash,
+                                    long tokenExpiresAt, String location) {
         KeyHolder keyHolder = new GeneratedKeyHolder();
         jdbc.update(con -> {
             PreparedStatement ps = con.prepareStatement("""
-                    INSERT INTO team_runtime (owner, name, version, token_hash, status, last_seen_at, token_expires_at)
-                    VALUES (?, ?, ?, ?, 'ONLINE', strftime('%s','now'), ?)
+                    INSERT INTO team_runtime (owner, name, version, token_hash, status, last_seen_at, token_expires_at, location)
+                    VALUES (?, ?, ?, ?, 'ONLINE', strftime('%s','now'), ?, ?)
                     """, Statement.RETURN_GENERATED_KEYS);
             ps.setString(1, owner);
             ps.setString(2, name);
             ps.setString(3, version);
             ps.setString(4, tokenHash);
             ps.setLong(5, tokenExpiresAt);
+            ps.setString(6, location == null ? "local" : location);
             return ps;
         }, keyHolder);
         Long id = keyHolder.getKey() == null ? null : keyHolder.getKey().longValue();

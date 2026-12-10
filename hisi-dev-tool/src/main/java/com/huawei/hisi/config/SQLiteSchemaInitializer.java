@@ -474,6 +474,8 @@ public class SQLiteSchemaInitializer {
 
         // v7.0 M2.3：运行时令牌 30 天过期列（team_runtime 已建表，可立即加列）
         addColumnIfAbsent("team_runtime", "token_expires_at", "INTEGER");
+        // v7.0 M5.7：运行时执行位置（local 本机 / remote 远程环境 / platform 平台内置）
+        addColumnIfAbsent("team_runtime", "location", "TEXT DEFAULT 'local'");
         jdbcTemplate.execute("""
             CREATE TABLE IF NOT EXISTS team_task (
                 id                 INTEGER PRIMARY KEY AUTOINCREMENT,

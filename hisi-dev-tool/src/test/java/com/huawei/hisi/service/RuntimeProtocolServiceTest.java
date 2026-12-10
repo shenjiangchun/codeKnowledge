@@ -41,7 +41,7 @@ class RuntimeProtocolServiceTest {
                 CREATE TABLE team_runtime (
                     id INTEGER PRIMARY KEY AUTOINCREMENT, owner TEXT, name TEXT NOT NULL,
                     version TEXT, token_hash TEXT, status TEXT NOT NULL DEFAULT 'ONLINE',
-                    last_seen_at INTEGER, token_expires_at INTEGER,
+                    last_seen_at INTEGER, token_expires_at INTEGER, location TEXT DEFAULT 'local',
                     created_at INTEGER DEFAULT (strftime('%s','now')))
                 """,
                 """

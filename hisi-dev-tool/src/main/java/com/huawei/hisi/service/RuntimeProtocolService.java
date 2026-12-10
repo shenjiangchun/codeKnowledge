@@ -49,9 +49,15 @@ public class RuntimeProtocolService {
     // ──────────────────────────── register / tokens ────────────────────────────
 
     public RegisterResult register(String owner, String name, String version) {
+        return register(owner, name, version, "local");
+    }
+
+    /** v7.0 M5.7：远程环境注册为执行位置（协议复用本地运行时，location=remote）。 */
+    public RegisterResult register(String owner, String name, String version, String location) {
         String token = randomToken();
         long expiresAt = System.currentTimeMillis() / 1000 + RUNTIME_TOKEN_TTL_MS / 1000;
-        RuntimeRepository.RuntimeRow runtime = repository.createRuntime(owner, name, version, sha256(token), expiresAt);
+        RuntimeRepository.RuntimeRow runtime = repository.createRuntime(owner, name, version,
+                sha256(token), expiresAt, location);
         return new RegisterResult(runtime.id(), token);
     }
 

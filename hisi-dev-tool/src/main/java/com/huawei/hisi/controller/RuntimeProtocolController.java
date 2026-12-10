@@ -71,7 +71,9 @@ public class RuntimeProtocolController {
             return error(400, "protocol-version 必须为 1");
         }
         RuntimeProtocolService.RegisterResult result = protocolService.register(
-                body.get("owner"), body.get("name"), body.get("version"));
+                body.get("owner"), body.get("name"), body.get("version"),
+                body.get("location") == null || body.get("location").isBlank()
+                        ? "local" : body.get("location"));
         return ok(Map.of("runtimeId", String.valueOf(result.runtimeId()),
                 "runtimeToken", result.runtimeToken(),
                 "heartbeatIntervalMs", RuntimeProtocolService.HEARTBEAT_INTERVAL_MS,
