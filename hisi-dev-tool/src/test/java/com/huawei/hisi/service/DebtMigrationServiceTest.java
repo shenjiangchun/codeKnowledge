@@ -86,7 +86,7 @@ class DebtMigrationServiceTest {
                 """)) {
             jdbc.execute(ddl);
         }
-        service = new DebtMigrationService(jdbc, new IssueRepository(jdbc), new ProjectRepository(jdbc), new NotificationService(jdbc, new UserRepository(jdbc), new ProjectRepository(jdbc)));
+        service = new DebtMigrationService(jdbc, new IssueRepository(jdbc), new ProjectRepository(jdbc), new NotificationService(jdbc, new UserRepository(jdbc), new ProjectRepository(jdbc), List.of()));
     }
 
     private void seedItem(String key, String source, String path, String severity, String status) {

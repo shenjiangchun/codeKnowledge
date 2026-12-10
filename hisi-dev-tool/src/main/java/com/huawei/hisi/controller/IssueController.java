@@ -277,7 +277,8 @@ public class IssueController {
         Long operatorId = userIdOf(ctx);
         if (assigneeId != null && !assigneeId.equals(operatorId)) {
             notificationService.notify(assigneeId, NotificationService.TYPE_ASSIGNED,
-                    issueId, null, "issue #" + found.get().identifier() + "「" + found.get().title() + "」已指派给你");
+                    issueId, null, "issue #" + found.get().identifier() + "「" + found.get().title() + "」已指派给你",
+                    projectId);
         }
         return ApiResponse.success(issueRepository.findById(issueId).orElseThrow());
     }
@@ -580,7 +581,7 @@ public class IssueController {
             }
             userRepository.findByUsername(mentioned).ifPresent(u ->
                     notificationService.notify(u.id(), NotificationService.TYPE_MENTION,
-                            issueId, null, author + " 在评论中提及了你"));
+                            issueId, null, author + " 在评论中提及了你", projectId));
         }
         return ApiResponse.success(comment);
     }

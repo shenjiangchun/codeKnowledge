@@ -447,7 +447,18 @@ public class SQLiteSchemaInitializer {
             )
             """);
         jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_team_notification_user ON team_notification(user_id, read_at)");
-        log.info("[SQLite] Created team_issue / label / column_def / property / event / relation / comment / attachment / saved_view / debt_map / notification tables");
+        // v7.0 M1.9：渠道投递记录（WeLink/邮件桩的模拟件落这里；真机推送在 M3 换实现）
+        jdbcTemplate.execute("""
+            CREATE TABLE IF NOT EXISTS team_notification_delivery (
+                id         INTEGER PRIMARY KEY AUTOINCREMENT,
+                channel    TEXT NOT NULL,
+                type       TEXT NOT NULL,
+                body       TEXT,
+                deep_link  TEXT,
+                created_at INTEGER DEFAULT (strftime('%s','now'))
+            )
+            """);
+        log.info("[SQLite] Created team_issue / label / column_def / property / event / relation / comment / attachment / saved_view / debt_map / notification / delivery tables");
 
         // Task 75: Project grouping by appId
         jdbcTemplate.execute("""

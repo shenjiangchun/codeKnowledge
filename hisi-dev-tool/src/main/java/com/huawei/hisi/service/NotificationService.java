@@ -3,6 +3,7 @@ package com.huawei.hisi.service;
 import com.huawei.hisi.model.User;
 import com.huawei.hisi.repository.ProjectRepository;
 import com.huawei.hisi.repository.UserRepository;
+import com.huawei.hisi.service.channel.NotificationChannel;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
@@ -16,7 +17,7 @@ import java.util.List;
 
 /**
  * 站内收件箱（v7.0 M1.8）：四类事件（待我决策/指派给我/运行失败/MR 待评审）+ @提及。
- * WeLink/邮件推送经 integrations 渠道（1.9）从同一事件源出。
+ * WeLink/邮件推送经渠道抽象（1.9）从同一事件源出，桩实现写投递记录。
  */
 @Slf4j
 @Service
@@ -31,12 +32,14 @@ public class NotificationService {
     private final JdbcTemplate jdbc;
     private final UserRepository userRepository;
     private final ProjectRepository projectRepository;
+    private final List<NotificationChannel> channels;
 
     public NotificationService(JdbcTemplate jdbc, UserRepository userRepository,
-                               ProjectRepository projectRepository) {
+                               ProjectRepository projectRepository, List<NotificationChannel> channels) {
         this.jdbc = jdbc;
         this.userRepository = userRepository;
         this.projectRepository = projectRepository;
+        this.channels = channels == null ? List.of() : channels;
     }
 
     public record Notification(Long id, Long userId, String type, Long issueId, Long taskId,
@@ -50,6 +53,10 @@ public class NotificationService {
                     rs.getLong("created_at"));
 
     public void notify(Long userId, String type, Long issueId, Long taskId, String body) {
+        notify(userId, type, issueId, taskId, body, null);
+    }
+
+    public void notify(Long userId, String type, Long issueId, Long taskId, String body, String projectId) {
         if (userId == null) {
             return;
         }
@@ -74,6 +81,17 @@ public class NotificationService {
             ps.setString(5, body);
             return ps;
         }, keyHolder);
+        // v7.0 M1.9：同源推渠道（WeLink/邮件桩 → 投递记录）
+        String deepLink = projectId == null ? "/team/issues" : "/team/issues?project=" + projectId;
+        NotificationChannel.NotificationEvent event =
+                new NotificationChannel.NotificationEvent(type, body, deepLink);
+        for (NotificationChannel channel : channels) {
+            try {
+                channel.push(event);
+            } catch (Exception e) {
+                log.warn("[Notification] 渠道 {} 推送失败（不阻塞业务）: {}", channel.name(), e.getMessage());
+            }
+        }
     }
 
     /** 项目负责人 + 全局管理员（待我决策/运行失败等面向裁决者的通知）。 */
@@ -81,13 +99,13 @@ public class NotificationService {
         if (projectId != null) {
             for (var member : projectRepository.listMembers(projectId)) {
                 if (ProjectRepository.ROLE_LEAD.equals(member.role())) {
-                    notify(member.userId(), type, issueId, taskId, body);
+                    notify(member.userId(), type, issueId, taskId, body, projectId);
                 }
             }
         }
         for (User admin : userRepository.findAll()) {
             if ("ADMIN".equals(admin.role())) {
-                notify(admin.id(), type, issueId, taskId, body);
+                notify(admin.id(), type, issueId, taskId, body, projectId);
             }
         }
     }
