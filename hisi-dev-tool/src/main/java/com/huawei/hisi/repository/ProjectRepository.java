@@ -18,6 +18,12 @@ public class ProjectRepository {
     public static final String ROLE_LEAD = "LEAD";
     public static final String ROLE_MEMBER = "MEMBER";
 
+    public static final String VISIBILITY_PRIVATE = "PRIVATE";
+    public static final String VISIBILITY_TEAM = "TEAM";
+
+    public static final String STATUS_APPROVED = "APPROVED";
+    public static final String STATUS_PENDING = "PENDING";
+
     private final JdbcTemplate jdbc;
 
     public ProjectRepository(JdbcTemplate jdbc) {
@@ -28,33 +34,52 @@ public class ProjectRepository {
             new Project(rs.getString("id"), rs.getString("name"),
                     rs.getString("codehub_url"), rs.getString("canonical_root"),
                     rs.getString("git_branch_default"), rs.getString("created_by"),
-                    rs.getLong("created_at"), rs.getLong("updated_at"));
+                    rs.getLong("created_at"), rs.getLong("updated_at"),
+                    rs.getString("visibility"));
 
     private static final RowMapper<ProjectMember> MEMBER_ROW_MAPPER = (rs, rowNum) ->
             new ProjectMember(rs.getLong("id"), rs.getString("project_id"),
                     rs.getLong("user_id"), rs.getString("username"),
-                    rs.getString("role"), rs.getLong("created_at"));
+                    rs.getString("role"), rs.getString("status"), rs.getLong("created_at"));
 
     public void insert(Project project) {
         jdbc.update("""
-                INSERT INTO sys_project (id, name, codehub_url, canonical_root, git_branch_default, created_by)
-                VALUES (?, ?, ?, ?, ?, ?)
+                INSERT INTO sys_project (id, name, codehub_url, canonical_root, git_branch_default, created_by, visibility)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
                 """,
                 project.id(), project.name(), project.codehubUrl(), project.canonicalRoot(),
-                project.gitBranchDefault(), project.createdBy());
+                project.gitBranchDefault(), project.createdBy(), project.visibility());
     }
 
     public Optional<Project> findById(String id) {
-        List<Project> rows = jdbc.query(
-                "SELECT id, name, codehub_url, canonical_root, git_branch_default, created_by, created_at, updated_at FROM sys_project WHERE id = ?",
+        List<Project> rows = jdbc.query("""
+                SELECT id, name, codehub_url, canonical_root, git_branch_default, created_by, created_at, updated_at, visibility
+                FROM sys_project WHERE id = ?
+                """,
                 PROJECT_ROW_MAPPER, id);
         return rows.stream().findFirst();
     }
 
     public List<Project> findAll() {
-        return jdbc.query(
-                "SELECT id, name, codehub_url, canonical_root, git_branch_default, created_by, created_at, updated_at FROM sys_project ORDER BY created_at",
+        return jdbc.query("""
+                SELECT id, name, codehub_url, canonical_root, git_branch_default, created_by, created_at, updated_at, visibility
+                FROM sys_project ORDER BY created_at
+                """,
                 PROJECT_ROW_MAPPER);
+    }
+
+    /** 用户可见的项目：成员（APPROVED）可及 + TEAM 可见性可及（v7.0 M1）。 */
+    public List<Project> findAllVisibleTo(Long userId) {
+        return jdbc.query("""
+                SELECT p.id, p.name, p.codehub_url, p.canonical_root, p.git_branch_default,
+                       p.created_by, p.created_at, p.updated_at, p.visibility
+                FROM sys_project p
+                WHERE p.visibility = ?
+                   OR p.id IN (SELECT m.project_id FROM sys_project_member m
+                               WHERE m.user_id = ? AND m.status = 'APPROVED')
+                ORDER BY p.created_at
+                """,
+                PROJECT_ROW_MAPPER, VISIBILITY_TEAM, userId);
     }
 
     public boolean exists(String id) {
@@ -62,13 +87,15 @@ public class ProjectRepository {
         return count != null && count > 0;
     }
 
-    public boolean update(String id, String name, String codehubUrl, String canonicalRoot, String gitBranchDefault) {
+    public boolean update(String id, String name, String codehubUrl, String canonicalRoot,
+                          String gitBranchDefault, String visibility) {
         int rows = jdbc.update("""
                 UPDATE sys_project
-                SET name = ?, codehub_url = ?, canonical_root = ?, git_branch_default = ?, updated_at = strftime('%s','now')
+                SET name = ?, codehub_url = ?, canonical_root = ?, git_branch_default = ?,
+                    visibility = ?, updated_at = strftime('%s','now')
                 WHERE id = ?
                 """,
-                name, codehubUrl, canonicalRoot, gitBranchDefault, id);
+                name, codehubUrl, canonicalRoot, gitBranchDefault, visibility, id);
         return rows > 0;
     }
 
@@ -80,19 +107,29 @@ public class ProjectRepository {
 
     // ──────────────────────────── 成员关系 ────────────────────────────
 
-    /** 新增或更新成员（同项目同用户唯一，重复任命覆盖角色）。 */
+    /** 新增或更新成员（同项目同用户唯一，重复任命覆盖角色）并置为已审批。 */
     public void upsertMember(String projectId, Long userId, String role) {
         jdbc.update("""
-                INSERT INTO sys_project_member (project_id, user_id, role)
-                VALUES (?, ?, ?)
-                ON CONFLICT(project_id, user_id) DO UPDATE SET role = excluded.role
+                INSERT INTO sys_project_member (project_id, user_id, role, status)
+                VALUES (?, ?, ?, 'APPROVED')
+                ON CONFLICT(project_id, user_id) DO UPDATE SET role = excluded.role, status = 'APPROVED'
                 """,
                 projectId, userId, role);
     }
 
+    /** 成员自行申请入项目：仅当尚无成员关系时落一条 PENDING（v7.0 M1 负责人审批）。 */
+    public void applyMember(String projectId, Long userId) {
+        jdbc.update("""
+                INSERT INTO sys_project_member (project_id, user_id, role, status)
+                VALUES (?, ?, 'MEMBER', 'PENDING')
+                ON CONFLICT(project_id, user_id) DO NOTHING
+                """,
+                projectId, userId);
+    }
+
     public List<ProjectMember> listMembers(String projectId) {
         return jdbc.query("""
-                SELECT m.id, m.project_id, m.user_id, u.username, m.role, m.created_at
+                SELECT m.id, m.project_id, m.user_id, u.username, m.role, m.status, m.created_at
                 FROM sys_project_member m LEFT JOIN sys_user u ON u.id = m.user_id
                 WHERE m.project_id = ?
                 ORDER BY m.id
@@ -102,7 +139,7 @@ public class ProjectRepository {
 
     public Optional<ProjectMember> findMember(String projectId, Long userId) {
         List<ProjectMember> rows = jdbc.query("""
-                SELECT m.id, m.project_id, m.user_id, u.username, m.role, m.created_at
+                SELECT m.id, m.project_id, m.user_id, u.username, m.role, m.status, m.created_at
                 FROM sys_project_member m LEFT JOIN sys_user u ON u.id = m.user_id
                 WHERE m.project_id = ? AND m.user_id = ?
                 """,

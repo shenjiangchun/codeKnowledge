@@ -29,7 +29,8 @@ import static org.mockito.Mockito.when;
 class ProjectAccessServiceTest {
 
     private static final String PROJECT_ID = "p1";
-    private static final Project PROJECT = new Project(PROJECT_ID, "demo", null, "D:/proj/demo", "master", "root", 1L, 2L);
+    private static final Project PROJECT = new Project(PROJECT_ID, "demo", null, "D:/proj/demo", "master", "root", 1L, 2L, "PRIVATE");
+    private static final Project TEAM_PROJECT = new Project("p2", "open", null, null, "master", "root", 1L, 2L, "TEAM");
     private static final Caller ADMIN = new Caller("root", true);
 
     @Mock
@@ -69,9 +70,9 @@ class ProjectAccessServiceTest {
         user(7L, "alice");
         user(8L, "lead");
         when(projectRepository.findMember(PROJECT_ID, 7L)).thenReturn(Optional.of(
-                new ProjectMember(1L, PROJECT_ID, 7L, "alice", "MEMBER", 1L)));
+                new ProjectMember(1L, PROJECT_ID, 7L, "alice", "MEMBER", "APPROVED", 1L)));
         when(projectRepository.findMember(PROJECT_ID, 8L)).thenReturn(Optional.of(
-                new ProjectMember(2L, PROJECT_ID, 8L, "lead", "LEAD", 1L)));
+                new ProjectMember(2L, PROJECT_ID, 8L, "lead", "LEAD", "APPROVED", 1L)));
 
         assertEquals(Decision.OK, service.authorizeRead(new Caller("alice", false), PROJECT_ID).decision());
         assertEquals(Decision.OK, service.authorizeRead(new Caller("lead", false), PROJECT_ID).decision());
@@ -108,5 +109,27 @@ class ProjectAccessServiceTest {
         assertEquals(Decision.PROJECT_NOT_FOUND, service.authorizeRead(ADMIN, null).decision());
         verify(userRepository, never()).findByUsername(anyString());
         verify(projectRepository, never()).findMember(anyString(), anyLong());
+    }
+
+    @Test
+    void teamVisibilityAllowsAnyLoggedInUser() {
+        when(projectRepository.findById("p2")).thenReturn(Optional.of(TEAM_PROJECT));
+        user(9L, "bob");
+        when(projectRepository.findMember("p2", 9L)).thenReturn(Optional.empty());
+
+        ProjectAccessService.Grant grant = service.authorizeRead(new Caller("bob", false), "p2");
+
+        assertEquals(Decision.OK, grant.decision());
+        assertSame(TEAM_PROJECT, grant.project());
+    }
+
+    @Test
+    void pendingApplicationDoesNotCountAsMember() {
+        projectExists();
+        user(10L, "carol");
+        when(projectRepository.findMember(PROJECT_ID, 10L)).thenReturn(Optional.of(
+                new ProjectMember(3L, PROJECT_ID, 10L, "carol", "MEMBER", "PENDING", 1L)));
+
+        assertEquals(Decision.FORBIDDEN, service.authorizeRead(new Caller("carol", false), PROJECT_ID).decision());
     }
 }

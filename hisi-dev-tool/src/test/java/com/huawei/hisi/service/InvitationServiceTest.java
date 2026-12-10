@@ -62,6 +62,7 @@ class InvitationServiceTest {
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     project_id TEXT NOT NULL, user_id INTEGER NOT NULL,
                     role TEXT NOT NULL DEFAULT 'MEMBER',
+                    status TEXT NOT NULL DEFAULT 'APPROVED',
                     created_at INTEGER DEFAULT (strftime('%s','now')),
                     UNIQUE (project_id, user_id)
                 )

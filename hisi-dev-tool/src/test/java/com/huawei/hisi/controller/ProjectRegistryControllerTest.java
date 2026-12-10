@@ -7,6 +7,7 @@ import com.huawei.hisi.model.ProjectMember;
 import com.huawei.hisi.repository.ProjectRepository;
 import com.huawei.hisi.repository.UserRepository;
 import com.huawei.hisi.repository.UserRepository.UserWithPassword;
+import com.huawei.hisi.service.ProjectAccessService;
 import jakarta.servlet.http.HttpServletRequest;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -28,6 +29,7 @@ class ProjectRegistryControllerTest {
 
     private ProjectRepository projectRepository;
     private UserRepository userRepository;
+    private ProjectAccessService accessService;
     private ProjectRegistryController controller;
 
     private HttpServletRequest request;
@@ -36,7 +38,8 @@ class ProjectRegistryControllerTest {
     void setUp() {
         projectRepository = mock(ProjectRepository.class);
         userRepository = mock(UserRepository.class);
-        controller = new ProjectRegistryController(projectRepository, userRepository);
+        accessService = mock(ProjectAccessService.class);
+        controller = new ProjectRegistryController(projectRepository, userRepository, accessService);
         request = mock(HttpServletRequest.class);
     }
 
@@ -53,7 +56,14 @@ class ProjectRegistryControllerTest {
     private void projectExists(String id) {
         when(projectRepository.exists(id)).thenReturn(true);
         when(projectRepository.findById(id)).thenReturn(Optional.of(
-                new Project(id, "demo", null, "C:\\proj\\demo", "master", "root", 1L, 1L)));
+                new Project(id, "demo", null, "C:\\proj\\demo", "master", "root", 1L, 1L, "PRIVATE")));
+    }
+
+    private void allowRead(String id) {
+        projectExists(id);
+        Project project = projectRepository.findById(id).orElseThrow();
+        when(accessService.authorizeRead(any(), eq(id)))
+                .thenReturn(new ProjectAccessService.Grant(ProjectAccessService.Decision.OK, project));
     }
 
     @Test
@@ -61,11 +71,12 @@ class ProjectRegistryControllerTest {
         asAdmin();
         when(projectRepository.findById(anyString())).thenReturn(Optional.empty());
         ApiResponse<Project> resp = controller.create(request,
-                new ProjectRegistryController.CreateProjectRequest("demo", null, "C:\\proj\\demo", null));
+                new ProjectRegistryController.CreateProjectRequest("demo", null, "C:\\proj\\demo", null, "PRIVATE"));
         assertEquals(200, resp.getCode());
         assertNotNull(resp.getData());
         assertEquals("demo", resp.getData().name());
         assertNotNull(resp.getData().id(), "projectId 必须稳定生成");
+        assertEquals("PRIVATE", resp.getData().visibility());
         verify(projectRepository).insert(any(Project.class));
     }
 
@@ -73,50 +84,134 @@ class ProjectRegistryControllerTest {
     void createRejectsBlankName() {
         asAdmin();
         ApiResponse<Project> resp = controller.create(request,
-                new ProjectRegistryController.CreateProjectRequest("  ", null, null, null));
+                new ProjectRegistryController.CreateProjectRequest("  ", null, null, null, null));
         assertEquals(400, resp.getCode());
         verify(projectRepository, never()).insert(any(Project.class));
     }
 
     @Test
-    void detailReturnsProject() {
-        projectExists("p1");
-        ApiResponse<Project> resp = controller.detail("p1");
+    void createRejectsBadVisibility() {
+        asAdmin();
+        ApiResponse<Project> resp = controller.create(request,
+                new ProjectRegistryController.CreateProjectRequest("demo", null, null, null, "PUBLIC"));
+        assertEquals(400, resp.getCode());
+        verify(projectRepository, never()).insert(any(Project.class));
+    }
+
+    @Test
+    void detailReturnsProjectWhenAuthorized() {
+        allowRead("p1");
+        asAdmin();
+        ApiResponse<Project> resp = controller.detail(request, "p1");
         assertEquals(200, resp.getCode());
         assertEquals("p1", resp.getData().id());
     }
 
     @Test
+    void detailForbiddenForNonMemberOfPrivateProject() {
+        when(accessService.authorizeRead(any(), eq("p1"))).thenReturn(
+                ProjectAccessService.Grant.of(ProjectAccessService.Decision.FORBIDDEN));
+        ApiResponse<Project> resp = controller.detail(request, "p1");
+        assertEquals(403, resp.getCode());
+    }
+
+    @Test
     void detailMissingReturns404() {
-        when(projectRepository.findById("nope")).thenReturn(Optional.empty());
-        assertEquals(404, controller.detail("nope").getCode());
+        when(accessService.authorizeRead(any(), eq("nope"))).thenReturn(
+                ProjectAccessService.Grant.of(ProjectAccessService.Decision.PROJECT_NOT_FOUND));
+        assertEquals(404, controller.detail(request, "nope").getCode());
+    }
+
+    @Test
+    void listFiltersForPlainMember() {
+        asMember("alice", 7L);
+        when(projectRepository.findAllVisibleTo(7L)).thenReturn(List.of());
+        ApiResponse<List<Project>> resp = controller.list(request);
+        assertEquals(200, resp.getCode());
+        verify(projectRepository).findAllVisibleTo(7L);
+        verify(projectRepository, never()).findAll();
+    }
+
+    @Test
+    void listReturnsAllForAdmin() {
+        asAdmin();
+        when(projectRepository.findAll()).thenReturn(List.of());
+        ApiResponse<List<Project>> resp = controller.list(request);
+        assertEquals(200, resp.getCode());
+        verify(projectRepository).findAll();
+        verify(projectRepository, never()).findAllVisibleTo(any());
     }
 
     @Test
     void updatePersistsAndReturnsFresh() {
-        projectExists("p1");
+        allowRead("p1");
+        asAdmin();
         when(projectRepository.findById("p1")).thenReturn(Optional.of(
-                new Project("p1", "renamed", null, "C:\\proj\\demo", "main", "root", 1L, 2L)));
-        ApiResponse<Project> resp = controller.update("p1",
-                new ProjectRegistryController.UpdateProjectRequest("renamed", null, null, "main"));
+                new Project("p1", "renamed", null, "C:\\proj\\demo", "main", "root", 1L, 2L, "TEAM")));
+        ApiResponse<Project> resp = controller.update(request, "p1",
+                new ProjectRegistryController.UpdateProjectRequest("renamed", null, null, "main", "TEAM"));
         assertEquals(200, resp.getCode());
         assertEquals("renamed", resp.getData().name());
-        verify(projectRepository).update(eq("p1"), eq("renamed"), any(), any(), eq("main"));
+        verify(projectRepository).update(eq("p1"), eq("renamed"), any(), any(), eq("main"), eq("TEAM"));
+    }
+
+    @Test
+    void updateForbiddenForPlainMember() {
+        projectExists("p1");
+        asMember("alice", 2L);
+        when(projectRepository.isLead("p1", 2L)).thenReturn(false);
+        ApiResponse<Project> resp = controller.update(request, "p1",
+                new ProjectRegistryController.UpdateProjectRequest("x", null, null, null, "PRIVATE"));
+        assertEquals(403, resp.getCode());
+        verify(projectRepository, never()).update(anyString(), anyString(), any(), any(), anyString(), anyString());
     }
 
     @Test
     void updateMissingReturns404() {
         when(projectRepository.exists("nope")).thenReturn(false);
-        assertEquals(404, controller.update("nope",
-                new ProjectRegistryController.UpdateProjectRequest("x", null, null, null)).getCode());
+        assertEquals(404, controller.update(request, "nope",
+                new ProjectRegistryController.UpdateProjectRequest("x", null, null, null, null)).getCode());
     }
 
     @Test
     void deleteRemovesProjectAndMembers() {
         projectExists("p1");
-        ApiResponse<Void> resp = controller.delete("p1");
+        asAdmin();
+        ApiResponse<Void> resp = controller.delete(request, "p1");
         assertEquals(200, resp.getCode());
         verify(projectRepository).delete("p1");
+    }
+
+    @Test
+    void deleteForbiddenForPlainMember() {
+        projectExists("p1");
+        asMember("alice", 2L);
+        when(projectRepository.isLead("p1", 2L)).thenReturn(false);
+        ApiResponse<Void> resp = controller.delete(request, "p1");
+        assertEquals(403, resp.getCode());
+        verify(projectRepository, never()).delete("p1");
+    }
+
+    @Test
+    void applyCreatesPendingApplication() {
+        projectExists("p1");
+        asMember("alice", 7L);
+        when(projectRepository.findMember("p1", 7L)).thenReturn(Optional.empty());
+        ApiResponse<String> resp = controller.apply(request, "p1");
+        assertEquals(200, resp.getCode());
+        assertEquals("PENDING", resp.getData());
+        verify(projectRepository).applyMember("p1", 7L);
+    }
+
+    @Test
+    void applyRejectedWhenAlreadyMemberOrApplied() {
+        projectExists("p1");
+        asMember("alice", 7L);
+        when(projectRepository.findMember("p1", 7L)).thenReturn(Optional.of(
+                new ProjectMember(1L, "p1", 7L, "alice", "MEMBER", "PENDING", 1L)));
+        ApiResponse<String> resp = controller.apply(request, "p1");
+        assertEquals(409, resp.getCode());
+        verify(projectRepository, never()).applyMember(anyString(), any());
     }
 
     @Test
@@ -124,7 +219,7 @@ class ProjectRegistryControllerTest {
         projectExists("p1");
         asAdmin();
         when(userRepository.existsById(2L)).thenReturn(true);
-        ProjectMember member = new ProjectMember(1L, "p1", 2L, "alice", "LEAD", 1L);
+        ProjectMember member = new ProjectMember(1L, "p1", 2L, "alice", "LEAD", "APPROVED", 1L);
         when(projectRepository.findMember("p1", 2L)).thenReturn(Optional.of(member));
         ApiResponse<ProjectMember> resp = controller.addMember(request, "p1",
                 new ProjectRegistryController.MemberRequest(2L, "LEAD"));
@@ -191,12 +286,14 @@ class ProjectRegistryControllerTest {
 
     @Test
     void membersListsWithUsernames() {
-        projectExists("p1");
+        allowRead("p1");
+        asAdmin();
         when(projectRepository.listMembers("p1")).thenReturn(List.of(
-                new ProjectMember(1L, "p1", 2L, "alice", "LEAD", 1L)));
-        ApiResponse<List<ProjectMember>> resp = controller.members("p1");
+                new ProjectMember(1L, "p1", 2L, "alice", "LEAD", "APPROVED", 1L)));
+        ApiResponse<List<ProjectMember>> resp = controller.members(request, "p1");
         assertEquals(200, resp.getCode());
         assertEquals(1, resp.getData().size());
         assertEquals("alice", resp.getData().get(0).username());
+        assertEquals("APPROVED", resp.getData().get(0).status());
     }
 }

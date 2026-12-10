@@ -39,7 +39,10 @@ public class ProjectAccessService {
         }
     }
 
-    /** 读可及：ADMIN 全部；否则要求是该项目成员（LEAD 或 MEMBER）。 */
+    /**
+     * 读可及（v7.0 M1 扩展）：ADMIN 全部；APPROVED 成员（LEAD/MEMBER）可读本项目；
+     * 非成员仅在项目可见性为 TEAM 时可读；PENDING 申请不算成员。
+     */
     public Grant authorizeRead(Caller caller, String projectId) {
         if (projectId == null || projectId.isBlank()) {
             return Grant.of(Decision.PROJECT_NOT_FOUND);
@@ -54,9 +57,17 @@ public class ProjectAccessService {
         if (caller.admin()) {
             return new Grant(Decision.OK, found.get());
         }
-        boolean member = userRepository.findByUsername(caller.username())
+        Project project = found.get();
+        boolean approvedMember = userRepository.findByUsername(caller.username())
                 .flatMap(user -> projectRepository.findMember(projectId, user.id()))
+                .filter(m -> ProjectRepository.STATUS_APPROVED.equals(m.status()))
                 .isPresent();
-        return member ? new Grant(Decision.OK, found.get()) : Grant.of(Decision.FORBIDDEN);
+        if (approvedMember) {
+            return new Grant(Decision.OK, project);
+        }
+        if (ProjectRepository.VISIBILITY_TEAM.equals(project.visibility())) {
+            return new Grant(Decision.OK, project);
+        }
+        return Grant.of(Decision.FORBIDDEN);
     }
 }

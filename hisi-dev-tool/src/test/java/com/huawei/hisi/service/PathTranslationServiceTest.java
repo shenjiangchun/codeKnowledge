@@ -41,7 +41,7 @@ class PathTranslationServiceTest {
 
     private static final String PROJECT_ID = "p1";
     /** canonical_root 在注册表里是反斜杠 + 末尾斜杠的写法，翻译前先归一。 */
-    private static final Project PROJECT = new Project(PROJECT_ID, "demo", null, "D:\\proj\\demo\\", "master", "root", 1L, 2L);
+    private static final Project PROJECT = new Project(PROJECT_ID, "demo", null, "D:\\proj\\demo\\", "master", "root", 1L, 2L, "PRIVATE");
     private static final String ROOT = "D:/proj/demo";
     private static final String FOO = ROOT + "/src/main/java/com/x/Foo.java";
     private static final Caller ADMIN = new Caller("root", true);
@@ -296,7 +296,7 @@ class PathTranslationServiceTest {
 
     @Test
     void projectWithoutCanonicalRootIsRejectedWithoutGraphQuery() {
-        readable(ADMIN, new Project(PROJECT_ID, "demo", null, "  ", "master", "root", 1L, 2L));
+        readable(ADMIN, new Project(PROJECT_ID, "demo", null, "  ", "master", "root", 1L, 2L, "PRIVATE"));
 
         PathTranslationException e = assertThrows(PathTranslationException.class,
                 () -> service.lookupFile(ADMIN, PROJECT_ID, "pom.xml"));

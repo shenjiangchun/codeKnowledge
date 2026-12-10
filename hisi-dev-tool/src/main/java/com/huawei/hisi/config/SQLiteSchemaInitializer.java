@@ -289,6 +289,10 @@ public class SQLiteSchemaInitializer {
                 updated_at         INTEGER DEFAULT (strftime('%s','now'))
             )
             """);
+
+        // v7.0 M1：项目可见性（PRIVATE 仅成员可见 / TEAM 全体登录成员可见）+ 成员审批状态
+        addColumnIfAbsent("sys_project", "visibility", "TEXT NOT NULL DEFAULT 'PRIVATE'");
+        addColumnIfAbsent("sys_project_member", "status", "TEXT NOT NULL DEFAULT 'APPROVED'");
         jdbcTemplate.execute("""
             CREATE TABLE IF NOT EXISTS sys_project_member (
                 id         INTEGER PRIMARY KEY AUTOINCREMENT,

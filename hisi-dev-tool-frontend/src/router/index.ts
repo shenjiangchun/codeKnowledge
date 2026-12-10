@@ -229,6 +229,15 @@ const routes: RouteRecordRaw[] = [
       requiresAdmin: true
     }
   },
+  {
+    // 团队项目注册表：全员可达（按可见性过滤），成员管理由后端按角色裁决
+    path: '/admin/projects',
+    name: 'TeamProjects',
+    component: () => import('@/views/admin/TeamProjects.vue'),
+    meta: {
+      title: '项目接入'
+    }
+  },
 ]
 
 const router = createRouter({

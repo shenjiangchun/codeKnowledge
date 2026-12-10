@@ -57,6 +57,7 @@ const baseGroups: { label: string; items: MenuItem[] }[] = [
     label: '平台管理',
     items: [
       { index: '/project', title: '项目管理', icon: Folder, menuKey: 'project-management' },
+      { index: '/admin/projects', title: '项目接入', icon: Folder, menuKey: 'project-management' },
       { index: '/skill-market', title: '技能市场', icon: Shop, menuKey: 'skill-market' },
       { index: '/kg-skills-kit', title: 'KG 套件', icon: Tools, menuKey: 'kg-skills-kit' },
       { index: '/prompt-config', title: '提示词', icon: EditPen, menuKey: 'prompt-config' },

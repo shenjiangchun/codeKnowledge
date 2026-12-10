@@ -6,6 +6,7 @@ import com.huawei.hisi.model.Project;
 import com.huawei.hisi.model.ProjectMember;
 import com.huawei.hisi.repository.ProjectRepository;
 import com.huawei.hisi.repository.UserRepository;
+import com.huawei.hisi.service.ProjectAccessService;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -25,9 +26,9 @@ import java.util.UUID;
  * 项目注册表（v6.0 team-platform）：稳定 projectId 与服务器本地路径解耦。
  * 与旧 /api/projects（克隆/扫描）并存，本控制器是团队平台的注册表语义。
  *
- * <p>权限口径：项目 CRUD（建/改/删）走 AdminOnlyInterceptor 的 ADMIN 闸；
- * 成员任命/移除由 ADMIN 或该项目 LEAD 裁决（拦截器对 /api/team/projects/*&#47;members
- * 写操作放行登录态，裁决在本控制器）。读接口登录可见由 T1.4 权限闸统一收紧。</p>
+ * <p>权限口径（v7.0 M1）：项目 CRUD 由 ADMIN 闸 + 控制器按 ADMIN/LEAD 裁决；
+ * 读接口登录可见后按可见性过滤（PRIVATE 仅成员，TEAM 全体登录成员）；
+ * 成员任命/移除由 ADMIN 或该项目 LEAD 裁决；成员可自行申请入项目（PENDING，待负责人审批）。</p>
  */
 @Slf4j
 @RestController
@@ -37,13 +38,14 @@ public class ProjectRegistryController {
 
     private final ProjectRepository projectRepository;
     private final UserRepository userRepository;
+    private final ProjectAccessService accessService;
 
     public record CreateProjectRequest(String name, String codehubUrl, String canonicalRoot,
-                                       String gitBranchDefault) {
+                                       String gitBranchDefault, String visibility) {
     }
 
     public record UpdateProjectRequest(String name, String codehubUrl, String canonicalRoot,
-                                       String gitBranchDefault) {
+                                       String gitBranchDefault, String visibility) {
     }
 
     public record MemberRequest(Long userId, String role) {
@@ -54,64 +56,147 @@ public class ProjectRegistryController {
         if (req == null || req.name() == null || req.name().isBlank()) {
             return ApiResponse.<Project>builder().code(400).message("项目名称不能为空").build();
         }
+        String visibility = normalizeVisibility(req.visibility());
+        if (visibility == null) {
+            return ApiResponse.<Project>builder().code(400).message("visibility 只允许 PRIVATE 或 TEAM").build();
+        }
         SecurityContext ctx = (SecurityContext) request.getAttribute(SecurityContext.ATTR_NAME);
         Project project = new Project(UUID.randomUUID().toString(), req.name().trim(), req.codehubUrl(),
                 req.canonicalRoot(),
                 req.gitBranchDefault() == null || req.gitBranchDefault().isBlank()
                         ? "master" : req.gitBranchDefault().trim(),
                 ctx != null ? ctx.username() : null,
-                null, null);
+                null, null, visibility);
         projectRepository.insert(project);
-        log.info("[TeamProject] 项目已创建 id={} name={} by={}", project.id(), project.name(), project.createdBy());
+        log.info("[TeamProject] 项目已创建 id={} name={} by={} visibility={}",
+                project.id(), project.name(), project.createdBy(), visibility);
         return ApiResponse.success(projectRepository.findById(project.id()).orElse(project));
     }
 
+    /** 项目列表按可见性过滤：ADMIN 全部；成员（APPROVED）可及 + TEAM 可见性可及（v7.0 M1）。 */
     @GetMapping
-    public ApiResponse<List<Project>> list() {
-        return ApiResponse.success(projectRepository.findAll());
+    public ApiResponse<List<Project>> list(HttpServletRequest request) {
+        SecurityContext ctx = (SecurityContext) request.getAttribute(SecurityContext.ATTR_NAME);
+        if (ctx != null && ctx.isAdmin()) {
+            return ApiResponse.success(projectRepository.findAll());
+        }
+        Long userId = ctx == null ? null : userRepository.findByUsername(ctx.username())
+                .map(UserRepository.UserWithPassword::id).orElse(null);
+        if (userId == null) {
+            return ApiResponse.success(List.of());
+        }
+        return ApiResponse.success(projectRepository.findAllVisibleTo(userId));
     }
 
     @GetMapping("/{id}")
-    public ApiResponse<Project> detail(@PathVariable String id) {
-        return projectRepository.findById(id)
-                .map(ApiResponse::success)
-                .orElseGet(() -> ApiResponse.<Project>builder().code(404).message("项目不存在").build());
+    public ApiResponse<Project> detail(HttpServletRequest request, @PathVariable String id) {
+        SecurityContext ctx = (SecurityContext) request.getAttribute(SecurityContext.ATTR_NAME);
+        ProjectAccessService.Grant grant = accessService.authorizeRead(
+                new ProjectAccessService.Caller(ctx == null ? null : ctx.username(),
+                        ctx != null && ctx.isAdmin()),
+                id);
+        if (grant.decision() == ProjectAccessService.Decision.PROJECT_NOT_FOUND) {
+            return ApiResponse.<Project>builder().code(404).message("项目不存在").build();
+        }
+        if (grant.decision() == ProjectAccessService.Decision.FORBIDDEN) {
+            return ApiResponse.<Project>builder().code(403).message("无权访问该项目").build();
+        }
+        return ApiResponse.success(grant.project());
     }
 
     @PutMapping("/{id}")
-    public ApiResponse<Project> update(@PathVariable String id, @RequestBody UpdateProjectRequest req) {
+    public ApiResponse<Project> update(HttpServletRequest request, @PathVariable String id,
+                                       @RequestBody UpdateProjectRequest req) {
         if (!projectRepository.exists(id)) {
             return ApiResponse.<Project>builder().code(404).message("项目不存在").build();
         }
         if (req == null || req.name() == null || req.name().isBlank()) {
             return ApiResponse.<Project>builder().code(400).message("项目名称不能为空").build();
         }
+        if (!canManage(request, id)) {
+            return ApiResponse.<Project>builder().code(403).message("仅管理员或该项目负责人可修改项目").build();
+        }
+        String visibility = normalizeVisibility(req.visibility());
+        if (visibility == null) {
+            return ApiResponse.<Project>builder().code(400).message("visibility 只允许 PRIVATE 或 TEAM").build();
+        }
         projectRepository.update(id, req.name().trim(), req.codehubUrl(), req.canonicalRoot(),
                 req.gitBranchDefault() == null || req.gitBranchDefault().isBlank()
-                        ? "master" : req.gitBranchDefault().trim());
+                        ? "master" : req.gitBranchDefault().trim(),
+                visibility);
         log.info("[TeamProject] 项目已更新 id={}", id);
         return ApiResponse.success(projectRepository.findById(id).orElse(null));
     }
 
     @DeleteMapping("/{id}")
-    public ApiResponse<Void> delete(@PathVariable String id) {
+    public ApiResponse<Void> delete(HttpServletRequest request, @PathVariable String id) {
         if (!projectRepository.exists(id)) {
             return ApiResponse.<Void>builder().code(404).message("项目不存在").build();
+        }
+        if (!canManage(request, id)) {
+            return ApiResponse.<Void>builder().code(403).message("仅管理员或该项目负责人可删除项目").build();
         }
         projectRepository.delete(id);
         log.info("[TeamProject] 项目已删除 id={}", id);
         return ApiResponse.success(null);
     }
 
+    /** 成员列表：PRIVATE 项目仅成员（含负责人/管理员）可见；TEAM 项目全体登录成员可见。 */
     @GetMapping("/{id}/members")
-    public ApiResponse<List<ProjectMember>> members(@PathVariable String id) {
-        if (!projectRepository.exists(id)) {
+    public ApiResponse<List<ProjectMember>> members(HttpServletRequest request, @PathVariable String id) {
+        SecurityContext ctx = (SecurityContext) request.getAttribute(SecurityContext.ATTR_NAME);
+        ProjectAccessService.Grant grant = accessService.authorizeRead(
+                new ProjectAccessService.Caller(ctx == null ? null : ctx.username(),
+                        ctx != null && ctx.isAdmin()),
+                id);
+        if (grant.decision() == ProjectAccessService.Decision.PROJECT_NOT_FOUND) {
             return ApiResponse.<List<ProjectMember>>builder().code(404).message("项目不存在").build();
+        }
+        if (grant.decision() == ProjectAccessService.Decision.FORBIDDEN) {
+            return ApiResponse.<List<ProjectMember>>builder().code(403).message("无权访问该项目").build();
         }
         return ApiResponse.success(projectRepository.listMembers(id));
     }
 
-    /** 任命/调整项目成员（ADMIN 或该项目 LEAD）。重复任命覆盖角色。 */
+    /** 成员自行申请入项目：落 PENDING，待负责人/管理员任命即转 APPROVED（v7.0 M1 负责人审批）。 */
+    @PostMapping("/{id}/apply")
+    public ApiResponse<String> apply(HttpServletRequest request, @PathVariable String id) {
+        if (!projectRepository.exists(id)) {
+            return ApiResponse.<String>builder().code(404).message("项目不存在").build();
+        }
+        SecurityContext ctx = (SecurityContext) request.getAttribute(SecurityContext.ATTR_NAME);
+        if (ctx == null) {
+            return ApiResponse.<String>builder().code(401).message("请先登录").build();
+        }
+        Long userId = userRepository.findByUsername(ctx.username())
+                .map(UserRepository.UserWithPassword::id).orElse(null);
+        if (userId == null) {
+            return ApiResponse.<String>builder().code(401).message("请先登录").build();
+        }
+        if (projectRepository.findMember(id, userId).isPresent()) {
+            return ApiResponse.<String>builder().code(409).message("已是项目成员或已提交申请").build();
+        }
+        projectRepository.applyMember(id, userId);
+        log.info("[TeamProject] 成员申请入项目 project={} user={}", id, userId);
+        return ApiResponse.success("PENDING");
+    }
+
+    /** 调用者在该项目中的成员身份（非成员 → null；前端据此决定是否展示「申请加入」）。 */
+    @GetMapping("/{id}/me")
+    public ApiResponse<ProjectMember> myMembership(HttpServletRequest request, @PathVariable String id) {
+        SecurityContext ctx = (SecurityContext) request.getAttribute(SecurityContext.ATTR_NAME);
+        if (ctx == null) {
+            return ApiResponse.success(null);
+        }
+        Long userId = userRepository.findByUsername(ctx.username())
+                .map(UserRepository.UserWithPassword::id).orElse(null);
+        if (userId == null) {
+            return ApiResponse.success(null);
+        }
+        return ApiResponse.success(projectRepository.findMember(id, userId).orElse(null));
+    }
+
+    /** 任命/调整项目成员（ADMIN 或该项目 LEAD）。重复任命覆盖角色，申请即审批通过。 */
     @PostMapping("/{id}/members")
     public ApiResponse<ProjectMember> addMember(HttpServletRequest request, @PathVariable String id,
                                                 @RequestBody MemberRequest req) {
@@ -149,6 +234,15 @@ public class ProjectRegistryController {
         log.info("[TeamProject] 成员已移除 project={} user={} removed={}", id, userId, removed);
         return removed ? ApiResponse.success(null)
                 : ApiResponse.<Void>builder().code(404).message("该用户不是项目成员").build();
+    }
+
+    private String normalizeVisibility(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return ProjectRepository.VISIBILITY_PRIVATE;
+        }
+        String upper = raw.trim().toUpperCase();
+        return (ProjectRepository.VISIBILITY_PRIVATE.equals(upper) || ProjectRepository.VISIBILITY_TEAM.equals(upper))
+                ? upper : null;
     }
 
     private String normalizeRole(String raw) {
