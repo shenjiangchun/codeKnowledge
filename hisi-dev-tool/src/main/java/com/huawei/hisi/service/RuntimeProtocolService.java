@@ -33,11 +33,13 @@ public class RuntimeProtocolService {
 
     private final RuntimeRepository repository;
     private final JdbcTemplate jdbc;
+    private final WakeupService wakeupService;
     private final SecureRandom secureRandom = new SecureRandom();
 
-    public RuntimeProtocolService(RuntimeRepository repository, JdbcTemplate jdbc) {
+    public RuntimeProtocolService(RuntimeRepository repository, JdbcTemplate jdbc, WakeupService wakeupService) {
         this.repository = repository;
         this.jdbc = jdbc;
+        this.wakeupService = wakeupService;
     }
 
     public record RegisterResult(Long runtimeId, String runtimeToken) {}
@@ -165,6 +167,8 @@ public class RuntimeProtocolService {
         if (model != null || inTokens != null || outTokens != null || durationMs != null) {
             repository.recordUsage(taskId, model, inTokens, outTokens, durationMs);
         }
+        // v7.0 M2.5：运行结束 → run_done 唤醒规则
+        wakeupService.onRunDone(task.issueId());
         log.info("[Runtime] 任务成功 task={}", taskId);
         return true;
     }

@@ -1,6 +1,9 @@
 package com.huawei.hisi.service;
 
+import com.huawei.hisi.repository.AgentRepository;
 import com.huawei.hisi.repository.RuntimeRepository;
+import com.huawei.hisi.repository.WakeupRepository;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -61,11 +64,27 @@ class RuntimeProtocolServiceTest {
                     id INTEGER PRIMARY KEY AUTOINCREMENT, task_id INTEGER NOT NULL, model TEXT,
                     in_tokens INTEGER, out_tokens INTEGER, duration_ms INTEGER,
                     created_at INTEGER DEFAULT (strftime('%s','now')))
+                """,
+                """
+                CREATE TABLE team_agent (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, owner TEXT NOT NULL, name TEXT NOT NULL,
+                    instructions TEXT, model TEXT, skills TEXT, access TEXT NOT NULL DEFAULT 'OWNER',
+                    runtime_id INTEGER, max_concurrent INTEGER DEFAULT 1,
+                    created_at INTEGER DEFAULT (strftime('%s','now')), updated_at INTEGER DEFAULT (strftime('%s','now')))
+                """,
+                """
+                CREATE TABLE team_wakeup (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, issue_id INTEGER NOT NULL, kind TEXT NOT NULL,
+                    condition TEXT NOT NULL DEFAULT '{}', instruction TEXT, agent_id INTEGER,
+                    active INTEGER NOT NULL DEFAULT 1, last_fired_at INTEGER,
+                    created_at INTEGER DEFAULT (strftime('%s','now')))
                 """)) {
             jdbc.execute(ddl);
         }
         repository = new RuntimeRepository(jdbc);
-        service = new RuntimeProtocolService(repository, jdbc);
+        WakeupService wakeupService = new WakeupService(new WakeupRepository(jdbc), repository,
+                new AgentRepository(jdbc), new ObjectMapper());
+        service = new RuntimeProtocolService(repository, jdbc, wakeupService);
         sweeper = new RuntimeSweeper(repository);
     }
 

@@ -538,6 +538,20 @@ public class SQLiteSchemaInitializer {
                 updated_at     INTEGER DEFAULT (strftime('%s','now'))
             )
             """);
+                // v7.0 M2.5：issue 唤醒规则（8 类条件，上限 32/issue；done 后全部关闭）
+        jdbcTemplate.execute("""
+            CREATE TABLE IF NOT EXISTS team_wakeup (
+                id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                issue_id    INTEGER NOT NULL,
+                kind        TEXT NOT NULL,
+                condition   TEXT NOT NULL DEFAULT '{}',
+                instruction TEXT,
+                agent_id    INTEGER,
+                active      INTEGER NOT NULL DEFAULT 1,
+                last_fired_at INTEGER,
+                created_at  INTEGER DEFAULT (strftime('%s','now'))
+            )
+            """);
         log.info("[SQLite] Created team_issue / label / column_def / property / event / relation / comment / attachment / saved_view / debt_map / notification / delivery / runtime / task / agent tables");
 
         // Task 75: Project grouping by appId

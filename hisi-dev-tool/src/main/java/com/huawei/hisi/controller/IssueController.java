@@ -10,6 +10,7 @@ import com.huawei.hisi.repository.UserRepository;
 import com.huawei.hisi.service.AttachmentService;
 import com.huawei.hisi.service.NotificationService;
 import com.huawei.hisi.service.ProjectAccessService;
+import com.huawei.hisi.service.WakeupService;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -42,6 +43,7 @@ public class IssueController {
     private final ProjectAccessService accessService;
     private final AttachmentService attachmentService;
     private final NotificationService notificationService;
+    private final WakeupService wakeupService;
 
     /** 项目可见性裁决：非成员访问私有项目一律 404/403，不泄露存在性。 */
     private ApiResponse<Void> gate(HttpServletRequest request, String projectId) {
@@ -228,7 +230,17 @@ public class IssueController {
         issueRepository.recordEvent(issueId, ctx == null ? null : ctx.username(), "status", issue.status(), status);
         if ("done".equals(status)) {
             emitDependencyResolvedEvents(issueId);
+            // v7.0 M2.5：子任务收齐 → 父 issue 的 subtasks_done 唤醒规则
+            if (issue.parentId() != null) {
+                Optional<TeamIssue> parent = issueRepository.findById(issue.parentId());
+                if (parent.isPresent() && issueRepository.listChildren(parent.get().id()).stream()
+                        .allMatch(c -> "done".equals(c.status()))) {
+                    wakeupService.onSubtasksDone(parent.get().id());
+                }
+            }
         }
+        // v7.0 M2.5：字段变化 / 其它 issue 状态 / done 后关闭唤醒规则
+        wakeupService.onStatusChanged(issueId, status);
         // v7.0 M1.8：技术债进入 in_review（待确认/待决策）→ 通知项目负责人与管理员
         if ("in_review".equals(status) && "debt".equals(issue.type())) {
             notificationService.notifyDecisionMakers(projectId, NotificationService.TYPE_DECISION_PENDING,
@@ -247,6 +259,8 @@ public class IssueController {
                 issueRepository.recordEvent(unblocked.id(), null, "dependencies_resolved", "blocked", "open");
                 log.info("[Issue] 依赖收齐 issue={} (blocker={} done)", unblocked.id(), doneIssueId);
             }
+            // v7.0 M2.5：依赖收齐 → 被解阻 issue 的 subtasks_done 唤醒规则
+            wakeupService.onSubtasksDone(unblocked.id());
         }
     }
 
@@ -571,6 +585,8 @@ public class IssueController {
         }
         IssueRepository.Comment comment = issueRepository.addComment(issueId,
                 ctx == null ? null : ctx.username(), text);
+        // v7.0 M2.5：评论唤醒（agent 自己的评论/人工门格式回复不叠加）
+        wakeupService.onComment(issueId, ctx == null ? null : ctx.username(), text);
         // v7.0 M1.8：@提及 → 被提及者收件箱（本人提及自己除外）
         java.util.regex.Matcher matcher = java.util.regex.Pattern.compile("@([a-zA-Z0-9_]{2,32})").matcher(text);
         String author = ctx == null ? null : ctx.username();
