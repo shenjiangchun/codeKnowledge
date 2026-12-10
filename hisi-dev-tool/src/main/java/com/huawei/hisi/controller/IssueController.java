@@ -8,6 +8,7 @@ import com.huawei.hisi.repository.IssueRepository;
 import com.huawei.hisi.repository.ProjectRepository;
 import com.huawei.hisi.repository.UserRepository;
 import com.huawei.hisi.service.AttachmentService;
+import com.huawei.hisi.service.IssueTransitionService;
 import com.huawei.hisi.service.NotificationService;
 import com.huawei.hisi.service.ProjectAccessService;
 import com.huawei.hisi.service.WakeupService;
@@ -44,6 +45,7 @@ public class IssueController {
     private final AttachmentService attachmentService;
     private final NotificationService notificationService;
     private final WakeupService wakeupService;
+    private final IssueTransitionService issueTransitionService;
 
     /** 项目可见性裁决：非成员访问私有项目一律 404/403，不泄露存在性。 */
     private ApiResponse<Void> gate(HttpServletRequest request, String projectId) {
@@ -221,26 +223,13 @@ public class IssueController {
         if (!privileged && !owns(issue, ctx, userId)) {
             return ApiResponse.<TeamIssue>builder().code(403).message("仅自己负责的 issue 可流转状态").build();
         }
-        int revision = body.get("revision") == null ? issue.revision()
-                : Math.toIntExact(toLong(body.get("revision")));
-        boolean ok = issueRepository.setStatus(issueId, revision, status);
+        // v7.0 M2.8：流转副作用（时间线/依赖收齐/唤醒钩子）统一走 IssueTransitionService
+        boolean ok = issueTransitionService.applyStatus(issueId, status,
+                ctx == null ? null : ctx.username(),
+                body.get("revision") == null ? null : Math.toIntExact(toLong(body.get("revision"))));
         if (!ok) {
             return ApiResponse.<TeamIssue>builder().code(409).message("内容已被他人修改，请刷新后重试").build();
         }
-        issueRepository.recordEvent(issueId, ctx == null ? null : ctx.username(), "status", issue.status(), status);
-        if ("done".equals(status)) {
-            emitDependencyResolvedEvents(issueId);
-            // v7.0 M2.5：子任务收齐 → 父 issue 的 subtasks_done 唤醒规则
-            if (issue.parentId() != null) {
-                Optional<TeamIssue> parent = issueRepository.findById(issue.parentId());
-                if (parent.isPresent() && issueRepository.listChildren(parent.get().id()).stream()
-                        .allMatch(c -> "done".equals(c.status()))) {
-                    wakeupService.onSubtasksDone(parent.get().id());
-                }
-            }
-        }
-        // v7.0 M2.5：字段变化 / 其它 issue 状态 / done 后关闭唤醒规则
-        wakeupService.onStatusChanged(issueId, status);
         // v7.0 M1.8：技术债进入 in_review（待确认/待决策）→ 通知项目负责人与管理员
         if ("in_review".equals(status) && "debt".equals(issue.type())) {
             notificationService.notifyDecisionMakers(projectId, NotificationService.TYPE_DECISION_PENDING,
@@ -250,19 +239,9 @@ public class IssueController {
     }
 
     /**
-     * 依赖收齐事件（v7.0 M1.4）：本 issue 进入 done 后，所有被它阻塞且已无未解阻依赖的
-     * issue 各记一条 dependencies_resolved 事件（幂等，只发一次）；唤醒规则在 M2 挂钩。
+     * 依赖收齐事件已随状态流转副作用移到 {@link IssueTransitionService}（v7.0 M2.8），
+     * 供 agent 工具路径共用同一语义。
      */
-    private void emitDependencyResolvedEvents(Long doneIssueId) {
-        for (TeamIssue unblocked : issueRepository.findResolvedBlockersOf(doneIssueId)) {
-            if (!issueRepository.hasEvent(unblocked.id(), "dependencies_resolved")) {
-                issueRepository.recordEvent(unblocked.id(), null, "dependencies_resolved", "blocked", "open");
-                log.info("[Issue] 依赖收齐 issue={} (blocker={} done)", unblocked.id(), doneIssueId);
-            }
-            // v7.0 M2.5：依赖收齐 → 被解阻 issue 的 subtasks_done 唤醒规则
-            wakeupService.onSubtasksDone(unblocked.id());
-        }
-    }
 
     /** 指派（负责人/管理员）。 */
     @PutMapping("/{issueId}/assignee")

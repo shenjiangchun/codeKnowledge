@@ -10,6 +10,7 @@ import com.huawei.hisi.repository.ProjectRepository;
 import com.huawei.hisi.repository.UserRepository;
 import com.huawei.hisi.repository.UserRepository.UserWithPassword;
 import com.huawei.hisi.service.AttachmentService;
+import com.huawei.hisi.service.IssueTransitionService;
 import com.huawei.hisi.service.NotificationService;
 import com.huawei.hisi.service.ProjectAccessService;
 import com.huawei.hisi.service.WakeupService;
@@ -43,6 +44,7 @@ class IssueControllerTest {
     private UserRepository userRepository;
     private ProjectAccessService accessService;
     private AttachmentService attachmentService;
+    private IssueTransitionService transition;
     private IssueController controller;
     private HttpServletRequest request;
 
@@ -53,7 +55,8 @@ class IssueControllerTest {
         userRepository = mock(UserRepository.class);
         accessService = mock(ProjectAccessService.class);
         attachmentService = mock(AttachmentService.class);
-        controller = new IssueController(issueRepository, projectRepository, userRepository, accessService, attachmentService, mock(NotificationService.class), mock(WakeupService.class));
+        transition = mock(IssueTransitionService.class);
+        controller = new IssueController(issueRepository, projectRepository, userRepository, accessService, attachmentService, mock(NotificationService.class), mock(WakeupService.class), transition);
         request = mock(HttpServletRequest.class);
         allowAccess();
     }
@@ -111,11 +114,11 @@ class IssueControllerTest {
         assertEquals(403, notOwn.getCode());
 
         when(issueRepository.findById(10L)).thenReturn(Optional.of(issue(10L, 7L, 1)));
-        when(issueRepository.setStatus(10L, 1, "in_progress")).thenReturn(true);
+        when(transition.applyStatus(10L, "in_progress", "alice", 1)).thenReturn(true);
         when(issueRepository.findById(10L)).thenReturn(Optional.of(issue(10L, 7L, 2)));
         ApiResponse<TeamIssue> own = controller.changeStatus(request, "p1", 10L, Map.of("status", "in_progress", "revision", 1));
         assertEquals(200, own.getCode());
-        verify(issueRepository).recordEvent(10L, "alice", "status", "todo", "in_progress");
+        verify(transition).applyStatus(10L, "in_progress", "alice", 1);
     }
 
     @Test
@@ -123,7 +126,7 @@ class IssueControllerTest {
     void statusRevisionConflict() {
         approvedMember("alice", 7L, "MEMBER");
         when(issueRepository.findById(10L)).thenReturn(Optional.of(issue(10L, 7L, 3)));
-        when(issueRepository.setStatus(10L, 1, "done")).thenReturn(false);
+        when(transition.applyStatus(10L, "done", "alice", 1)).thenReturn(false);
         ApiResponse<TeamIssue> resp = controller.changeStatus(request, "p1", 10L,
                 Map.of("status", "done", "revision", 1));
         assertEquals(409, resp.getCode());
@@ -200,7 +203,7 @@ class IssueControllerTest {
         when(issueRepository.setAssignee(eq(10L), anyString(), eq(9L))).thenReturn(true);
         assertEquals(200, controller.assign(request, "p1", 10L, Map.of("assigneeId", "9")).getCode());
 
-        when(issueRepository.setStatus(10L, 3, "done")).thenReturn(true);
+        when(transition.applyStatus(10L, "done", "root", 3)).thenReturn(true);
         assertEquals(200, controller.changeStatus(request, "p1", 10L,
                 Map.of("status", "done", "revision", "3")).getCode());
     }
