@@ -309,4 +309,17 @@ class AdminOnlyInterceptorTest {
                     .as(method + " " + uri).isTrue();
         }
     }
+
+    @Test
+    @DisplayName("保存视图（/api/team/views/**）写操作登录即可进入（v7.0 M1.6），owner 隔离在控制器")
+    void savedViewEndpointsAreControllerDecided() throws Exception {
+        SecurityContext member = new SecurityContext("alice", "MEMBER");
+        for (String[] req : List.of(
+                new String[]{"POST", "/api/team/views"},
+                new String[]{"PUT", "/api/team/views/1"},
+                new String[]{"DELETE", "/api/team/views/1"})) {
+            assertThat(interceptor.preHandle(request(req[0], req[1], member), response(), new Object()))
+                    .as(req[0] + " " + req[1]).isTrue();
+        }
+    }
 }

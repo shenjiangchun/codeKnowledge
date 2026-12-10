@@ -88,6 +88,12 @@ public class AdminOnlyInterceptor implements HandlerInterceptor {
             return true;
         }
 
+        // v7.0 M1.6：保存视图（/api/team/views/**）写操作登录即可进入，
+        // 由 SavedViewController 按 owner 隔离裁决
+        if (uri.startsWith("/api/team/views")) {
+            return true;
+        }
+
         // v7.0 M1：邀请制建号（POST /api/users）登录即可进入，
         // 由 UserController 按 ADMIN / 项目负责人（仅可绑定自己负责的项目）双角色裁决
         if ("/api/users".equals(uri) && "POST".equals(method)) {
