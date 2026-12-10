@@ -39,7 +39,7 @@
 
 ## M3 · integrations
 
-- [ ] 3.1 CodeHub：内网骨架内 GitLab 兼容客户端（仓库/分支/MR/webhook）+ 模拟件 E2E。验收：模拟件全链
+- [x] 3.1 CodeHub：内网骨架内 GitLab 兼容客户端（仓库/分支/MR/webhook）+ 模拟件 E2E。验收：模拟件全链（建分支→建 MR→opened/merged webhook→issue done 清零闭环 7/7；不兼容面已记录在 CodeHubGitLabClient 类注释）
 - [ ] 3.2 CodeHub 真机联调（等内网资源，不晚于终审）。验收：真实 MR 联动
 - [ ] 3.3 WeLink 真实推送（等内网资源）。验收：四类事件真实到达
 
