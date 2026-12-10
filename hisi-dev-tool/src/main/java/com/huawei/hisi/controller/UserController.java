@@ -5,6 +5,7 @@ import com.huawei.hisi.model.ApiResponse;
 import com.huawei.hisi.model.User;
 import com.huawei.hisi.repository.UserRepository;
 import com.huawei.hisi.service.InvitationService;
+import com.huawei.hisi.service.SeatService;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.web.bind.annotation.*;
@@ -19,12 +20,14 @@ public class UserController {
     private final UserRepository userRepo;
     private final InvitationService invitationService;
     private final PasswordEncoder passwordEncoder;
+    private final SeatService seatService;
 
     public UserController(UserRepository userRepo, InvitationService invitationService,
-                          PasswordEncoder passwordEncoder) {
+                          PasswordEncoder passwordEncoder, SeatService seatService) {
         this.userRepo = userRepo;
         this.invitationService = invitationService;
         this.passwordEncoder = passwordEncoder;
+        this.seatService = seatService;
     }
 
     @GetMapping
@@ -49,6 +52,8 @@ public class UserController {
         try {
             InvitationService.CreateResult result =
                     invitationService.createInvite(ctx, username, role, projectId, password);
+            // v7.0 M5.6：建号后席位检查（达上限提醒 root，不阻断建号）
+            seatService.checkAndRemind();
             if (result.inviteToken() == null) {
                 return ApiResponse.success(Map.of("id", result.user().id(),
                         "username", result.user().username(), "role", result.user().role(),

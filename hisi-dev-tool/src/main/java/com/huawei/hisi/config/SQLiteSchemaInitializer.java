@@ -686,6 +686,14 @@ public class SQLiteSchemaInitializer {
             """);
         // team_agent 的插件绑定列（必须在 team_agent 建表之后加列）
         addColumnIfAbsent("team_agent", "plugins", "TEXT");
+        // v7.0 M5.6：席位配额（单行限额；占用 = 活跃账号数）
+        jdbcTemplate.execute("""
+            CREATE TABLE IF NOT EXISTS team_seat_quota (
+                id          INTEGER PRIMARY KEY,
+                seat_limit  INTEGER NOT NULL DEFAULT 100,
+                updated_at  INTEGER DEFAULT (strftime('%s','now'))
+            )
+            """);
         log.info("[SQLite] Created team_issue / label / column_def / property / event / relation / comment / attachment / saved_view / debt_map / notification / delivery / runtime / task / agent tables");
 
         // Task 75: Project grouping by appId

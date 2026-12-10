@@ -30,6 +30,8 @@ public class NotificationService {
     public static final String TYPE_RUN_FAILED = "RUN_FAILED";
     public static final String TYPE_MR_PENDING = "MR_PENDING";
     public static final String TYPE_MENTION = "MENTION";
+    /** v7.0 M5.6：席位达上限提醒（通知 root）。 */
+    public static final String TYPE_SEAT_WARNING = "SEAT_WARNING";
 
     private final JdbcTemplate jdbc;
     private final UserRepository userRepository;
