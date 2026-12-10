@@ -58,7 +58,7 @@ public class PiFlowClient {
         this.anthropicApiKey = anthropicApiKey;
         this.gatewayProperties = gatewayProperties;
         this.llmProxyController = llmProxyController;
-        this.promptBudget = new PromptBudget(properties.getContext());
+        this.promptBudget = new PromptBudget(properties.getContext(), installer::resolvedCapabilities);
         this.concurrency = new Semaphore(properties.getMaxConcurrentProcesses());
         this.deadlineMinutes = properties.getDeadlineMinutes();
     }
@@ -80,27 +80,17 @@ public class PiFlowClient {
     /**
      * 跑一次流：起一个 pi 进程，prompt 后收集事件直到 {@code agent_settled} 或 deadline。
      *
-     * @param flow        清单键（arch-react / workbench-dev / …）
-     * @param sessionId   会话 id（跨进程恢复用）
-     * @param workdir     pi 的工作目录（写流=worktree，只读流=项目根）
-     * @param skillPaths  注入的 skill 路径（可空）
+     * @param flow         清单键（arch-react / workbench-dev / …）
+     * @param sessionId    会话 id（跨进程恢复用）
+     * @param workdir      pi 的工作目录（写流=worktree，只读流=项目根）
+     * @param skillPaths   注入的 skill 路径（可空）
      * @param systemPrompt 系统提示词（--system-prompt）
-     * @param userPrompt  用户任务（prompt 命令）
-     * @param listener    事件回调（进度展示）；可为 null
+     * @param userPrompt   用户任务（prompt 命令）
+     * @param listener     事件回调（进度展示）；可为 null
      */
     public PiResult run(String flow, String sessionId, Path workdir, List<Path> skillPaths,
                         String systemPrompt, String userPrompt, Consumer<Map<String, Object>> listener,
                         java.util.function.BooleanSupplier cancelled) {
-        return runWithToken(flow, sessionId, workdir, skillPaths, systemPrompt, userPrompt, listener, cancelled, null);
-    }
-
-    /**
-     * 带用户令牌的运行：动作工具（如 RAM 对话的发起分析/提交澄清）要以用户身份调后端，
-     * 令牌经 {@code HISI_SCOPE_TOKEN} 环境变量传给 MCP 服务（mcp.json 里用 ${HISI_SCOPE_TOKEN} 引用），不落盘。
-     */
-    public PiResult runWithToken(String flow, String sessionId, Path workdir, List<Path> skillPaths,
-                                 String systemPrompt, String userPrompt, Consumer<Map<String, Object>> listener,
-                                 java.util.function.BooleanSupplier cancelled, String scopeToken) {
         // 启动时没装上不算定局：这里是所有流的必经入口，缺就在这儿再装一次
         installer.ensureReady();
         if (!installer.ready()) {
@@ -126,11 +116,11 @@ public class PiFlowClient {
                 log.info("[PiAgent] 上下文预算 flow={} session={}：提示词 {} → {} 字符（约 {} → {} token，{}，截断 {} 个列表，完整原文 {}）",
                         flow, sessionId, report.beforeChars(), report.afterChars(),
                         report.estimatedTokensBefore(), report.estimatedTokensAfter(),
-                        report.structured() ? "保形压缩" : "只保留开头", report.truncatedLists(), report.fullPromptFile());
+                        report.structured() ? "保形压缩" : "保留首尾", report.truncatedLists(), report.fullPromptFile());
                 notifyListener(listener, contextCompactionEvent(report));
             }
             return runProcess(flow, sessionId, sessionDir, workdir, skillPaths, fitted.systemPrompt(), fitted.userPrompt(),
-                    manifest, listener, cancelled, scopeToken);
+                    manifest, listener, cancelled);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new IllegalStateException("等待 pi 进程槽位被中断");
@@ -203,8 +193,7 @@ public class PiFlowClient {
 
     private PiResult runProcess(String flow, String sessionId, Path sessionDir, Path workdir, List<Path> skillPaths,
                                 String systemPrompt, String userPrompt, FlowToolManifest manifest,
-                                Consumer<Map<String, Object>> listener, java.util.function.BooleanSupplier cancelled,
-                                String scopeToken) {
+                                Consumer<Map<String, Object>> listener, java.util.function.BooleanSupplier cancelled) {
         List<String> command = new ArrayList<>();
         command.add("node");
         command.add(installer.cliEntry().toString());
@@ -222,10 +211,7 @@ public class PiFlowClient {
         }
 
         Map<String, String> env = new LinkedHashMap<>();
-        boolean withToken = scopeToken != null && !scopeToken.isBlank();
-        // 带用户令牌的流用 act 配置目录：它的 mcp.json 里声明了令牌请求头（接口写工具要用），
-        // 只读流用的普通目录里没有这个请求头——pi 解析不到环境变量时整个 MCP 服务都连不上
-        env.put("PI_CODING_AGENT_DIR", installer.agentDirFor(withToken).toString());
+        env.put("PI_CODING_AGENT_DIR", installer.agentDir().toString());
         // 网关开启时给 pi 的是代理令牌（真密钥只留在 Java 进程）；关闭时直连上游用真密钥
         env.put("HISI_LLM_KEY", gatewayProperties.isProxyEnabled()
                 ? llmProxyController.proxyToken()
@@ -233,11 +219,6 @@ public class PiFlowClient {
         // pi 按 HTTP_PROXY 选代理且不豁免回环：显式加 NO_PROXY，否则回环代理/MCP 连接会被本机代理劫持
         String noProxy = System.getenv("NO_PROXY");
         env.put("NO_PROXY", (noProxy == null || noProxy.isBlank() ? "" : noProxy + ",") + "127.0.0.1,localhost,::1");
-        // 动作工具以用户身份调后端时用的令牌：pi 按配置目录里 mcp.json 的请求头引用
-        // （${HISI_SCOPE_TOKEN}）带进进程内 MCP 服务。只在带用户的流里给——只读流没有它，动作工具一律拒绝
-        if (withToken) {
-            env.put("HISI_SCOPE_TOKEN", scopeToken);
-        }
 
         PiProcess pi = null;
         RunState state = new RunState(listener);
@@ -396,6 +377,9 @@ public class PiFlowClient {
         final AtomicReference<String> lastStopReason = new AtomicReference<>();
         final AtomicReference<String> compactionError = new AtomicReference<>();
         final AtomicReference<String> modelError = new AtomicReference<>();
+        volatile long lastInputTokens = -1;
+        volatile long lastOutputTokens = -1;
+        volatile long lastReasoningTokens = -1;
         private final Consumer<Map<String, Object>> listener;
 
         RunState(Consumer<Map<String, Object>> listener) {
@@ -412,6 +396,7 @@ public class PiFlowClient {
                 // message_end.message 是权威的完整消息：覆盖之前按增量拼出来的文本
                 replaceFinalText(event, finalText);
                 lastStopReason.set(stopReasonOf(event));
+                recordUsage(event);
                 // 模型调用出错（鉴权失败、限流…）时 pi 照常「结束」：把原因记下来，别让调用方只看到空结果
                 if (modelErrorOf(event) != null) {
                     modelError.set(modelErrorOf(event));
@@ -427,6 +412,34 @@ public class PiFlowClient {
             notifyListener(listener, event);
         }
 
+        private void recordUsage(Map<String, Object> event) {
+            if (!(event.get("message") instanceof Map<?, ?> msg) || !(msg.get("usage") instanceof Map<?, ?> usage)) {
+                return;
+            }
+            long in = longField(usage, "input", "input_tokens", "prompt_tokens");
+            long out = longField(usage, "output", "output_tokens", "completion_tokens");
+            long reason = longField(usage, "reasoning", "reasoning_tokens", "thinking_tokens");
+            if (in >= 0) {
+                lastInputTokens = in;
+            }
+            if (out >= 0) {
+                lastOutputTokens = out;
+            }
+            if (reason >= 0) {
+                lastReasoningTokens = reason;
+            }
+        }
+
+        private static long longField(Map<?, ?> map, String... keys) {
+            for (String k : keys) {
+                Object v = map.get(k);
+                if (v instanceof Number n) {
+                    return n.longValue();
+                }
+            }
+            return -1;
+        }
+
         /** 没拿到完整结论时的原因；正常结束返回 null。 */
         String note() {
             String error = modelError.get();
@@ -438,8 +451,17 @@ public class PiFlowClient {
                 return "pi 会话压缩失败：" + error;
             }
             if ("length".equals(lastStopReason.get())) {
-                return "模型最后一次回复没写完就被截断（stop=length，"
-                        + (finalText.toString().isBlank() ? "没有产出正文" : "只拿到之前的正文") + "），通常是输入占满了上下文窗口";
+                String bodyHint = finalText.toString().isBlank() ? "没有产出正文" : "只拿到之前的正文";
+                if (lastReasoningTokens > 0 && finalText.toString().isBlank()) {
+                    return "模型最后一次回复没写完就被截断（stop=length，" + bodyHint
+                            + "；思考消耗 " + lastReasoningTokens + " / 输出 " + lastOutputTokens
+                            + " token，输入 " + lastInputTokens + " token），思考链耗尽了 maxTokens 输出上限";
+                }
+                if (lastOutputTokens > 0) {
+                    return "模型最后一次回复没写完就被截断（stop=length，" + bodyHint
+                            + "；输入 " + lastInputTokens + " token、输出 " + lastOutputTokens + " token）";
+                }
+                return "模型最后一次回复没写完就被截断（stop=length，" + bodyHint + "），可能触达输出上限或上下文窗口上限";
             }
             String reason = lastStopReason.get();
             boolean normalEnd = reason == null || "end".equals(reason) || "stop".equals(reason) || "end_turn".equals(reason);

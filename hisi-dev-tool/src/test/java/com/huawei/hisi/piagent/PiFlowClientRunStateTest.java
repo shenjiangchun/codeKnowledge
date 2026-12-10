@@ -78,6 +78,38 @@ class PiFlowClientRunStateTest {
                 .contains("\"keepRecentTokens\" : 20000").contains("\"enabled\" : true");
     }
 
+    @Test
+    @DisplayName("stop=length 且思考耗尽输出上限（正文空）：准确指明思考与输出 token，不误导成输入占满")
+    void reasoningExhaustedLengthNoteReportsActualUsage() {
+        PiFlowClient.RunState state = new PiFlowClient.RunState(null);
+        state.accept(event("""
+                {"type":"message_end","message":{
+                  "role":"assistant",
+                  "content":[{"type":"thinking","thinking":"很长的思考"}],
+                  "stopReason":"length",
+                  "usage":{"input":2936,"output":16384,"reasoning":16384}
+                }}
+                """));
+
+        String note = state.note();
+        assertThat(note).contains("stop=length").contains("思考消耗 16384").contains("输入 2936").contains("maxTokens");
+        assertThat(note).doesNotContain("输入占满了上下文窗口");
+    }
+
+    @Test
+    @DisplayName("settings.json 联动模型探测能力：大输出模型自动提高 reserveTokens 为思考链留足空间")
+    void settingsJsonScalesReserveWithModelCapabilities() throws Exception {
+        PiAgentProperties.Context context = new PiAgentProperties.Context();
+        context.setCompactionReserveTokens(32000);
+        context.setCompactionKeepRecentTokens(20000);
+        ModelCapabilityResolver.Capabilities cap = new ModelCapabilityResolver.Capabilities(1_000_000, 65_536, "pi-catalog");
+
+        PiAgentInstaller.writeSettingsJson(agentDir, context, cap, MAPPER);
+
+        String written = Files.readString(agentDir.resolve("settings.json"));
+        assertThat(written).contains("\"reserveTokens\" : 65536").contains("\"keepRecentTokens\" : 20000");
+    }
+
     private static Map<String, Object> event(String json) {
         try {
             return MAPPER.readValue(json, Map.class);

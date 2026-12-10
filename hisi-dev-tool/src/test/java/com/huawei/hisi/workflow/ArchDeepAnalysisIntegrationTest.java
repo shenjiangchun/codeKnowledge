@@ -145,7 +145,7 @@ class ArchDeepAnalysisIntegrationTest {
     private void replyWith(String finalAnswerJson) throws Exception {
         Map<String, Object> json = mapper.readValue(finalAnswerJson, new TypeReference<>() {});
         when(reactSession.run(any(AgentRegistry.ReactAgent.class), anyString(), any(),
-                anyString(), anyString(), any(), any(), any()))
+                anyString(), anyString(), any(), any()))
                 .thenReturn(ReActSession.Result.of("", json, null));
     }
 

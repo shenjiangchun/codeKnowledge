@@ -158,8 +158,7 @@ public class LogFollowupService {
                             systemPrompt,
                             userPrompt,
                             event -> forwardEvent(event, sessionId),
-                            () -> false,
-                            null),
+                            () -> false),
                     asyncExecutor)
                     .orTimeout(timeoutSeconds, TimeUnit.SECONDS)
                     .join();

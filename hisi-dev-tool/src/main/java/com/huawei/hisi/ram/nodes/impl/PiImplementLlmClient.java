@@ -41,7 +41,7 @@ public class PiImplementLlmClient extends ClaudeImplementLlmClient implements Im
             ReActSession.Result result = session.run(
                     AgentRegistry.agent("ram-design").orElseThrow(),
                     "ram-design-" + UUID.randomUUID().toString().substring(0, 12),
-                    workdir(impactOutput), SYSTEM_PROMPT, userPrompt, null, () -> false, null);
+                    workdir(impactOutput), SYSTEM_PROMPT, userPrompt, null, () -> false);
             if (result.json() == null) {
                 log.error("[RAM][PiImplementLlmClient] pi 未返回结果：{} — 回退桩实现", result.note());
                 return fallback.draft(impactOutput, acceptanceCriteria, model);

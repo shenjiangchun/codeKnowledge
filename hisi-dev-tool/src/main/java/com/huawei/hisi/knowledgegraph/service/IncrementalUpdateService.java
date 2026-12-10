@@ -61,6 +61,9 @@ public class IncrementalUpdateService {
 
         // 2. 获取当前 Git 状态
         GitStatus gitStatus = gitStatusService.getGitStatus(projectPath);
+        if (gitStatus.getCheckError() != null && !gitStatus.getCheckError().isBlank()) {
+            throw new IllegalStateException("Git 状态检查失败: " + gitStatus.getCheckError());
+        }
         if (!gitStatus.isClean()) {
             log.warn("项目有未提交的更改: {}", projectPath);
         }

@@ -2,6 +2,7 @@ package com.huawei.hisi.piagent;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.env.Environment;
 import org.springframework.stereotype.Component;
 
@@ -41,13 +42,14 @@ public class PiAgentInstaller {
     private final Environment environment;
     private final com.huawei.hisi.llmgateway.LlmGatewayProperties gatewayProperties;
     private final com.huawei.hisi.skill.SkillCatalog skillCatalog;
+    private final ModelCapabilityResolver capabilityResolver;
     private final ObjectMapper objectMapper = new ObjectMapper();
 
     // 可能被多个流的线程读写（ensureReady 会重入 ensure），要保证可见性
     private volatile Path installDir;
     private volatile Path agentDir;
-    /** 带用户令牌的流（要用接口写工具）用的配置目录：与 agentDir 内容相同，只是 mcp.json 多了令牌请求头。 */
-    private volatile Path actAgentDir;
+    /** 探测到的模型上下文窗口与最大输出上限（写入 models.json 并联动压缩阈值与输入预算）。 */
+    private volatile ModelCapabilityResolver.Capabilities resolvedCapabilities;
     /** pi 装好、配置写完之后的就绪标志；安装过程中保持 false，流这时调用 ensureReady() 会等 ensure() 结束。 */
     private volatile boolean ready;
 
@@ -55,10 +57,25 @@ public class PiAgentInstaller {
                             Environment environment,
                             com.huawei.hisi.llmgateway.LlmGatewayProperties gatewayProperties,
                             com.huawei.hisi.skill.SkillCatalog skillCatalog) {
+        this(properties, environment, gatewayProperties, skillCatalog, new ModelCapabilityResolver());
+    }
+
+    @Autowired
+    public PiAgentInstaller(PiAgentProperties properties,
+                            Environment environment,
+                            com.huawei.hisi.llmgateway.LlmGatewayProperties gatewayProperties,
+                            com.huawei.hisi.skill.SkillCatalog skillCatalog,
+                            ModelCapabilityResolver capabilityResolver) {
         this.properties = properties;
         this.environment = environment;
         this.gatewayProperties = gatewayProperties;
         this.skillCatalog = skillCatalog;
+        this.capabilityResolver = capabilityResolver != null ? capabilityResolver : new ModelCapabilityResolver();
+    }
+
+    /** 最近一次探测到的模型能力上限（未就绪前返回 null）。 */
+    public ModelCapabilityResolver.Capabilities resolvedCapabilities() {
+        return resolvedCapabilities;
     }
 
     /**
@@ -96,13 +113,13 @@ public class PiAgentInstaller {
         try {
             installDir = resolve(properties.getInstallDir());
             agentDir = resolve(properties.getAgentDir());
-            actAgentDir = agentDir.resolveSibling(agentDir.getFileName() + "-act");
             Files.createDirectories(installDir);
 
             checkNode();
             ensurePackage();
-            writeConfig(agentDir, false);
-            writeConfig(actAgentDir, true);
+            resolvedCapabilities = capabilityResolver.resolve(
+                    properties.getModelBaseUrl(), properties.getModelId(), installDir);
+            writeConfig(agentDir);
             ready = true;
             log.info("[PiAgent] 就绪: cli={} agentDir={}", cliEntry(), agentDir);
         } catch (Exception e) {
@@ -150,9 +167,6 @@ public class PiAgentInstaller {
     }
 
     public Path agentDir() { return agentDir; }
-
-    /** 这次运行该用的配置目录：带用户令牌的流（要用接口写工具）用 act 目录，其余用普通目录。 */
-    public Path agentDirFor(boolean withToken) { return withToken ? actAgentDir : agentDir; }
 
     public boolean ready() { return ready; }
 
@@ -239,11 +253,11 @@ public class PiAgentInstaller {
      * 把 pi 需要的全部配置写进一个配置目录：models.json、settings.json、skills，以及按是否带用户令牌定制的 mcp.json。
      * 普通目录与 act 目录的内容只差 mcp.json 里有没有令牌请求头。
      */
-    private void writeConfig(Path dir, boolean withToken) throws Exception {
+    private void writeConfig(Path dir) throws Exception {
         Files.createDirectories(dir);
         writeModelsJson(dir);
-        writeMcpJson(dir, withToken);
-        writeSettingsJson(dir, properties.getContext(), objectMapper);
+        writeMcpJson(dir);
+        writeSettingsJson(dir, properties.getContext(), resolvedCapabilities, objectMapper);
         syncSkills(dir);
     }
 
@@ -261,23 +275,32 @@ public class PiAgentInstaller {
         String baseUrl = gatewayProperties.isProxyEnabled()
                 ? backendBaseUrl() + "/api/llm-proxy"
                 : properties.getModelBaseUrl();
+        ModelCapabilityResolver.Capabilities cap = resolvedCapabilities != null
+                ? resolvedCapabilities
+                : new ModelCapabilityResolver.Capabilities(
+                        ModelCapabilityResolver.DEFAULT_CONTEXT_WINDOW,
+                        ModelCapabilityResolver.DEFAULT_MAX_TOKENS, "fallback");
+        Map<String, Object> modelEntry = new LinkedHashMap<>();
+        modelEntry.put("id", properties.getModelId());
+        modelEntry.put("contextWindow", cap.contextWindow());
+        modelEntry.put("maxTokens", cap.maxTokens());
+        if (reasoning) {
+            modelEntry.put("reasoning", true);
+        }
         return Map.of(
                 "baseUrl", baseUrl,
                 "api", "anthropic-messages",
                 "apiKey", "$HISI_LLM_KEY",
-                "models", List.of(reasoning
-                        ? Map.of("id", properties.getModelId(), "reasoning", true)
-                        : Map.of("id", properties.getModelId())));
+                "models", List.of(modelEntry));
     }
 
     /**
-     * mcp.json 里只有进程内 MCP 服务端（Spring 原生，streamable HTTP）。带用户令牌的配置目录额外声明令牌请求头
-     * {@code ${HISI_SCOPE_TOKEN}}——只读流的配置里绝不能有它：pi 解析不到环境变量时整个服务都连不上
-     * （空值也算未设置，也不支持默认值写法），所有只读 ReAct 流都会拿不到工具（2026-11-26 真机故障）。
+     * mcp.json 里只有进程内 MCP 服务端（Spring 原生，streamable HTTP）。
+     * v6.0 T2.3 已整体下线 act_* 写工具与用户令牌管道，此处绝不声明任何令牌请求头或环境变量引用。
      */
-    private void writeMcpJson(Path dir, boolean withToken) throws Exception {
+    private void writeMcpJson(Path dir) throws Exception {
         Map<String, Object> mcp = Map.of("mcpServers",
-                Map.of(MCP_SERVER_NAME, inprocServerEntry(backendBaseUrl() + "/mcp", withToken)));
+                Map.of(MCP_SERVER_NAME, inprocServerEntry(backendBaseUrl() + "/mcp")));
         Files.writeString(dir.resolve("mcp.json"),
                 objectMapper.writerWithDefaultPrettyPrinter().writeValueAsString(mcp), StandardCharsets.UTF_8);
     }
@@ -285,14 +308,11 @@ public class PiAgentInstaller {
     /** mcp.json 里进程内 MCP 服务的名字；pi 给它的工具加前缀 {@code mcp__<名字>_ 归一化>_}（见 FlowToolManifest）。 */
     public static final String MCP_SERVER_NAME = "hisi-mcp-inproc";
 
-    /** 进程内 MCP 服务的 mcp.json 条目；{@code withToken} 为真时带令牌请求头的环境变量引用（不落盘）。 */
-    static Map<String, Object> inprocServerEntry(String url, boolean withToken) {
+    /** 进程内 MCP 服务的 mcp.json 条目（纯只读/无用户令牌请求头）。 */
+    static Map<String, Object> inprocServerEntry(String url) {
         Map<String, Object> entry = new java.util.LinkedHashMap<>();
         entry.put("type", "streamable-http");
         entry.put("url", url);
-        if (withToken) {
-            entry.put("headers", Map.of(com.huawei.hisi.config.McpEndpointFilter.TOKEN_HEADER, "${HISI_SCOPE_TOKEN}"));
-        }
         return entry;
     }
 
@@ -356,6 +376,13 @@ public class PiAgentInstaller {
     }
 
     static void writeSettingsJson(Path agentDir, PiAgentProperties.Context context, ObjectMapper objectMapper) throws Exception {
+        writeSettingsJson(agentDir, context, null, objectMapper);
+    }
+
+    static void writeSettingsJson(Path agentDir,
+                                  PiAgentProperties.Context context,
+                                  ModelCapabilityResolver.Capabilities capabilities,
+                                  ObjectMapper objectMapper) throws Exception {
         Path file = agentDir.resolve("settings.json");
         Map<String, Object> settings = new LinkedHashMap<>();
         if (Files.exists(file)) {
@@ -363,10 +390,14 @@ public class PiAgentInstaller {
             Map<String, Object> existing = objectMapper.readValue(Files.readString(file, StandardCharsets.UTF_8), Map.class);
             settings.putAll(existing);
         }
+        int reserveTokens = ModelCapabilityResolver.effectiveCompactionReserveTokens(
+                context.getCompactionReserveTokens(), capabilities);
+        int keepRecentTokens = ModelCapabilityResolver.effectiveCompactionKeepRecentTokens(
+                context.getCompactionKeepRecentTokens(), reserveTokens, capabilities);
         settings.put("compaction", Map.of(
                 "enabled", true,
-                "reserveTokens", context.getCompactionReserveTokens(),
-                "keepRecentTokens", context.getCompactionKeepRecentTokens()));
+                "reserveTokens", reserveTokens,
+                "keepRecentTokens", keepRecentTokens));
         Files.writeString(file,
                 objectMapper.writerWithDefaultPrettyPrinter().writeValueAsString(settings), StandardCharsets.UTF_8);
     }

@@ -4,8 +4,10 @@ import com.huawei.hisi.ram.nodes.CodeContextItem;
 import lombok.extern.slf4j.Slf4j;
 
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  */
@@ -193,7 +195,12 @@ public abstract class ClaudeClarifyLlmClient {
         this.fallback = fallback;
     }
 
-    // ── Prompt building ──
+    // ── Prompt building（上下文再压缩：去重多轮问答与代码定位、限制单段长度，减少冗余输入诱导冗长思考） ──
+
+    private static final int MAX_METHOD_BODY_CHARS = 1_500;
+    private static final int MAX_SUMMARY_CHARS = 600;
+    private static final int MAX_FINDING_ITEMS = 15;
+    private static final int MAX_HISTORY_CHARS = 4_500;
 
     protected String buildUserPrompt(String userRequest, List<String> hintPaths,
                                     Map<String, Object> hints,
@@ -216,47 +223,94 @@ public abstract class ClaudeClarifyLlmClient {
                 if (item.filePath() != null && !item.filePath().isBlank())
                     sb.append("- File: ").append(item.filePath()).append("\n");
                 if (item.description() != null && !item.description().isBlank())
-                    sb.append("- Description: ").append(item.description()).append("\n");
+                    sb.append("- Description: ").append(truncateText(item.description(), 300)).append("\n");
                 if (item.methodBody() != null && !item.methodBody().isBlank())
-                    sb.append("```java\n").append(item.methodBody()).append("\n```\n");
+                    sb.append("```java\n").append(truncateText(item.methodBody(), MAX_METHOD_BODY_CHARS)).append("\n```\n");
                 sb.append("\n");
             }
             sb.append("=== End of code context ===\n\n");
             sb.append("IMPORTANT: Use the above code snippets to understand the project's current state. NEVER ask 'what technology/library/framework is this using?' — determine that yourself.\n\n");
         }
-        // Multi-round clarify history
+        // Multi-round clarify history（问答去重 + 跨轮代码定位合并去重，不每轮重复贴全量 analysis）
         Object clarifyHistory = hints == null ? null : hints.get("clarify_history");
         if (clarifyHistory instanceof List<?> rounds && !rounds.isEmpty()) {
-            sb.append("=== Previous clarification rounds ===\n\n");
+            StringBuilder hist = new StringBuilder();
+            Map<String, Set<String>> mergedFindings = new LinkedHashMap<>();
+            for (String f : CODE_FINDING_LISTS) {
+                mergedFindings.put(f, new LinkedHashSet<>());
+            }
+            String latestSummary = null;
+
             int roundNum = 0;
             for (Object roundObj : rounds) {
                 if (!(roundObj instanceof Map<?, ?> round)) continue;
                 roundNum++;
-                sb.append("--- Round ").append(roundNum).append(" ---\n");
-                Object qs = round.get("questions");
-                if (qs instanceof List<?> questions)
-                    for (Object q : questions) sb.append("Q: ").append(q).append("\n");
+                hist.append("--- Round ").append(roundNum).append(" ---\n");
                 Object ans = round.get("answers");
-                if (ans instanceof Map<?, ?> ansMap)
-                    for (var entry : ansMap.entrySet())
-                        sb.append("Q: ").append(entry.getKey()).append("\nA: ").append(entry.getValue()).append("\n");
-                // 这一轮提问时模型已经查到的代码位置：后面不再给工具，不带进来就再也拿不到了
-                if (round.get("analysis") instanceof Map<?, ?> analysis && hasCodeFindings(analysis)) {
-                    sb.append("Code locations already found in this round (carry them into the JSON):\n");
-                    for (String field : CODE_FINDING_LISTS) {
-                        if (analysis.get(field) instanceof List<?> found && !found.isEmpty())
-                            sb.append("- ").append(field).append(": ").append(found).append("\n");
+                if (ans instanceof Map<?, ?> ansMap && !ansMap.isEmpty()) {
+                    // answers 已含原问题键，不再重复打印 round.questions
+                    for (var entry : ansMap.entrySet()) {
+                        hist.append("Q: ").append(truncateText(String.valueOf(entry.getKey()), 240))
+                            .append("\nA: ").append(truncateText(String.valueOf(entry.getValue()), 400)).append("\n");
                     }
-                    if (analysis.get("code_analysis_summary") instanceof String summary && !summary.isBlank())
-                        sb.append("- code_analysis_summary: ").append(summary).append("\n");
+                } else if (round.get("questions") instanceof List<?> questions) {
+                    for (Object q : questions) {
+                        hist.append("Q: ").append(truncateText(String.valueOf(q), 240)).append("\n");
+                    }
                 }
-                sb.append("\n");
+                if (round.get("analysis") instanceof Map<?, ?> analysis) {
+                    for (String field : CODE_FINDING_LISTS) {
+                        if (analysis.get(field) instanceof List<?> found) {
+                            Set<String> bucket = mergedFindings.get(field);
+                            for (Object item : found) {
+                                if (item != null && bucket.size() < MAX_FINDING_ITEMS) {
+                                    String s = String.valueOf(item).trim();
+                                    if (!s.isEmpty()) bucket.add(s);
+                                }
+                            }
+                        }
+                    }
+                    if (analysis.get("code_analysis_summary") instanceof String summary && !summary.isBlank()) {
+                        latestSummary = summary.trim();
+                    }
+                }
+                hist.append("\n");
+            }
+            StringBuilder findingsBlock = new StringBuilder();
+            boolean anyFinding = mergedFindings.values().stream().anyMatch(s -> !s.isEmpty()) || latestSummary != null;
+            if (anyFinding) {
+                findingsBlock.append("Code locations already found in previous rounds (carry them into the JSON):\n");
+                for (var e : mergedFindings.entrySet()) {
+                    if (!e.getValue().isEmpty()) {
+                        findingsBlock.append("- ").append(e.getKey()).append(": ").append(e.getValue()).append("\n");
+                    }
+                }
+                if (latestSummary != null) {
+                    findingsBlock.append("- code_analysis_summary: ").append(truncateText(latestSummary, MAX_SUMMARY_CHARS)).append("\n");
+                }
+            }
+            String qaText = hist.toString();
+            int qaLimit = Math.max(1_000, MAX_HISTORY_CHARS - findingsBlock.length());
+            if (qaText.length() > qaLimit) {
+                qaText = "...(earlier rounds condensed)...\n" + qaText.substring(qaText.length() - qaLimit);
+            }
+            sb.append("=== Previous clarification rounds ===\n\n")
+              .append(qaText);
+            if (!findingsBlock.isEmpty()) {
+                sb.append(findingsBlock).append("\n");
             }
             sb.append("=== End of clarification history ===\n\n");
             sb.append("OUTPUT THE JSON NOW. Do NOT call any tools. Do NOT explore any code.\n\n");
         }
         sb.append("Return the JSON object now.");
         return sb.toString();
+    }
+
+    private static String truncateText(String text, int maxChars) {
+        if (text == null || text.length() <= maxChars) {
+            return text == null ? "" : text;
+        }
+        return text.substring(0, maxChars) + "...[truncated]";
     }
 
     // ── Carry-forward of code findings across clarify rounds ──

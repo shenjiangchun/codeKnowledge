@@ -82,7 +82,7 @@ class ClaudeClarifyLlmClientCarryForwardTest {
 
         ArgumentCaptor<String> system = ArgumentCaptor.forClass(String.class);
         ArgumentCaptor<String> user = ArgumentCaptor.forClass(String.class);
-        verify(session).run(any(AgentRegistry.ReactAgent.class), anyString(), any(), system.capture(), user.capture(), any(), any(), any());
+        verify(session).run(any(AgentRegistry.ReactAgent.class), anyString(), any(), system.capture(), user.capture(), any(), any());
         assertThat(system.getValue())
                 .as("后续轮次的 schema 不能丢掉 target_methods")
                 .contains("\"target_methods\"").contains("\"code_analysis_summary\"");
@@ -92,8 +92,48 @@ class ClaudeClarifyLlmClientCarryForwardTest {
                 .contains("A: SkillMarketController");
     }
 
+    @Test
+    @DisplayName("多轮澄清历史去重压缩：不重复打印 questions/answers，跨轮合并代码定位并截断过长摘要")
+    void clarifyHistoryDeduplicatesQuestionsAndFindings() {
+        answerWith("""
+                {"needs_clarification": false, "clarify_questions": [],
+                 "intent": "x", "project_paths": ["/proj/a"], "acceptance_criteria": ["ok"]}
+                """);
+        String longSummary = "摘要".repeat(500);
+        Map<String, Object> multiHints = Map.of(
+                "projectHints", List.of("/proj/a"),
+                "clarify_history", List.of(
+                        Map.of(
+                                "questions", List.of("接口路径是什么？"),
+                                "answers", Map.of("接口路径是什么？", "/api/skills"),
+                                "analysis", Map.of(
+                                        "target_modules", List.of("com.x.skill"),
+                                        "target_methods", List.of("com.x.SkillController#list"),
+                                        "code_analysis_summary", "旧摘要")),
+                        Map.of(
+                                "questions", List.of("排序规则？"),
+                                "answers", Map.of("排序规则？", "按时间倒序"),
+                                "analysis", Map.of(
+                                        "target_modules", List.of("com.x.skill"),
+                                        "target_methods", List.of("com.x.SkillController#list", "com.x.SkillService#query"),
+                                        "code_analysis_summary", longSummary))));
+
+        client.extractRequirements("加过滤", multiHints, List.of());
+
+        ArgumentCaptor<String> user = ArgumentCaptor.forClass(String.class);
+        verify(session).run(any(AgentRegistry.ReactAgent.class), anyString(), any(), anyString(), user.capture(), any(), any());
+        String prompt = user.getValue();
+        // 每个问题只出现一次（不再既打 questions 又打 answers 键）
+        assertThat(prompt.split("Q: 接口路径是什么？", -1).length - 1).isEqualTo(1);
+        assertThat(prompt.split("Q: 排序规则？", -1).length - 1).isEqualTo(1);
+        // 跨轮去重后只出现一次 findings 块，且过长摘要被截断
+        assertThat(prompt.split("target_methods:", -1).length - 1).isEqualTo(1);
+        assertThat(prompt).contains("com.x.SkillController#list").contains("com.x.SkillService#query")
+                .contains("...[truncated]").doesNotContain("旧摘要");
+    }
+
     private void answerWith(String json) {
-        when(session.run(any(AgentRegistry.ReactAgent.class), anyString(), any(), anyString(), anyString(), any(), any(), any()))
+        when(session.run(any(AgentRegistry.ReactAgent.class), anyString(), any(), anyString(), anyString(), any(), any()))
                 .thenAnswer(inv -> ReActSession.Result.of(json, ReActSession.firstObject(json), null));
     }
 }

@@ -11,7 +11,6 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
 import org.springframework.boot.test.mock.mockito.MockBean;
-import org.springframework.context.annotation.Import;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
 
@@ -27,7 +26,6 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * <p>Tests the HTTP contract: routing, validation, error codes, and SSE format.
  * LLM backends are mocked; this is NOT an integration test against real AI models.
  */
-@Import(com.huawei.hisi.mcp.McpRequestContext.class)
 @WebMvcTest(controllers = AgentChatController.class)
 @AutoConfigureMockMvc(addFilters = false)
 @DisplayName("API Regression — AgentChatController SSE")
@@ -44,7 +42,7 @@ class ApiRegressionTest {
     void setUp() throws Exception {
         when(adminOnlyInterceptor.preHandle(any(), any(), any())).thenReturn(true);
         // 会话：无事件、空正文即结束（增量经事件监听器，测试里不发）
-        when(reactSession.run(any(), any(), any(), any(), any(), any(), any(), any()))
+        when(reactSession.run(any(), any(), any(), any(), any(), any(), any()))
                 .thenReturn(com.huawei.hisi.agentbase.ReActSession.Result.of("", null, null));
     }
 

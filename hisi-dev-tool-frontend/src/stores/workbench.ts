@@ -10,8 +10,18 @@ export const useWorkbenchStore = defineStore('workbench', {
     runs: [] as WorkbenchFixRun[],
     loaded: false,
     loading: false,
+    /** 跨页面（如日志报告详情页）跳到工作台时的待衔接意图，避免 keep-alive 按 fullPath 拆出两个实例。 */
+    pendingHandoff: null as { itemId: number; autofix: boolean } | null,
   }),
   actions: {
+    setPendingHandoff(itemId: number, autofix = false) {
+      this.pendingHandoff = { itemId, autofix }
+    },
+    consumePendingHandoff() {
+      const h = this.pendingHandoff
+      this.pendingHandoff = null
+      return h
+    },
     async load(force = false) {
       if (this.loading) return
       if (this.loaded && !force) return

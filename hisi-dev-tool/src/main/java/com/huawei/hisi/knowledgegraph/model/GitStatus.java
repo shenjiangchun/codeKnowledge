@@ -43,4 +43,14 @@ public class GitStatus {
      * 未推送的提交数量
      */
     private int unpushedCommitCount;
+
+    /**
+     * 检查 Git 状态失败时的错误信息（null 表示检查正常完成）
+     */
+    private String checkError;
+
+    public GitStatus(boolean clean, String commitHash, String branch,
+                     boolean hasUncommittedChanges, boolean hasUnpushedCommits, int unpushedCommitCount) {
+        this(clean, commitHash, branch, hasUncommittedChanges, hasUnpushedCommits, unpushedCommitCount, null);
+    }
 }

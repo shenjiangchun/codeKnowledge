@@ -72,6 +72,10 @@ public class KnowledgeGraphTaskServiceImpl implements KnowledgeGraphTaskService 
 
         if (gitStatusService.isValidGitDirectory(projectPath)) {
             GitStatus gitStatus = gitStatusService.getGitStatus(projectPath);
+            if (gitStatus.getCheckError() != null && !gitStatus.getCheckError().isBlank()) {
+                throw new IllegalStateException("Git 状态检查失败: " + gitStatus.getCheckError()
+                        + "，请先修复仓库状态后再生成知识图谱");
+            }
             if (gitStatus.isHasUncommittedChanges()) {
                 throw new IllegalStateException("工作目录有未提交的更改，请先提交所有更改后再生成知识图谱");
             }

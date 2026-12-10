@@ -152,7 +152,7 @@ public class KnowledgeGraphController implements KnowledgeGraphQueries {
             String message = e.getMessage();
 
             // 区分 Git 校验失败和任务正在运行
-            if (message != null && (message.contains("未提交") || message.contains("未推送"))) {
+            if (message != null && (message.contains("未提交") || message.contains("未推送") || message.contains("Git 状态检查失败"))) {
                 error.put("error", "GIT_CHECK_FAILED");
                 error.put("message", message);
                 return ResponseEntity.status(400).body(error);
@@ -328,6 +328,9 @@ public class KnowledgeGraphController implements KnowledgeGraphQueries {
             result.put("hasUncommittedChanges", gitStatus.isHasUncommittedChanges());
             result.put("hasUnpushedCommits", gitStatus.isHasUnpushedCommits());
             result.put("unpushedCommitCount", gitStatus.getUnpushedCommitCount());
+            if (gitStatus.getCheckError() != null) {
+                result.put("checkError", gitStatus.getCheckError());
+            }
 
             // 检查是否有历史记录
             boolean hasHistory = gitStatus.getCommitHash() != null;

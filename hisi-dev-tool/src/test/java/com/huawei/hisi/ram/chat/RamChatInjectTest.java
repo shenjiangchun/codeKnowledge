@@ -29,7 +29,6 @@ import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
@@ -81,7 +80,7 @@ class RamChatInjectTest {
         orchestrator = spy(real);
         // Prevent the real runTurn (which drives the whole LLM path) from firing.
         doReturn(new TurnResult("stub-turn", "DONE", "", List.of(), null))
-                .when(orchestrator).runTurn(anyLong(), anyString(), anyList(), isNull());
+                .when(orchestrator).runTurn(anyLong(), anyString(), anyList());
     }
 
     @Test
@@ -128,7 +127,7 @@ class RamChatInjectTest {
         assertThat(ws).containsEntry("seq", 9L);
 
         // (c) A new turn is started with the injected user text.
-        verify(orchestrator, times(1)).runTurn(eq(42L), eq("new message"), eq(List.of("/proj")), isNull());
+        verify(orchestrator, times(1)).runTurn(eq(42L), eq("new message"), eq(List.of("/proj")));
     }
 
     @Test
@@ -143,6 +142,6 @@ class RamChatInjectTest {
         verify(wsHandler, never()).pushEvent(anyLong(), any(Map.class));
 
         // (b) runTurn is still invoked with the injected user text.
-        verify(orchestrator, times(1)).runTurn(eq(42L), eq("new message"), eq(List.of("/proj")), isNull());
+        verify(orchestrator, times(1)).runTurn(eq(42L), eq("new message"), eq(List.of("/proj")));
     }
 }

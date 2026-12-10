@@ -17,6 +17,7 @@
               v-write
               v-if="canAutoFix"
               type="warning"
+              :loading="autofixRouting"
               @click="handleAutoFix"
             >
               <el-icon style="margin-right: 4px"><SetUp /></el-icon>
@@ -186,6 +187,8 @@ import { ElMessage } from 'element-plus'
 import { logAnalysisApi } from '@/api/logAnalysis'
 import { fixApi } from '@/api/fix'
 import type { FixSession } from '@/api/fix'
+import { workbenchApi } from '@/api/workbench'
+import { useWorkbenchStore } from '@/stores/workbench'
 import { SetUp } from '@element-plus/icons-vue'
 import type {
   DetailedAnalysisReport, ErrorSummary, RootCauseSection, FixSuggestion, StackFrameRef, HypothesisVerification
@@ -200,6 +203,7 @@ import { useAuthStore } from '@/stores/auth'
 const route = useRoute()
 const router = useRouter()
 const authStore = useAuthStore()
+const workbenchStore = useWorkbenchStore()
 // AppLayout 使用 <keep-alive :key="r.fullPath">，每个报告详情页实例对应固定 ID；
 // 挂载时固化，避免切到其他路由后全局 route.params.id 变 undefined 导致后台刷 /report/undefined/status
 const reportId = ref(String(route.params.id ?? ''))
@@ -283,8 +287,39 @@ const goBack = () => {
   router.push('/log-analysis')
 }
 
-const handleAutoFix = () => {
-  router.push(`/fix/chat?reportId=${reportId.value}`)
+const autofixRouting = ref(false)
+
+/** 报告页「自动修复」收敛到工作台 SDD 新流水线：查找/同步本报告对应的工作台待办并跳转发起（不再走旧 9 步流）。 */
+const handleAutoFix = async () => {
+  if (autofixRouting.value) return
+  autofixRouting.value = true
+  const matchReport = (list: Awaited<ReturnType<typeof workbenchApi.items>>) =>
+    list.find((item) => {
+      if (item.source !== 'log' || !item.sourceRefJson) return false
+      try {
+        const refObj = JSON.parse(item.sourceRefJson) as { reportId?: string | number }
+        return String(refObj.reportId ?? '') === String(reportId.value)
+      } catch {
+        return false
+      }
+    })
+  try {
+    let matched = matchReport(await workbenchApi.items())
+    if (!matched) {
+      await workbenchApi.sync()
+      matched = matchReport(await workbenchApi.items())
+    }
+    if (!matched) {
+      ElMessage.warning('该报告未关联代码项目或尚未生成工作台待办，请先在项目/日志配置中绑定代码路径后到工作台发起 SDD 自动修复')
+      return
+    }
+    workbenchStore.setPendingHandoff(matched.id, true)
+    router.push('/workbench')
+  } catch (e: any) {
+    ElMessage.error('跳转到工作台自动修复失败: ' + (e?.message || e))
+  } finally {
+    autofixRouting.value = false
+  }
 }
 
 const loadFixSessions = async () => {

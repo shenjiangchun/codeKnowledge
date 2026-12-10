@@ -37,34 +37,64 @@ public class GitStatusService {
     /** 工具自己写进被分析项目的产物目录（深度分析的证据包归档 `.hisi-devtool/arch-evidence/` 等）。 */
     static final String OWN_ARTIFACT_DIR = ".hisi-devtool";
 
+    /** 单条 Git 命令执行结果。 */
+    record CommandResult(int exitCode, String output) {}
+
+    private record CleanCheck(boolean clean, String error) {}
+
     /**
      * 检测工作目录是否干净
-     * 使用 git status --porcelain 命令检查
+     * 使用 git status --porcelain 命令检查；git 命令失败时按不干净处理（fail-closed）。
      *
      * @param workingDirectory 工作目录路径
      * @return 如果干净返回 true，否则返回 false
      */
     public boolean isWorkingDirectoryClean(String workingDirectory) {
+        return checkWorkingDirectoryClean(workingDirectory).clean();
+    }
+
+    private CleanCheck checkWorkingDirectoryClean(String workingDirectory) {
         if (!isValidGitDirectory(workingDirectory)) {
-            return false;
+            return new CleanCheck(false, null);
         }
 
         try {
-            String result = executeGitCommand(workingDirectory, "git", "status", "--porcelain");
-            if (result == null) {
-                return true;
+            CommandResult result = runGitCommand(workingDirectory, "git", "status", "--porcelain");
+            if (result.exitCode() != 0) {
+                String detail = summarizeOutput(result.output());
+                String err = detail.isEmpty()
+                        ? "git status 执行失败（退出码 " + result.exitCode() + "）"
+                        : "git status 执行失败（退出码 " + result.exitCode() + "）: " + detail;
+                log.error("检查工作目录状态失败: {} — {}", workingDirectory, err);
+                return new CleanCheck(false, err);
             }
-            for (String line : result.split("\n")) {
-                if (line.isBlank() || isOwnUntrackedArtifact(line)) {
-                    continue;
+            String out = result.output();
+            if (out != null) {
+                for (String line : out.split("\n")) {
+                    if (line.isBlank() || isOwnUntrackedArtifact(line)) {
+                        continue;
+                    }
+                    return new CleanCheck(false, null);
                 }
-                return false;
             }
-            return true;
+            return new CleanCheck(true, null);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            log.error("检查工作目录状态被中断: {}", workingDirectory, e);
+            return new CleanCheck(false, "git status 执行被中断");
         } catch (Exception e) {
             log.error("检查工作目录状态失败: {}", workingDirectory, e);
-            return false;
+            String msg = e.getMessage() != null && !e.getMessage().isBlank() ? e.getMessage() : e.getClass().getSimpleName();
+            return new CleanCheck(false, "git status 无法执行: " + msg);
         }
+    }
+
+    private static String summarizeOutput(String output) {
+        if (output == null) {
+            return "";
+        }
+        String trimmed = output.trim().replaceAll("\\s+", " ");
+        return trimmed.length() > 200 ? trimmed.substring(0, 200) + "..." : trimmed;
     }
 
     /**
@@ -80,7 +110,16 @@ public class GitStatusService {
         if (path.length() >= 2 && path.startsWith("\"") && path.endsWith("\"")) {
             path = path.substring(1, path.length() - 1);
         }
-        return path.equals(OWN_ARTIFACT_DIR) || path.startsWith(OWN_ARTIFACT_DIR + "/");
+        return isOwnArtifactPath(path);
+    }
+
+    /** 仓库相对路径是否落在工具自己的产物目录 {@code .hisi-devtool} 下（供 CLI 与 JGit 共用）。 */
+    static boolean isOwnArtifactPath(String relativePath) {
+        if (relativePath == null) {
+            return false;
+        }
+        String normalized = relativePath.replace('\\', '/');
+        return normalized.equals(OWN_ARTIFACT_DIR) || normalized.startsWith(OWN_ARTIFACT_DIR + "/");
     }
 
     /**
@@ -177,7 +216,9 @@ public class GitStatusService {
                     .build();
         }
 
-        boolean isClean = isWorkingDirectoryClean(workingDirectory);
+        CleanCheck cleanCheck = checkWorkingDirectoryClean(workingDirectory);
+        boolean isClean = cleanCheck.clean();
+        String checkError = cleanCheck.error();
         String commitHash = getCurrentCommitHash(workingDirectory);
         String branch = getCurrentBranch(workingDirectory);
         boolean hasUnpushed = hasUnpushedCommits(workingDirectory);
@@ -187,9 +228,10 @@ public class GitStatusService {
                 .clean(isClean)
                 .commitHash(commitHash)
                 .branch(branch)
-                .hasUncommittedChanges(!isClean)
+                .hasUncommittedChanges(checkError == null && !isClean)
                 .hasUnpushedCommits(hasUnpushed)
                 .unpushedCommitCount(unpushedCount)
+                .checkError(checkError)
                 .build();
     }
 
@@ -268,7 +310,7 @@ public class GitStatusService {
         try (Git git = Git.open(new File(workingDirectory))) {
             org.eclipse.jgit.api.Status status = git.status().call();
             boolean dirty = !status.getUncommittedChanges().isEmpty()
-                    || !status.getUntracked().isEmpty();
+                    || status.getUntracked().stream().anyMatch(p -> !isOwnArtifactPath(p));
             if (dirty) {
                 throw new WorkingDirDirtyException(workingDirectory);
             }
@@ -355,15 +397,9 @@ public class GitStatusService {
     }
 
     /**
-     * 执行 Git 命令并返回输出
-     *
-     * @param workingDirectory 工作目录
-     * @param command 命令及参数
-     * @return 命令输出
-     * @throws IOException 如果执行失败
-     * @throws InterruptedException 如果进程被中断
+     * 执行 Git 命令并返回原始退出码与合并输出（供需要区分失败原因的调用方与单测覆写）。
      */
-    private String executeGitCommand(String workingDirectory, String... command)
+    CommandResult runGitCommand(String workingDirectory, String... command)
             throws IOException, InterruptedException {
         ProcessBuilder processBuilder = new ProcessBuilder(command);
         processBuilder.directory(new File(workingDirectory));
@@ -380,11 +416,19 @@ public class GitStatusService {
         }
 
         int exitCode = process.waitFor();
-        if (exitCode != 0) {
-            log.warn("Git 命令执行失败，退出码: {}, 命令: {}", exitCode, String.join(" ", command));
+        return new CommandResult(exitCode, output.toString());
+    }
+
+    /**
+     * 执行 Git 命令并返回输出（退出码非 0 时打 WARN 并返回 null）
+     */
+    private String executeGitCommand(String workingDirectory, String... command)
+            throws IOException, InterruptedException {
+        CommandResult result = runGitCommand(workingDirectory, command);
+        if (result.exitCode() != 0) {
+            log.warn("Git 命令执行失败，退出码: {}, 命令: {}", result.exitCode(), String.join(" ", command));
             return null;
         }
-
-        return output.toString();
+        return result.output();
     }
 }
