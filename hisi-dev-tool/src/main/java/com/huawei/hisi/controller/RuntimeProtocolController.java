@@ -40,15 +40,18 @@ public class RuntimeProtocolController {
         return protocolService.authRuntime(request.getHeader(HDR_RUNTIME_TOKEN));
     }
 
-    /** 任务令牌校验：令牌哈希与任务绑定（24h）。 */
+    /** 任务令牌校验：哈希与任务绑定 + 24h 过期强校验（v7.0 M2.3）。 */
     private Optional<RuntimeRepository.TaskRow> taskOf(HttpServletRequest request, Long taskId) {
         String token = request.getHeader(HDR_TASK_TOKEN);
         if (token == null || token.isBlank()) {
             return Optional.empty();
         }
         RuntimeRepository.TaskRow task = repository.findTaskById(taskId).orElse(null);
-        if (task == null || !RuntimeProtocolService.sha256(token)
-                .equals(jdbcTaskTokenHash(taskId))) {
+        if (task == null || !RuntimeProtocolService.sha256(token).equals(jdbcTaskTokenHash(taskId))) {
+            return Optional.empty();
+        }
+        Long expiresAt = repository.taskTokenExpiresAt(taskId);
+        if (expiresAt == null || expiresAt < System.currentTimeMillis() / 1000) {
             return Optional.empty();
         }
         return Optional.of(task);

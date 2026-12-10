@@ -28,6 +28,8 @@ public class RuntimeProtocolService {
     public static final long CLAIM_LEASE_MS = 90_000L;
     public static final long DISPATCHED_FAIL_MS = 5L * 60 * 1000;
     public static final long TASK_TOKEN_TTL_MS = 24L * 3600 * 1000;
+    /** 长期运行时令牌：30 天轮换（v7.0 M2.3）。 */
+    public static final long RUNTIME_TOKEN_TTL_MS = 30L * 24 * 3600 * 1000;
 
     private final RuntimeRepository repository;
     private final JdbcTemplate jdbc;
@@ -46,8 +48,21 @@ public class RuntimeProtocolService {
 
     public RegisterResult register(String owner, String name, String version) {
         String token = randomToken();
-        RuntimeRepository.RuntimeRow runtime = repository.createRuntime(owner, name, version, sha256(token));
+        long expiresAt = System.currentTimeMillis() / 1000 + RUNTIME_TOKEN_TTL_MS / 1000;
+        RuntimeRepository.RuntimeRow runtime = repository.createRuntime(owner, name, version, sha256(token), expiresAt);
         return new RegisterResult(runtime.id(), token);
+    }
+
+    /** 轮换长期令牌（30 天周期）：旧令牌立即失效。 */
+    public String rotateRuntimeToken(Long runtimeId) {
+        String token = randomToken();
+        long expiresAt = System.currentTimeMillis() / 1000 + RUNTIME_TOKEN_TTL_MS / 1000;
+        repository.rotateToken(runtimeId, sha256(token), expiresAt);
+        return token;
+    }
+
+    public void revokeRuntimeToken(Long runtimeId) {
+        repository.revokeToken(runtimeId);
     }
 
     public Optional<RuntimeRepository.RuntimeRow> authRuntime(String runtimeToken) {
@@ -77,7 +92,9 @@ public class RuntimeProtocolService {
                     (now + CLAIM_LEASE_MS) / 1000);
             if (won) {
                 String token = randomToken();
-                jdbc.update("UPDATE team_task SET task_token_hash = ? WHERE id = ?", sha256(token), task.id());
+                long tokenExpiresAt = System.currentTimeMillis() / 1000 + TASK_TOKEN_TTL_MS / 1000;
+                jdbc.update("UPDATE team_task SET task_token_hash = ?, task_token_expires_at = ? WHERE id = ?",
+                        sha256(token), tokenExpiresAt, task.id());
                 RuntimeRepository.TaskRow fresh = repository.findTaskById(task.id()).orElseThrow();
                 log.info("[Runtime] 任务认领 task={} runtime={}", task.id(), runtimeId);
                 return Optional.of(new ClaimResult(fresh, token));

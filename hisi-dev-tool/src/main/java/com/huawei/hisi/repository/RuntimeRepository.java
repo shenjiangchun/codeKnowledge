@@ -35,25 +35,28 @@ public class RuntimeRepository {
     // ──────────────────────────── runtime ────────────────────────────
 
     public record RuntimeRow(Long id, String owner, String name, String version,
-                             String tokenHash, String status, Long lastSeenAt, Long createdAt) {}
+                             String tokenHash, String status, Long lastSeenAt, Long createdAt,
+                             Long tokenExpiresAt) {}
 
     private static final RowMapper<RuntimeRow> RUNTIME_MAPPER = (rs, n) ->
             new RuntimeRow(rs.getLong("id"), rs.getString("owner"), rs.getString("name"),
                     rs.getString("version"), rs.getString("token_hash"), rs.getString("status"),
                     rs.getLong("last_seen_at") == 0 ? null : rs.getLong("last_seen_at"),
-                    rs.getLong("created_at"));
+                    rs.getLong("created_at"),
+                    rs.getLong("token_expires_at") == 0 ? null : rs.getLong("token_expires_at"));
 
-    public RuntimeRow createRuntime(String owner, String name, String version, String tokenHash) {
+    public RuntimeRow createRuntime(String owner, String name, String version, String tokenHash, long tokenExpiresAt) {
         KeyHolder keyHolder = new GeneratedKeyHolder();
         jdbc.update(con -> {
             PreparedStatement ps = con.prepareStatement("""
-                    INSERT INTO team_runtime (owner, name, version, token_hash, status, last_seen_at)
-                    VALUES (?, ?, ?, ?, 'ONLINE', strftime('%s','now'))
+                    INSERT INTO team_runtime (owner, name, version, token_hash, status, last_seen_at, token_expires_at)
+                    VALUES (?, ?, ?, ?, 'ONLINE', strftime('%s','now'), ?)
                     """, Statement.RETURN_GENERATED_KEYS);
             ps.setString(1, owner);
             ps.setString(2, name);
             ps.setString(3, version);
             ps.setString(4, tokenHash);
+            ps.setLong(5, tokenExpiresAt);
             return ps;
         }, keyHolder);
         Long id = keyHolder.getKey() == null ? null : keyHolder.getKey().longValue();
@@ -65,8 +68,26 @@ public class RuntimeRepository {
     }
 
     public Optional<RuntimeRow> findRuntimeByTokenHash(String tokenHash) {
-        return jdbc.query("SELECT * FROM team_runtime WHERE token_hash = ?", RUNTIME_MAPPER, tokenHash)
-                .stream().findFirst();
+        return jdbc.query("""
+                SELECT * FROM team_runtime
+                WHERE token_hash = ?
+                  AND (token_expires_at IS NULL OR token_expires_at > strftime('%s','now'))
+                """, RUNTIME_MAPPER, tokenHash).stream().findFirst();
+    }
+
+    /** 轮换运行时令牌（新哈希 + 30 天过期）。 */
+    public void rotateToken(Long runtimeId, String newTokenHash, long expiresAt) {
+        jdbc.update("UPDATE team_runtime SET token_hash = ?, token_expires_at = ? WHERE id = ?",
+                newTokenHash, expiresAt, runtimeId);
+    }
+
+    /** 吊销：清令牌（所有请求 401，需管理员重新签发）。 */
+    public void revokeToken(Long runtimeId) {
+        jdbc.update("UPDATE team_runtime SET token_hash = NULL, token_expires_at = NULL WHERE id = ?", runtimeId);
+    }
+
+    public List<RuntimeRow> findAllRuntimes() {
+        return jdbc.query("SELECT * FROM team_runtime ORDER BY id", RUNTIME_MAPPER);
     }
 
     public void heartbeat(Long runtimeId, long now) {
@@ -260,6 +281,15 @@ public class RuntimeRepository {
         List<String> rows = jdbc.query(
                 "SELECT task_token_hash FROM team_task WHERE id = ?",
                 (rs, n) -> rs.getString("task_token_hash"), taskId);
+        return rows.stream().findFirst().orElse(null);
+    }
+
+    /** 任务令牌过期时间（v7.0 M2.3：24h 强校验）。 */
+    public Long taskTokenExpiresAt(Long taskId) {
+        List<Long> rows = jdbc.query(
+                "SELECT task_token_expires_at FROM team_task WHERE id = ?",
+                (rs, n) -> rs.getLong("task_token_expires_at") == 0 ? null : rs.getLong("task_token_expires_at"),
+                taskId);
         return rows.stream().findFirst().orElse(null);
     }
 }

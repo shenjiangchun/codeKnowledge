@@ -471,6 +471,9 @@ public class SQLiteSchemaInitializer {
                 created_at         INTEGER DEFAULT (strftime('%s','now'))
             )
             """);
+
+        // v7.0 M2.3：运行时令牌 30 天过期列（team_runtime 已建表，可立即加列）
+        addColumnIfAbsent("team_runtime", "token_expires_at", "INTEGER");
         jdbcTemplate.execute("""
             CREATE TABLE IF NOT EXISTS team_task (
                 id                 INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -491,6 +494,8 @@ public class SQLiteSchemaInitializer {
                 updated_at         INTEGER DEFAULT (strftime('%s','now'))
             )
             """);
+        // v7.0 M2.3：任务令牌 24h 过期列（必须在 team_task 建表之后加列，全新库才成立）
+        addColumnIfAbsent("team_task", "task_token_expires_at", "INTEGER");
         jdbcTemplate.execute("""
             CREATE TABLE IF NOT EXISTS team_task_message (
                 id                INTEGER PRIMARY KEY AUTOINCREMENT,

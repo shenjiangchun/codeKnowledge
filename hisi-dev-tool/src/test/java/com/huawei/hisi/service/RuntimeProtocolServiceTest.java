@@ -38,12 +38,13 @@ class RuntimeProtocolServiceTest {
                 CREATE TABLE team_runtime (
                     id INTEGER PRIMARY KEY AUTOINCREMENT, owner TEXT, name TEXT NOT NULL,
                     version TEXT, token_hash TEXT, status TEXT NOT NULL DEFAULT 'ONLINE',
-                    last_seen_at INTEGER, created_at INTEGER DEFAULT (strftime('%s','now')))
+                    last_seen_at INTEGER, token_expires_at INTEGER,
+                    created_at INTEGER DEFAULT (strftime('%s','now')))
                 """,
                 """
                 CREATE TABLE team_task (
                     id INTEGER PRIMARY KEY AUTOINCREMENT, agent_id INTEGER, runtime_id INTEGER,
-                    issue_id INTEGER, status TEXT NOT NULL DEFAULT 'queued', task_token_hash TEXT,
+                    issue_id INTEGER, status TEXT NOT NULL DEFAULT 'queued', task_token_hash TEXT, task_token_expires_at INTEGER,
                     dispatched_at INTEGER, lease_expires_at INTEGER, started_at INTEGER,
                     last_heartbeat_at INTEGER, grace_deadline_at INTEGER,
                     cancel_requested INTEGER DEFAULT 0, failure_reason TEXT, prior_task_id INTEGER,
@@ -198,5 +199,34 @@ class RuntimeProtocolServiceTest {
         String stored = repository.taskTokenHash(task.id());
         assertTrue(stored != null && !stored.equals(claimed.taskToken()));
         assertEquals(RuntimeProtocolService.sha256(claimed.taskToken()), stored);
+    }
+
+    @Test
+    @DisplayName("令牌生命周期（2.3）：运行时令牌 30 天过期/轮换/吊销；任务令牌 24h 过期落库")
+    void tokenLifecycle() {
+        RuntimeProtocolService.RegisterResult rt = registerRuntime("worker-1");
+        assertTrue(service.authRuntime(rt.runtimeToken()).isPresent());
+
+        // 过期：token_expires_at 置为过去 → auth 失败
+        jdbc.update("UPDATE team_runtime SET token_expires_at = ? WHERE id = ?",
+                System.currentTimeMillis() / 1000 - 1, rt.runtimeId());
+        assertTrue(service.authRuntime(rt.runtimeToken()).isEmpty(), "过期令牌必须失效");
+
+        // 轮换：新令牌可用，旧令牌立即失效
+        String rotated = service.rotateRuntimeToken(rt.runtimeId());
+        assertTrue(service.authRuntime(rotated).isPresent());
+        assertTrue(service.authRuntime(rt.runtimeToken()).isEmpty());
+
+        // 吊销：新令牌也失效
+        service.revokeRuntimeToken(rt.runtimeId());
+        assertTrue(service.authRuntime(rotated).isEmpty());
+
+        // 任务令牌：claim 落 24h 过期时间
+        RuntimeRepository.TaskRow task = service.createTask(null, 1L, null);
+        RuntimeProtocolService.RegisterResult rt2 = registerRuntime("worker-2");
+        service.claim(rt2.runtimeId()).orElseThrow();
+        Long expiresAt = repository.taskTokenExpiresAt(task.id());
+        long expected = System.currentTimeMillis() / 1000 + RuntimeProtocolService.TASK_TOKEN_TTL_MS / 1000;
+        assertTrue(expiresAt != null && Math.abs(expiresAt - expected) <= 2, "expires=" + expiresAt);
     }
 }
