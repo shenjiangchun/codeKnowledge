@@ -26,6 +26,8 @@ public class SseTicketService {
             "/api/v2/workflow/sessions/",
             "/api/ram/sessions/",
             "/api/merge-analysis/sessions/",
+            // 统一团队 WS 频道（v7.0 M1.11）：票据握手，取用即焚
+            "/ws/team",
     };
 
     private record Ticket(String username, String role, String path, long expiresAt) {

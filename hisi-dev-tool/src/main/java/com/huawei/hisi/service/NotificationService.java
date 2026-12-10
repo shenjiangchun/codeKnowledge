@@ -4,6 +4,7 @@ import com.huawei.hisi.model.User;
 import com.huawei.hisi.repository.ProjectRepository;
 import com.huawei.hisi.repository.UserRepository;
 import com.huawei.hisi.service.channel.NotificationChannel;
+import com.huawei.hisi.websocket.team.TeamEventPublisher;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
@@ -14,6 +15,7 @@ import org.springframework.stereotype.Service;
 import java.sql.PreparedStatement;
 import java.sql.Statement;
 import java.util.List;
+import java.util.Map;
 
 /**
  * 站内收件箱（v7.0 M1.8）：四类事件（待我决策/指派给我/运行失败/MR 待评审）+ @提及。
@@ -33,13 +35,16 @@ public class NotificationService {
     private final UserRepository userRepository;
     private final ProjectRepository projectRepository;
     private final List<NotificationChannel> channels;
+    private final TeamEventPublisher teamEventPublisher;
 
     public NotificationService(JdbcTemplate jdbc, UserRepository userRepository,
-                               ProjectRepository projectRepository, List<NotificationChannel> channels) {
+                               ProjectRepository projectRepository, List<NotificationChannel> channels,
+                               TeamEventPublisher teamEventPublisher) {
         this.jdbc = jdbc;
         this.userRepository = userRepository;
         this.projectRepository = projectRepository;
         this.channels = channels == null ? List.of() : channels;
+        this.teamEventPublisher = teamEventPublisher;
     }
 
     public record Notification(Long id, Long userId, String type, Long issueId, Long taskId,
@@ -90,6 +95,19 @@ public class NotificationService {
                 channel.push(event);
             } catch (Exception e) {
                 log.warn("[Notification] 渠道 {} 推送失败（不阻塞业务）: {}", channel.name(), e.getMessage());
+            }
+        }
+        // v7.0 M1.11：统一 WS 频道实时推送（订阅 user:<id> 的页面即时更新收件箱）
+        if (teamEventPublisher != null) {
+            try {
+                teamEventPublisher.publish("user:" + userId, Map.of(
+                        "kind", "notification",
+                        "type", type,
+                        "body", body,
+                        "issueId", issueId == null ? "" : String.valueOf(issueId),
+                        "createdAt", System.currentTimeMillis() / 1000));
+            } catch (Exception e) {
+                log.debug("[Notification] WS 推送失败: {}", e.getMessage());
             }
         }
     }

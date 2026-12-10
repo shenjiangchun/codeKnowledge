@@ -52,7 +52,7 @@ class NotificationChannelDispatchTest {
                 .push(org.mockito.ArgumentMatchers.any());
 
         NotificationService service = new NotificationService(jdbc, mock(com.huawei.hisi.repository.UserRepository.class),
-                mock(com.huawei.hisi.repository.ProjectRepository.class), List.of(welink, email, broken));
+                mock(com.huawei.hisi.repository.ProjectRepository.class), List.of(welink, email, broken), null);
 
         service.notify(1L, NotificationService.TYPE_ASSIGNED, 9L, null, "已指派给你", "p1");
 
