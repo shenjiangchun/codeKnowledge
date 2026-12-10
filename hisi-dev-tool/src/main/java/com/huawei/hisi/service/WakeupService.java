@@ -147,6 +147,13 @@ public class WakeupService {
         }
     }
 
+    /** 关联 MR 合并钩子（v7.0 M2.6：CodeHub webhook 合并事件调用，须在 done 关闭规则之前）。 */
+    public void onMrMerged(Long issueId) {
+        for (WakeupRepository.Wakeup rule : wakeupRepository.listActiveByKind(issueId, KIND_MR_CI)) {
+            fire(rule, "mr_merged");
+        }
+    }
+
     /** 周期扫描：一次性到期触发、周期到点触发。 */
     public void sweep() {
         long now = System.currentTimeMillis() / 1000;

@@ -217,6 +217,12 @@ public class IssueRepository {
         return rows > 0;
     }
 
+    /** 按项目内序号定位 issue（v7.0 M2.6：webhook MR 标题 #N 联动）。 */
+    public Optional<TeamIssue> findByProjectAndIdentifier(String projectId, int identifier) {
+        return jdbc.query(BASE_SELECT + " WHERE i.project_id = ? AND i.identifier = ?",
+                ROW_MAPPER, projectId, identifier).stream().findFirst();
+    }
+
     public boolean setStatus(Long id, int expectedRevision, String status) {
         int rows = jdbc.update("""
                 UPDATE team_issue

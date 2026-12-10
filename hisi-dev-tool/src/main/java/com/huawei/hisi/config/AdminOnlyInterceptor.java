@@ -106,6 +106,12 @@ public class AdminOnlyInterceptor implements HandlerInterceptor {
             return true;
         }
 
+        // v7.0 M2.6：CodeHub webhook 入站（/api/team/webhook/**）无登录态——签名即身份，
+        // 由 WebhookService 校验 HMAC-SHA256，配置写入路径（/api/team/projects/*/webhook）仍走下方 ADMIN 闸
+        if (uri.startsWith("/api/team/webhook")) {
+            return true;
+        }
+
         // v7.0 M1：邀请制建号（POST /api/users）登录即可进入，
         // 由 UserController 按 ADMIN / 项目负责人（仅可绑定自己负责的项目）双角色裁决
         if ("/api/users".equals(uri) && "POST".equals(method)) {

@@ -577,6 +577,28 @@ public class SQLiteSchemaInitializer {
                 created_at  INTEGER DEFAULT (strftime('%s','now'))
             )
             """);
+        // v7.0 M2.6：CodeHub MR webhook 配置 + 投递幂等（签名校验在服务层）
+        jdbcTemplate.execute("""
+            CREATE TABLE IF NOT EXISTS team_webhook (
+                id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                project_id  TEXT NOT NULL,
+                secret      TEXT NOT NULL,
+                events      TEXT NOT NULL DEFAULT 'merge_request',
+                active      INTEGER NOT NULL DEFAULT 1,
+                created_at  INTEGER DEFAULT (strftime('%s','now'))
+            )
+            """);
+        jdbcTemplate.execute("""
+            CREATE TABLE IF NOT EXISTS team_webhook_delivery (
+                id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                webhook_id  INTEGER NOT NULL,
+                event_uuid  TEXT NOT NULL,
+                kind        TEXT,
+                issue_id    INTEGER,
+                created_at  INTEGER DEFAULT (strftime('%s','now')),
+                UNIQUE (webhook_id, event_uuid)
+            )
+            """);
         log.info("[SQLite] Created team_issue / label / column_def / property / event / relation / comment / attachment / saved_view / debt_map / notification / delivery / runtime / task / agent tables");
 
         // Task 75: Project grouping by appId
