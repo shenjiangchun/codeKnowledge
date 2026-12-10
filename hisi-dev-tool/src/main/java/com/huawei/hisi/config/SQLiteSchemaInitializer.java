@@ -290,9 +290,8 @@ public class SQLiteSchemaInitializer {
             )
             """);
 
-        // v7.0 M1：项目可见性（PRIVATE 仅成员可见 / TEAM 全体登录成员可见）+ 成员审批状态
+        // v7.0 M1：项目可见性（PRIVATE 仅成员可见 / TEAM 全体登录成员可见）
         addColumnIfAbsent("sys_project", "visibility", "TEXT NOT NULL DEFAULT 'PRIVATE'");
-        addColumnIfAbsent("sys_project_member", "status", "TEXT NOT NULL DEFAULT 'APPROVED'");
         jdbcTemplate.execute("""
             CREATE TABLE IF NOT EXISTS sys_project_member (
                 id         INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -303,6 +302,8 @@ public class SQLiteSchemaInitializer {
                 UNIQUE (project_id, user_id)
             )
             """);
+        // v7.0 M1：成员审批状态（必须在 sys_project_member 建表之后加列，全新库才成立）
+        addColumnIfAbsent("sys_project_member", "status", "TEXT NOT NULL DEFAULT 'APPROVED'");
         log.info("[SQLite] Created sys_project / sys_project_member tables");
 
         // Task 75: Project grouping by appId

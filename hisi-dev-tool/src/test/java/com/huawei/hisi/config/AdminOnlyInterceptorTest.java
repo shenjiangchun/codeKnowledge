@@ -271,4 +271,23 @@ class AdminOnlyInterceptorTest {
             verify(resp).setStatus(403);
         }
     }
+
+    @Test
+    @DisplayName("成员申请入项目（POST …/apply）登录即可进入（v7.0 M1），其余 apply 变体成员仍是 403")
+    void applyEndpointIsControllerDecided() throws Exception {
+        SecurityContext member = new SecurityContext("alice", "MEMBER");
+        assertThat(interceptor.preHandle(request("POST", "/api/team/projects/7/apply", member), response(), new Object()))
+                .isTrue();
+        assertThat(interceptor.preHandle(request("POST", "/api/team/projects;x=1/7/apply", member), response(), new Object()))
+                .isTrue();
+        // /api/team/projects/apply = projectId「apply」的申请，同样交控制器（控制器按项目不存在 404）
+        assertThat(interceptor.preHandle(request("POST", "/api/team/projects/apply", member), response(), new Object()))
+                .isTrue();
+
+        for (String uri : List.of("/api/team/projects/7/apply/extra", "/api/team/projects/7/applied")) {
+            HttpServletResponse resp = response();
+            assertThat(interceptor.preHandle(request("POST", uri, member), resp, new Object())).as(uri).isFalse();
+            verify(resp).setStatus(403);
+        }
+    }
 }
