@@ -50,6 +50,12 @@ public class AdminOnlyInterceptor implements HandlerInterceptor {
             return true;
         }
 
+        // v7.0 M2.6：CodeHub webhook 入站（/api/team/webhook/**）无登录态——签名即身份，
+        // 由 WebhookService 校验 HMAC-SHA256；必须在下方 401 闸之前放行
+        if (uri.startsWith("/api/team/webhook")) {
+            return true;
+        }
+
         // 2026-12-08 用户拍板：接口按读写语义区分，纯读类业务接口匿名免登录（普通业务 GET 与 13 个严格纯读 POST）。
         // 团队身份读（/api/team/**）、系统配置读（/api/settings/**）、敏感管理读（/api/users/**）、
         // 带写副作用 GET（保存快照 persist!=false、/api/git/commits）与全部写操作均落到下方登录与角色闸。
@@ -103,12 +109,6 @@ public class AdminOnlyInterceptor implements HandlerInterceptor {
         // v7.0 M2.2：agent 配置（/api/team/agents/**）写操作登录即可进入，
         // 由 AgentController 按 owner/管理员裁决
         if (uri.startsWith("/api/team/agents")) {
-            return true;
-        }
-
-        // v7.0 M2.6：CodeHub webhook 入站（/api/team/webhook/**）无登录态——签名即身份，
-        // 由 WebhookService 校验 HMAC-SHA256，配置写入路径（/api/team/projects/*/webhook）仍走下方 ADMIN 闸
-        if (uri.startsWith("/api/team/webhook")) {
             return true;
         }
 
