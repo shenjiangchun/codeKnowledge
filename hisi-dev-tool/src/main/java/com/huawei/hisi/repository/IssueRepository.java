@@ -1,6 +1,8 @@
 package com.huawei.hisi.repository;
 
+import com.huawei.hisi.config.SqliteWriteQueue;
 import com.huawei.hisi.model.TeamIssue;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.jdbc.support.GeneratedKeyHolder;
@@ -12,6 +14,7 @@ import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.function.Supplier;
 
 /**
  * issue 仓储（v7.0 M1.3，team_issue / team_label / team_issue_label /
@@ -24,9 +27,21 @@ public class IssueRepository {
             List.of("backlog", "todo", "in_progress", "in_review", "done");
 
     private final JdbcTemplate jdbc;
+    private final SqliteWriteQueue writeQueue;
 
+    /** 测试/工具构造：不经单写者队列。 */
     public IssueRepository(JdbcTemplate jdbc) {
+        this(jdbc, null);
+    }
+
+    @Autowired
+    public IssueRepository(JdbcTemplate jdbc, SqliteWriteQueue writeQueue) {
         this.jdbc = jdbc;
+        this.writeQueue = writeQueue;
+    }
+
+    private <T> T write(Supplier<T> action) {
+        return writeQueue != null ? writeQueue.write(action) : action.get();
     }
 
     private static final RowMapper<TeamIssue> ROW_MAPPER = (rs, rowNum) ->
@@ -63,35 +78,37 @@ public class IssueRepository {
 
     public TeamIssue create(String projectId, String type, String title, String description,
                             String priority, String reporter, Long assigneeId, Long parentId) {
-        int identifier = nextIdentifier(projectId);
-        KeyHolder keyHolder = new GeneratedKeyHolder();
-        jdbc.update(con -> {
-            PreparedStatement ps = con.prepareStatement("""
-                    INSERT INTO team_issue (identifier, project_id, type, title, description, priority, reporter, assignee_id, parent_id)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """, Statement.RETURN_GENERATED_KEYS);
-            ps.setInt(1, identifier);
-            ps.setString(2, projectId);
-            ps.setString(3, type);
-            ps.setString(4, title);
-            ps.setString(5, description == null ? "" : description);
-            ps.setString(6, priority == null ? "medium" : priority);
-            ps.setString(7, reporter);
-            if (assigneeId == null) {
-                ps.setNull(8, java.sql.Types.INTEGER);
-            } else {
-                ps.setLong(8, assigneeId);
-            }
-            if (parentId == null) {
-                ps.setNull(9, java.sql.Types.INTEGER);
-            } else {
-                ps.setLong(9, parentId);
-            }
-            return ps;
-        }, keyHolder);
-        Long id = keyHolder.getKey() == null ? null : keyHolder.getKey().longValue();
-        recordEvent(id, reporter, "created", null, "todo");
-        return findById(id).orElseThrow();
+        return write(() -> {
+            int identifier = nextIdentifier(projectId);
+            KeyHolder keyHolder = new GeneratedKeyHolder();
+            jdbc.update(con -> {
+                PreparedStatement ps = con.prepareStatement("""
+                        INSERT INTO team_issue (identifier, project_id, type, title, description, priority, reporter, assignee_id, parent_id)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """, Statement.RETURN_GENERATED_KEYS);
+                ps.setInt(1, identifier);
+                ps.setString(2, projectId);
+                ps.setString(3, type);
+                ps.setString(4, title);
+                ps.setString(5, description == null ? "" : description);
+                ps.setString(6, priority == null ? "medium" : priority);
+                ps.setString(7, reporter);
+                if (assigneeId == null) {
+                    ps.setNull(8, java.sql.Types.INTEGER);
+                } else {
+                    ps.setLong(8, assigneeId);
+                }
+                if (parentId == null) {
+                    ps.setNull(9, java.sql.Types.INTEGER);
+                } else {
+                    ps.setLong(9, parentId);
+                }
+                return ps;
+            }, keyHolder);
+            Long id = keyHolder.getKey() == null ? null : keyHolder.getKey().longValue();
+            recordEvent(id, reporter, "created", null, "todo");
+            return findById(id).orElseThrow();
+        });
     }
 
     /** 项目内序号：COALESCE(MAX)+1。并发写入的串行化由 1.10 单写者队列保证。 */
