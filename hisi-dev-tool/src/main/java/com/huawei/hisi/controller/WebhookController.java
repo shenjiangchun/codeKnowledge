@@ -6,6 +6,8 @@ import com.huawei.hisi.service.WebhookService;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.Map;
@@ -23,32 +25,33 @@ public class WebhookController {
     private final WebhookService webhookService;
     private final WebhookRepository webhookRepository;
 
-    /** 入站 webhook：读原始 body 字节做签名校验。 */
+    /** 入站 webhook：读原始 body 字节做签名校验；HTTP 状态供外部系统重试语义。 */
     @PostMapping("/api/team/webhook/codehub/{projectId}")
-    public ApiResponse<Map<String, Object>> inbound(HttpServletRequest request, @PathVariable String projectId) {
+    public ResponseEntity<ApiResponse<Map<String, Object>>> inbound(HttpServletRequest request,
+                                                                    @PathVariable String projectId) {
         byte[] body;
         try {
             body = request.getInputStream().readAllBytes();
         } catch (Exception e) {
-            return ApiResponse.<Map<String, Object>>builder().code(400).message("报文读取失败").build();
+            return ResponseEntity.badRequest().body(
+                    ApiResponse.<Map<String, Object>>builder().code(400).message("报文读取失败").build());
         }
         WebhookService.Outcome outcome = webhookService.process(projectId,
                 request.getHeader(WebhookService.EVENT_HEADER),
                 request.getHeader(WebhookService.UUID_HEADER),
                 request.getHeader(WebhookService.SIGNATURE_HEADER),
                 body);
-        int code = switch (outcome.result()) {
-            case OK -> 200;
-            case NO_WEBHOOK -> 404;
-            case SIGNATURE_MISMATCH -> 403;
-            case UNSUPPORTED_EVENT -> 400;
-            case DUPLICATE -> 200; // 幂等接受，不触发重试
-            default -> 200;        // 无法联动 issue 也接受，避免外部系统无限重试
+        HttpStatus status = switch (outcome.result()) {
+            case NO_WEBHOOK -> HttpStatus.NOT_FOUND;
+            case SIGNATURE_MISMATCH -> HttpStatus.FORBIDDEN;
+            case UNSUPPORTED_EVENT -> HttpStatus.BAD_REQUEST;
+            default -> HttpStatus.OK; // 幂等/无法联动也接受，避免外部系统无限重试
         };
-        return ApiResponse.<Map<String, Object>>builder().code(code)
+        return ResponseEntity.status(status).body(ApiResponse.<Map<String, Object>>builder()
+                .code(status.value())
                 .message(outcome.detail())
                 .data(Map.of("result", outcome.result().name(), "issueId", String.valueOf(outcome.issueId())))
-                .build();
+                .build());
     }
 
     /** 配置读取：登录可见，secret 永不返回。 */
