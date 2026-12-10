@@ -6,6 +6,7 @@ import com.huawei.hisi.service.RuntimeProtocolService;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.LinkedHashMap;
@@ -30,6 +31,8 @@ public class RuntimeProtocolController {
 
     private final RuntimeProtocolService protocolService;
     private final RuntimeRepository repository;
+    @Value("${hisi-runtime.version:7.0.0}")
+    private String platformVersion;
 
     private boolean versionOk(HttpServletRequest request) {
         return PROTOCOL_VERSION.equals(request.getHeader("protocol-version"))
@@ -71,7 +74,14 @@ public class RuntimeProtocolController {
                 body.get("owner"), body.get("name"), body.get("version"));
         return ok(Map.of("runtimeId", String.valueOf(result.runtimeId()),
                 "runtimeToken", result.runtimeToken(),
-                "heartbeatIntervalMs", RuntimeProtocolService.HEARTBEAT_INTERVAL_MS));
+                "heartbeatIntervalMs", RuntimeProtocolService.HEARTBEAT_INTERVAL_MS,
+                "platformVersion", platformVersion));
+    }
+
+    /** 版本检查（v7.0 M2.9）：运行时启动比较 platformVersion 决定是否提醒更新（托盘挂起待内网）。 */
+    @GetMapping("/version")
+    public Map<String, Object> version() {
+        return ok(Map.of("platformVersion", platformVersion));
     }
 
     @PostMapping("/{runtimeId}/heartbeat")

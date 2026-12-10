@@ -132,4 +132,25 @@ public class AgentIssueToolService {
                 "status", task.status(),
                 "messages", runtimeRepository.listMessages(task.id())), null);
     }
+
+    /**
+     * 取证包（v7.0 M2.9）：issue 明细 + 事件 + 评论 + 证据来源说明。
+     * 图谱影响面/日志根因/规则来源待内网只读 MCP 面（挂起），此处如实标注不可用。
+     */
+    public ToolOutcome evidence(RuntimeRepository.TaskRow task, Long targetIssueId) {
+        ToolOutcome resolved = resolveIssue(task, targetIssueId);
+        if (resolved.result() != ToolResult.OK) {
+            return resolved;
+        }
+        Long issueId = (Long) resolved.data();
+        TeamIssue issue = issueRepository.findById(issueId).orElseThrow();
+        return new ToolOutcome(ToolResult.OK, Map.of(
+                "issue", issue,
+                "events", issueRepository.listEvents(issueId),
+                "comments", issueRepository.listComments(issueId),
+                "sources", Map.of(
+                        "kg", "unavailable-offline",   // 图谱影响面：内网只读 MCP 面（挂起待内网）
+                        "log", "unavailable-offline",  // 日志根因：挂起待内网
+                        "rules", "issue-evidence-fields")), null);
+    }
 }

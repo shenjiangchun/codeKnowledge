@@ -599,6 +599,19 @@ public class SQLiteSchemaInitializer {
                 UNIQUE (webhook_id, event_uuid)
             )
             """);
+        // v7.0 M2.9：HiSi 运行时 SDD 链现场（人工门等待/恢复；每 issue 一条）
+        jdbcTemplate.execute("""
+            CREATE TABLE IF NOT EXISTS team_runtime_chain (
+                id               INTEGER PRIMARY KEY AUTOINCREMENT,
+                issue_id         INTEGER NOT NULL UNIQUE,
+                agent_id         INTEGER,
+                stage            TEXT NOT NULL,
+                state_json       TEXT NOT NULL DEFAULT '{}',
+                gate_posted_at   INTEGER,
+                last_reminded_at INTEGER,
+                updated_at       INTEGER DEFAULT (strftime('%s','now'))
+            )
+            """);
         log.info("[SQLite] Created team_issue / label / column_def / property / event / relation / comment / attachment / saved_view / debt_map / notification / delivery / runtime / task / agent tables");
 
         // Task 75: Project grouping by appId

@@ -420,6 +420,18 @@ agentcli:
     # 网关模型代码带 provider 前缀（与 ModelCapabilityResolver 的剥离逻辑对称）：
     # anthropic.model 配置短名 deepseek-v4-pro-cc，网关侧实际代码 ByteDance-deepseek-v4-pro-cc
     model-prefix: ByteDance-
+
+# v7.0 M2.9/M2.10：HiSi 厚运行时（平台内置 worker + 成员本机同引擎）
+hisi-runtime:
+  enabled: true
+  # echo = 演示/测试执行器（无 LLM 开销，E2E 用）；pi = 真 LLM 链
+  executor: ${HISI_RUNTIME_EXECUTOR:pi}
+  # 现场落盘目录（产物 + 机位状态；DB 状态机为恢复主依据）
+  workdir: ${HISI_RUNTIME_WORKDIR:${user.home}/.hisi-devtool/v7-runtime}
+  # 交付推送：默认关（runtime 不自行合并；开时推带 issue 标识分支并建 MR）
+  push-branch: false
+  # 平台版本（运行时启动版本检查 + 托盘提醒；托盘/安装包挂起待内网桌面资源）
+  version: 7.0.0
   # 通用上下文管理（所有 agent 流自动生效，不写在某个 agent 里）。两层：
   #  1. 提交前预算：提示词超出 max-input-tokens 就保形压缩（长列表/长字段截短并标注），完整原文落盘到会话目录；
   #  2. 运行中压缩：pi 自带的会话压缩，上下文超过「窗口 − reserve-tokens」时总结较早轮次，溢出时压缩后重试。

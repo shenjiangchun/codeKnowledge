@@ -12,6 +12,7 @@ import com.huawei.hisi.service.IssueTransitionService;
 import com.huawei.hisi.service.NotificationService;
 import com.huawei.hisi.service.ProjectAccessService;
 import com.huawei.hisi.service.WakeupService;
+import com.huawei.hisi.runtime.RuntimeGateService;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -46,6 +47,7 @@ public class IssueController {
     private final NotificationService notificationService;
     private final WakeupService wakeupService;
     private final IssueTransitionService issueTransitionService;
+    private final RuntimeGateService runtimeGateService;
 
     /** 项目可见性裁决：非成员访问私有项目一律 404/403，不泄露存在性。 */
     private ApiResponse<Void> gate(HttpServletRequest request, String projectId) {
@@ -566,6 +568,8 @@ public class IssueController {
                 ctx == null ? null : ctx.username(), text);
         // v7.0 M2.5：评论唤醒（agent 自己的评论/人工门格式回复不叠加）
         wakeupService.onComment(issueId, ctx == null ? null : ctx.username(), text);
+        // v7.0 M2.9：人工门回复（确认/驳回/追问）→ 续接 HiSi 修复链（不触发唤醒，见 WakeupService 分工）
+        runtimeGateService.onGateReply(issueId, text);
         // v7.0 M1.8：@提及 → 被提及者收件箱（本人提及自己除外）
         java.util.regex.Matcher matcher = java.util.regex.Pattern.compile("@([a-zA-Z0-9_]{2,32})").matcher(text);
         String author = ctx == null ? null : ctx.username();

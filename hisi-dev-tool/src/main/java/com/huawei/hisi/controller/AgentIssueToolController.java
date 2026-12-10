@@ -139,6 +139,20 @@ public class AgentIssueToolController {
         return outcome(toolService.runLog(task.get()));
     }
 
+    @PostMapping("/{taskId}/evidence")
+    public Map<String, Object> evidence(HttpServletRequest request, @PathVariable Long taskId,
+                                        @RequestBody(required = false) Map<String, Object> body) {
+        if (!versionOk(request)) {
+            return error(400, "protocol-version 必须为 1");
+        }
+        Optional<RuntimeRepository.TaskRow> task = taskOf(request, taskId);
+        if (task.isEmpty()) {
+            return error(401, "任务令牌无效或已过期");
+        }
+        Long target = toLong(body == null ? null : body.get("issueId"));
+        return outcome(toolService.evidence(task.get(), target));
+    }
+
     private Long toLong(Object value) {
         if (value instanceof Number n) {
             return n.longValue();

@@ -14,6 +14,7 @@ import com.huawei.hisi.service.IssueTransitionService;
 import com.huawei.hisi.service.NotificationService;
 import com.huawei.hisi.service.ProjectAccessService;
 import com.huawei.hisi.service.WakeupService;
+import com.huawei.hisi.runtime.RuntimeGateService;
 import jakarta.servlet.http.HttpServletRequest;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -56,7 +57,7 @@ class IssueControllerTest {
         accessService = mock(ProjectAccessService.class);
         attachmentService = mock(AttachmentService.class);
         transition = mock(IssueTransitionService.class);
-        controller = new IssueController(issueRepository, projectRepository, userRepository, accessService, attachmentService, mock(NotificationService.class), mock(WakeupService.class), transition);
+        controller = new IssueController(issueRepository, projectRepository, userRepository, accessService, attachmentService, mock(NotificationService.class), mock(WakeupService.class), transition, mock(RuntimeGateService.class));
         request = mock(HttpServletRequest.class);
         allowAccess();
     }

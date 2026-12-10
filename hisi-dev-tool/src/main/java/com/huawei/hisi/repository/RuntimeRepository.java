@@ -67,6 +67,11 @@ public class RuntimeRepository {
         return jdbc.query("SELECT * FROM team_runtime WHERE id = ?", RUNTIME_MAPPER, id).stream().findFirst();
     }
 
+    /** 按名字找运行时（平台内置运行时复用同一行，避免重启后重复注册）。 */
+    public Optional<RuntimeRow> findRuntimeByName(String name) {
+        return jdbc.query("SELECT * FROM team_runtime WHERE name = ?", RUNTIME_MAPPER, name).stream().findFirst();
+    }
+
     public Optional<RuntimeRow> findRuntimeByTokenHash(String tokenHash) {
         return jdbc.query("""
                 SELECT * FROM team_runtime
