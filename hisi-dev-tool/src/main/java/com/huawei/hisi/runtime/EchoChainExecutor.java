@@ -12,7 +12,8 @@ public class EchoChainExecutor implements ChainExecutor {
     public String produce(String stage, ChainContext ctx) {
         Map<String, Object> state = ctx.state();
         return switch (stage) {
-            case "plan" -> skillNote(ctx) + (state.get("feedback") == null ? "演示方案 v1" : "演示方案 v2（回应驳回）")
+            case "plan" -> skillNote(ctx) + pluginNote(ctx)
+                    + (state.get("feedback") == null ? "演示方案 v1" : "演示方案 v2（回应驳回）")
                     + "：定位根因并修复\n- 定位：示例\n- 修复：示例";
             case "spec" -> "Spec：实现规格正文（演示）";
             case "tasks" -> "任务：1) 改代码 2) 补测试 3) 跑 E2E";
@@ -28,6 +29,16 @@ public class EchoChainExecutor implements ChainExecutor {
         Object skills = ctx.state().get("skills");
         if (skills instanceof Map<?, ?> map && !map.isEmpty()) {
             return "（绑定技能：" + String.join(", ", map.keySet().stream().map(String::valueOf).toList()) + "）";
+        }
+        return "";
+    }
+
+    /** 插件加载生效的可见标记（v7.0 M5.5：仅启用的插件出现）。 */
+    private String pluginNote(ChainContext ctx) {
+        Object plugins = ctx.state().get("plugins");
+        if (plugins instanceof Map<?, ?> map && !map.isEmpty()) {
+            return "（插件：" + map.entrySet().stream()
+                    .map(e -> e.getKey() + " v" + e.getValue()).collect(java.util.stream.Collectors.joining(", ")) + "）";
         }
         return "";
     }

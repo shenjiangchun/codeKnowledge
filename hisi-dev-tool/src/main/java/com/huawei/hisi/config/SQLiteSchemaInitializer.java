@@ -671,6 +671,21 @@ public class SQLiteSchemaInitializer {
                 updated_at  INTEGER DEFAULT (strftime('%s','now'))
             )
             """);
+        // v7.0 M5.5：插件系统（上传/安装/版本/启用禁用；agent 经 team_agent.plugins JSON 绑定加载）
+        jdbcTemplate.execute("""
+            CREATE TABLE IF NOT EXISTS team_plugin (
+                id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                name        TEXT NOT NULL UNIQUE,
+                version     INTEGER NOT NULL DEFAULT 1,
+                content     TEXT,
+                enabled     INTEGER NOT NULL DEFAULT 1,
+                created_by  TEXT,
+                created_at  INTEGER DEFAULT (strftime('%s','now')),
+                updated_at  INTEGER DEFAULT (strftime('%s','now'))
+            )
+            """);
+        // team_agent 的插件绑定列（必须在 team_agent 建表之后加列）
+        addColumnIfAbsent("team_agent", "plugins", "TEXT");
         log.info("[SQLite] Created team_issue / label / column_def / property / event / relation / comment / attachment / saved_view / debt_map / notification / delivery / runtime / task / agent tables");
 
         // Task 75: Project grouping by appId

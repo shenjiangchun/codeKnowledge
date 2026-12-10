@@ -6,6 +6,7 @@ import com.huawei.hisi.model.TeamIssue;
 import com.huawei.hisi.repository.AgentRepository;
 import com.huawei.hisi.repository.ChainStateRepository;
 import com.huawei.hisi.repository.IssueRepository;
+import com.huawei.hisi.repository.PluginRepository;
 import com.huawei.hisi.repository.RuntimeRepository;
 import com.huawei.hisi.repository.SessionRepository;
 import com.huawei.hisi.repository.SkillRepository;
@@ -54,6 +55,7 @@ public class HiSiChainEngine {
     private final IssueTransitionService issueTransitionService;
     private final AgentRepository agentRepository;
     private final SkillRepository skillRepository;
+    private final PluginRepository pluginRepository;
     private final SessionRepository sessionRepository;
     private final CodeHubClient codeHubClient;
     private final ChainExecutor executor;
@@ -67,7 +69,7 @@ public class HiSiChainEngine {
                            IssueTransitionService issueTransitionService, AgentRepository agentRepository,
                            SkillRepository skillRepository, SessionRepository sessionRepository,
                            CodeHubClient codeHubClient, ChainExecutor executor,
-                           ObjectMapper objectMapper,
+                           PluginRepository pluginRepository, ObjectMapper objectMapper,
                            @Value("${hisi-runtime.workdir:${user.home}/.hisi-devtool/v7-runtime}") String workdir) {
         this.chainStateRepository = chainStateRepository;
         this.runtimeRepository = runtimeRepository;
@@ -79,6 +81,7 @@ public class HiSiChainEngine {
         this.sessionRepository = sessionRepository;
         this.codeHubClient = codeHubClient;
         this.executor = executor;
+        this.pluginRepository = pluginRepository;
         this.objectMapper = objectMapper;
         this.workdir = Path.of(workdir);
     }
@@ -101,6 +104,8 @@ public class HiSiChainEngine {
         Map<String, Object> ctx = state == null ? new HashMap<>() : parse(state.stateJson());
         // v7.0 M4.1：agent 绑定的技能随链上下文生效（技能名 → 内容）
         ctx.put("skills", boundSkills(task.agentId()));
+        // v7.0 M5.5：agent 绑定的插件随链上下文生效（仅启用的插件；禁用即不加载）
+        ctx.put("plugins", boundPlugins(task.agentId()));
         // v7.0 M4.2：运行时 CLI 会话统一入会话页（每次 run 一条，归属 agent 属主）
         recordSession(task, issue);
         log.info("[HiSiRuntime] 任务启动 task={} issue={} stage={}", task.id(), issueId, stage);
@@ -248,6 +253,19 @@ public class HiSiChainEngine {
         chainStateRepository.delete(task.issueId());
         protocolService.complete(task.id(), null, null, null, null);
         log.info("[HiSiRuntime] 交付完成 task={} issue={} branch={}", task.id(), task.issueId(), branch);
+    }
+
+    /** agent 绑定的插件（team_agent.plugins JSON 名单）→ 启用插件的名字到版本映射。 */
+    private Map<String, Object> boundPlugins(Long agentId) {
+        if (agentId == null) {
+            return Map.of();
+        }
+        Map<String, Object> plugins = new HashMap<>();
+        for (String name : agentRepository.pluginNames(agentId)) {
+            pluginRepository.findByName(name).filter(p -> p.enabled())
+                    .ifPresent(p -> plugins.put(p.name(), p.version()));
+        }
+        return plugins;
     }
 
     /** v7.0 M4.2：运行时 CLI 会话入统一会话页（归属 agent 属主，每次 run 一条）。 */

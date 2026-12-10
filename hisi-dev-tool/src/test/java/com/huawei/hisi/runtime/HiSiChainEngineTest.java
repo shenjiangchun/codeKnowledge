@@ -95,8 +95,15 @@ class HiSiChainEngineTest {
                 CREATE TABLE team_agent (
                     id INTEGER PRIMARY KEY AUTOINCREMENT, owner TEXT NOT NULL, name TEXT NOT NULL,
                     instructions TEXT, model TEXT, skills TEXT, access TEXT NOT NULL DEFAULT 'OWNER',
-                    runtime_id INTEGER, max_concurrent INTEGER DEFAULT 1,
+                    runtime_id INTEGER, max_concurrent INTEGER DEFAULT 1, plugins TEXT,
                     created_at INTEGER DEFAULT (strftime('%s','now')), updated_at INTEGER DEFAULT (strftime('%s','now')))
+                """,
+                """
+                CREATE TABLE team_plugin (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE,
+                    version INTEGER NOT NULL DEFAULT 1, content TEXT, enabled INTEGER NOT NULL DEFAULT 1,
+                    created_by TEXT, created_at INTEGER DEFAULT (strftime('%s','now')),
+                    updated_at INTEGER DEFAULT (strftime('%s','now')))
                 """,
                 """
                 CREATE TABLE team_runtime_chain (
@@ -125,7 +132,8 @@ class HiSiChainEngineTest {
         engine = new HiSiChainEngine(chainStateRepository, runtimeRepository, protocolService,
                 issueRepository, issueTransitionService, new AgentRepository(jdbc), new SkillRepository(jdbc),
                 mock(SessionRepository.class), codeHubClient,
-                new EchoChainExecutor(), new ObjectMapper(), tempDir.toString());
+                new EchoChainExecutor(), new com.huawei.hisi.repository.PluginRepository(jdbc),
+                new ObjectMapper(), tempDir.toString());
         gateService = new RuntimeGateService(chainStateRepository, runtimeRepository, issueRepository, new ObjectMapper());
     }
 
@@ -271,6 +279,31 @@ class HiSiChainEngineTest {
         assertTrue(state.stateJson().contains("code-review"), "绑定技能名入现场");
         verify(issueRepository).addComment(eq(6L), eq("runtime"),
                 org.mockito.ArgumentMatchers.contains("绑定技能：code-review"));
+    }
+
+    @Test
+    @DisplayName("插件加载（v7.0 M5.5）：绑定且启用的插件随链生效；禁用即不加载")
+    void boundPluginsSurface() {
+        com.huawei.hisi.repository.PluginRepository pluginRepository =
+                new com.huawei.hisi.repository.PluginRepository(jdbc);
+        pluginRepository.install("lint-guard", "lint 规则", "root");
+        pluginRepository.install("ci-gate", "ci 规则", "root");
+        pluginRepository.setEnabled(pluginRepository.findByName("ci-gate").orElseThrow().id(), false);
+        AgentRepository agents = new AgentRepository(jdbc);
+        AgentRepository.Agent agent = agents.create("root", "plugged", null, null, null,
+                AgentRepository.ACCESS_TEAM, null, 1);
+        agents.setPlugins(agent.id(), "[\"lint-guard\",\"ci-gate\"]");
+
+        when(issueRepository.findById(8L)).thenReturn(Optional.of(issue(8L, "插件验证")));
+        RuntimeRepository.TaskRow task = runtimeRepository.createTask(agent.id(), 8L, null);
+        runTask(task.id());
+
+        ChainStateRepository.ChainState state = chainStateRepository.findByIssue(8L).orElseThrow();
+        assertEquals(HiSiChainEngine.STAGE_GATE, state.stage());
+        assertTrue(state.stateJson().contains("lint-guard"), "启用插件入现场");
+        assertTrue(!state.stateJson().contains("ci-gate"), "禁用插件不加载");
+        verify(issueRepository).addComment(eq(8L), eq("runtime"),
+                org.mockito.ArgumentMatchers.contains("插件：lint-guard"));
     }
 
     @Test

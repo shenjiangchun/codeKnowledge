@@ -99,6 +99,28 @@ public class AgentRepository {
         return rows > 0;
     }
 
+    /** 插件绑定（v7.0 M5.5）：team_agent.plugins 列直写（独立列，不扩大 Agent 投影面）。 */
+    public void setPlugins(Long id, String pluginsJson) {
+        jdbc.update("UPDATE team_agent SET plugins = ?, updated_at = strftime('%s','now') WHERE id = ?",
+                pluginsJson, id);
+    }
+
+    /** 插件绑定名单读取。 */
+    public List<String> pluginNames(Long id) {
+        List<String> rows = jdbc.query("SELECT plugins FROM team_agent WHERE id = ?",
+                (rs, n) -> rs.getString("plugins"), id);
+        String json = rows.stream().filter(java.util.Objects::nonNull).findFirst().orElse(null);
+        if (json == null || json.isBlank()) {
+            return List.of();
+        }
+        try {
+            return new com.fasterxml.jackson.databind.ObjectMapper()
+                    .readValue(json, new com.fasterxml.jackson.core.type.TypeReference<List<String>>() {});
+        } catch (Exception e) {
+            return List.of();
+        }
+    }
+
     public List<Agent> findAll() {
         return jdbc.query("SELECT * FROM team_agent ORDER BY id", ROW_MAPPER);
     }

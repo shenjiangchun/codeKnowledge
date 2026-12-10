@@ -117,6 +117,22 @@ public class AgentController {
         return ApiResponse.success(null);
     }
 
+    /** 插件绑定（v7.0 M5.5）：agent 所有者/管理员绑定插件名单（运行时按启用状态加载）。 */
+    @PutMapping("/{id}/plugins")
+    public ApiResponse<Void> bindPlugins(HttpServletRequest request, @PathVariable Long id,
+                                         @RequestBody Map<String, Object> body) {
+        String username = usernameOf(request);
+        AgentRepository.Agent existing = agentRepository.findById(id).orElse(null);
+        if (existing == null) {
+            return ApiResponse.<Void>builder().code(404).message("agent 不存在").build();
+        }
+        if (!isAdmin(request) && !existing.owner().equals(username)) {
+            return ApiResponse.<Void>builder().code(403).message("仅 agent 所有者可绑定插件").build();
+        }
+        agentRepository.setPlugins(id, toJson(body.get("plugins")));
+        return ApiResponse.success(null);
+    }
+
     private String toJson(Object value) {
         if (value == null) {
             return "[]";
