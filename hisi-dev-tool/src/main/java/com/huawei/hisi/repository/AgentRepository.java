@@ -70,12 +70,27 @@ public class AgentRepository {
 
     public boolean update(Long id, String name, String instructions, String model,
                           String skills, String access, Long runtimeId, int maxConcurrent) {
-        int rows = jdbc.update("""
-                UPDATE team_agent
-                SET name = ?, instructions = ?, model = ?, skills = ?, access = ?,
-                    runtime_id = ?, max_concurrent = ?, updated_at = strftime('%s','now')
-                WHERE id = ?
-                """, name, instructions, model, skills, access, runtimeId, maxConcurrent, id);
+        int rows = jdbc.update(con -> {
+            PreparedStatement ps = con.prepareStatement("""
+                    UPDATE team_agent
+                    SET name = ?, instructions = ?, model = ?, skills = ?, access = ?,
+                        runtime_id = ?, max_concurrent = ?, updated_at = strftime('%s','now')
+                    WHERE id = ?
+                    """);
+            ps.setString(1, name);
+            ps.setString(2, instructions);
+            ps.setString(3, model);
+            ps.setString(4, skills);
+            ps.setString(5, access);
+            if (runtimeId == null) {
+                ps.setNull(6, java.sql.Types.INTEGER);
+            } else {
+                ps.setLong(6, runtimeId);
+            }
+            ps.setInt(7, maxConcurrent);
+            ps.setLong(8, id);
+            return ps;
+        });
         return rows > 0;
     }
 

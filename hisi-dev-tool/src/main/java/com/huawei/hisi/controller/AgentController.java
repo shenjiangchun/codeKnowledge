@@ -98,7 +98,7 @@ public class AgentController {
                 body.get("skills") == null ? existing.skills() : toJson(body.get("skills")),
                 access == null ? existing.access() : access,
                 body.get("runtimeId") == null ? existing.runtimeId()
-                        : Long.parseLong(String.valueOf(body.get("runtimeId"))),
+                        : Long.valueOf(String.valueOf(body.get("runtimeId"))),
                 body.get("maxConcurrent") instanceof Number n ? Math.max(1, n.intValue()) : existing.maxConcurrent());
         return ApiResponse.success(agentRepository.findById(id).orElseThrow());
     }
