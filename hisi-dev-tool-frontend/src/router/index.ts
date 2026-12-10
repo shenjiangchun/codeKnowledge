@@ -247,6 +247,15 @@ const routes: RouteRecordRaw[] = [
       title: 'Issues'
     }
   },
+  {
+    // 技术债看板（v7.0 M1.7）：KPI 头 + 全局 debt 列表
+    path: '/team/debt-board',
+    name: 'DebtBoard',
+    component: () => import('@/views/team/DebtBoard.vue'),
+    meta: {
+      title: '技术债看板'
+    }
+  },
 ]
 
 const router = createRouter({

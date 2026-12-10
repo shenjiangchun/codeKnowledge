@@ -423,7 +423,17 @@ public class SQLiteSchemaInitializer {
                 updated_at INTEGER DEFAULT (strftime('%s','now'))
             )
             """);
-        log.info("[SQLite] Created team_issue / label / column_def / property / event / relation / comment / attachment / saved_view tables");
+        // v7.0 M1.7：技术债迁移映射（workbench_item.id ↔ team_issue.id，幂等迁移用）
+        jdbcTemplate.execute("""
+            CREATE TABLE IF NOT EXISTS team_debt_issue_map (
+                debt_id          INTEGER PRIMARY KEY,
+                issue_id         INTEGER NOT NULL,
+                issue_identifier INTEGER NOT NULL,
+                project_path     TEXT,
+                created_at       INTEGER DEFAULT (strftime('%s','now'))
+            )
+            """);
+        log.info("[SQLite] Created team_issue / label / column_def / property / event / relation / comment / attachment / saved_view / debt_map tables");
 
         // Task 75: Project grouping by appId
         jdbcTemplate.execute("""

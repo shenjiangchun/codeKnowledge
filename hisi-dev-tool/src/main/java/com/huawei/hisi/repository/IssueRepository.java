@@ -108,15 +108,20 @@ public class IssueRepository {
     }
 
     public List<TeamIssue> listByProject(String projectId, String status) {
-        return listByProject(projectId, status, null, null, null, null);
+        return listByProject(projectId, status, null, null, null, null, null);
     }
 
     /**
      * 视图筛选（v7.0 M1.6）：状态/优先级/负责人/标签/来源（证据来源，技术债用）。
-     * 任一条件为空即不过滤该维度。
+     * 任一条件为空即不过滤该维度。type（task/debt）由 1.7 技术债看板使用。
      */
     public List<TeamIssue> listByProject(String projectId, String status, String priority,
                                          Long assigneeId, Long labelId, String source) {
+        return listByProject(projectId, status, priority, assigneeId, labelId, source, null);
+    }
+
+    public List<TeamIssue> listByProject(String projectId, String status, String priority,
+                                         Long assigneeId, Long labelId, String source, String type) {
         StringBuilder sql = new StringBuilder(BASE_SELECT).append(" WHERE i.project_id = ?");
         List<Object> args = new ArrayList<>();
         args.add(projectId);
@@ -136,11 +141,51 @@ public class IssueRepository {
             sql.append(" AND i.evidence_source = ?");
             args.add(source);
         }
+        if (type != null && !type.isBlank()) {
+            sql.append(" AND i.type = ?");
+            args.add(type);
+        }
         if (labelId != null) {
             sql.append(" AND i.id IN (SELECT issue_id FROM team_issue_label WHERE label_id = ?)");
             args.add(labelId);
         }
         sql.append(" ORDER BY i.identifier");
+        List<TeamIssue> rows = jdbc.query(sql.toString(), ROW_MAPPER, args.toArray());
+        return rows.stream().map(this::withLabels).toList();
+    }
+
+    /** 技术债迁移（v7.0 M1.7）：证据字段 + 状态一次性回填。 */
+    public void updateDebtFields(Long issueId, String source, String location, String severity,
+                                 String rootCause, String status) {
+        jdbc.update("""
+                UPDATE team_issue
+                SET evidence_source = ?, evidence_location = ?, evidence_severity = ?,
+                    evidence_root_cause = ?, status = ?, updated_at = strftime('%s','now')
+                WHERE id = ?
+                """, source, location, severity, rootCause, status, issueId);
+    }
+
+    /** 技术债全局列表（v7.0 M1.7）：跨项目 type='debt'，按状态/来源/严重度/项目过滤。 */
+    public List<TeamIssue> listDebt(String status, String source, String severity, String projectId) {
+        StringBuilder sql = new StringBuilder(BASE_SELECT).append(" WHERE i.type = 'debt'");
+        List<Object> args = new ArrayList<>();
+        if (status != null && !status.isBlank()) {
+            sql.append(" AND i.status = ?");
+            args.add(status);
+        }
+        if (source != null && !source.isBlank()) {
+            sql.append(" AND i.evidence_source = ?");
+            args.add(source);
+        }
+        if (severity != null && !severity.isBlank()) {
+            sql.append(" AND i.evidence_severity = ?");
+            args.add(severity);
+        }
+        if (projectId != null && !projectId.isBlank()) {
+            sql.append(" AND i.project_id = ?");
+            args.add(projectId);
+        }
+        sql.append(" ORDER BY i.project_id, i.identifier");
         List<TeamIssue> rows = jdbc.query(sql.toString(), ROW_MAPPER, args.toArray());
         return rows.stream().map(this::withLabels).toList();
     }

@@ -235,10 +235,13 @@
 
 <script setup lang="ts">
 import { ref, reactive, computed, onMounted } from 'vue'
+import { useRoute } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { issueApi, viewApi, type TeamIssue, type ColumnDef, type IssueRelation, type IssueComment, type IssueAttachment, type TeamLabel, type SavedView } from '@/api/issue'
 import { teamApi, type TeamProject } from '@/api/team'
 import { useAuthStore } from '@/stores/auth'
+
+const route = useRoute()
 
 const authStore = useAuthStore()
 const isPrivileged = computed(() => authStore.isAdmin)
@@ -295,6 +298,10 @@ const newColumn = reactive({ name: '', type: 'text', options: '' })
 
 async function loadProjects() {
   projects.value = await teamApi.listProjects()
+  const fromQuery = typeof route.query.project === 'string' ? route.query.project : ''
+  if (fromQuery && projects.value.some(p => p.id === fromQuery)) {
+    projectId.value = fromQuery
+  }
   if (!projectId.value && projects.value.length) {
     projectId.value = projects.value[0].id
   }

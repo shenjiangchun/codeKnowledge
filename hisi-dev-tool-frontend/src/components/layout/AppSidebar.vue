@@ -2,6 +2,7 @@
 import {
   Document, Folder, Shop, DataAnalysis, Setting, Cpu, MagicStick, Connection,
   User, Tools, ChatDotRound, HomeFilled, TrendCharts, Files, EditPen, Collection,
+  DataLine,
 } from '@element-plus/icons-vue'
 import { useRoute } from 'vue-router'
 import { computed } from 'vue'
@@ -28,6 +29,7 @@ const baseGroups: { label: string; items: MenuItem[] }[] = [
     label: '工作台',
     items: [
       { index: '/workbench', title: '工作台', icon: HomeFilled, menuKey: 'workbench' },
+      { index: '/team/debt-board', title: '技术债看板', icon: DataLine, menuKey: 'workbench' },
       { index: '/ram/chat', title: 'Agent 会话', icon: ChatDotRound, menuKey: 'ram-chat' },
     ],
   },
