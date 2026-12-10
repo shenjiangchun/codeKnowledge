@@ -133,12 +133,23 @@ public class RuntimeProtocolService {
         return true;
     }
 
-    /** messages：seq 递增不重（重复 seq 忽略，返回既有 seq）。 */
+    /** 转录预览截断阈值（v7.0 M2.4）：tool_result 超 8k 字符存预览 + 全量可选。 */
+    public static final int TOOL_RESULT_PREVIEW_CHARS = 8000;
+
+    /** messages：seq 递增不重（重复 seq 忽略）；tool_result 超阈值截断（全量进 content_full）。 */
     public boolean messages(Long taskId, int seq, String type, String content, boolean truncated) {
         if (repository.findTaskById(taskId).isEmpty()) {
             return false;
         }
-        repository.appendMessage(taskId, seq, type, content, truncated);
+        String preview = content == null ? "" : content;
+        String full = null;
+        boolean isTruncated = truncated;
+        if ("tool_result".equals(type) && preview.length() > TOOL_RESULT_PREVIEW_CHARS) {
+            full = preview;
+            preview = preview.substring(0, TOOL_RESULT_PREVIEW_CHARS);
+            isTruncated = true;
+        }
+        repository.appendMessage(taskId, seq, type, preview, isTruncated, full);
         return true;
     }
 

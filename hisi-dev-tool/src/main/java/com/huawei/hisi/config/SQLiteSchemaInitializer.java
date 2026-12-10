@@ -508,6 +508,9 @@ public class SQLiteSchemaInitializer {
                 UNIQUE (task_id, seq)
             )
             """);
+
+        // v7.0 M2.4：tool_result 截断的全量内容列（8k 预览进 content，全量进 content_full）
+        addColumnIfAbsent("team_task_message", "content_full", "TEXT");
         jdbcTemplate.execute("""
             CREATE TABLE IF NOT EXISTS team_task_usage (
                 id          INTEGER PRIMARY KEY AUTOINCREMENT,

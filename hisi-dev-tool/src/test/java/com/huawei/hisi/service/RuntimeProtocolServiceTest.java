@@ -53,7 +53,7 @@ class RuntimeProtocolServiceTest {
                 """
                 CREATE TABLE team_task_message (
                     id INTEGER PRIMARY KEY AUTOINCREMENT, task_id INTEGER NOT NULL, seq INTEGER NOT NULL,
-                    type TEXT NOT NULL, content TEXT, output_truncated INTEGER DEFAULT 0,
+                    type TEXT NOT NULL, content TEXT, output_truncated INTEGER DEFAULT 0, content_full TEXT,
                     created_at INTEGER DEFAULT (strftime('%s','now')), UNIQUE (task_id, seq))
                 """,
                 """
@@ -228,5 +228,21 @@ class RuntimeProtocolServiceTest {
         Long expiresAt = repository.taskTokenExpiresAt(task.id());
         long expected = System.currentTimeMillis() / 1000 + RuntimeProtocolService.TASK_TOKEN_TTL_MS / 1000;
         assertTrue(expiresAt != null && Math.abs(expiresAt - expected) <= 2, "expires=" + expiresAt);
+    }
+
+    @Test
+    @DisplayName("转录截断（2.4）：tool_result 超 8k 存预览 + 全量进 content_full")
+    void toolResultTruncation() {
+        RuntimeRepository.TaskRow task = service.createTask(null, 1L, null);
+        RuntimeProtocolService.RegisterResult rt = registerRuntime("worker-1");
+        service.claim(rt.runtimeId()).orElseThrow();
+        service.start(task.id(), repository.findTaskById(task.id()).orElseThrow().dispatchedAt(), rt.runtimeId());
+
+        String longContent = "x".repeat(RuntimeProtocolService.TOOL_RESULT_PREVIEW_CHARS + 500);
+        assertTrue(service.messages(task.id(), 1, "tool_result", longContent, false));
+        RuntimeRepository.MessageRow stored = repository.listMessages(task.id()).get(0);
+        assertEquals(RuntimeProtocolService.TOOL_RESULT_PREVIEW_CHARS, stored.content().length());
+        assertTrue(stored.outputTruncated());
+        assertEquals(longContent, stored.contentFull(), "全量可选：content_full 存原文");
     }
 }

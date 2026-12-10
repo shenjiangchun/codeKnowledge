@@ -249,24 +249,25 @@ public class RuntimeRepository {
     // ──────────────────────────── messages / usage ────────────────────────────
 
     public record MessageRow(Long id, Long taskId, int seq, String type, String content,
-                             boolean outputTruncated, Long createdAt) {}
+                             boolean outputTruncated, String contentFull, Long createdAt) {}
 
-    /** seq 递增不重（唯一约束防重放）；返回实际落库 seq（重复时返回既有）。 */
-    public int appendMessage(Long taskId, int seq, String type, String content, boolean truncated) {
+    /** seq 递增不重（唯一约束防重放）；tool_result 超 8k 时 content 存预览、content_full 存全量。 */
+    public int appendMessage(Long taskId, int seq, String type, String content, boolean truncated,
+                             String contentFull) {
         jdbc.update("""
-                INSERT OR IGNORE INTO team_task_message (task_id, seq, type, content, output_truncated)
-                VALUES (?, ?, ?, ?, ?)
-                """, taskId, seq, type, content, truncated ? 1 : 0);
+                INSERT OR IGNORE INTO team_task_message (task_id, seq, type, content, output_truncated, content_full)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """, taskId, seq, type, content, truncated ? 1 : 0, contentFull);
         return seq;
     }
 
     public List<MessageRow> listMessages(Long taskId) {
         return jdbc.query("""
-                SELECT id, task_id, seq, type, content, output_truncated, created_at
+                SELECT id, task_id, seq, type, content, output_truncated, content_full, created_at
                 FROM team_task_message WHERE task_id = ? ORDER BY seq
                 """, (rs, n) -> new MessageRow(rs.getLong("id"), rs.getLong("task_id"), rs.getInt("seq"),
                 rs.getString("type"), rs.getString("content"), rs.getInt("output_truncated") != 0,
-                rs.getLong("created_at")), taskId);
+                rs.getString("content_full"), rs.getLong("created_at")), taskId);
     }
 
     public void recordUsage(Long taskId, String model, Integer inTokens, Integer outTokens, Integer durationMs) {
