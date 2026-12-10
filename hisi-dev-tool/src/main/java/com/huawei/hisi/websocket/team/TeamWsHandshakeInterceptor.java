@@ -20,7 +20,7 @@ import java.util.Map;
 @Component
 public class TeamWsHandshakeInterceptor implements HandshakeInterceptor {
 
-    private static final String WS_PATH = "/ws/team";
+    private static final String WS_PATH = "/ws/team/";
 
     private final SseTicketService sseTicketService;
 
