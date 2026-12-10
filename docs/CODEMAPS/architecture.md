@@ -49,7 +49,7 @@ Source Code → AST Scanner → Knowledge Graph (Neo4j)
 | Store | Purpose | Location |
 |-------|---------|----------|
 | Neo4j 5.11+ | Graph structure + vector index (cosine) | neo4j://localhost:7687 |
-| SQLite | Sessions, events, schedules, credentials | ~/.hisi-devtool/devtool.db |
+| SQLite | Sessions, events, schedules, credentials | ~/.hisi-devtool/v6/devtool.db (v6; older branches use ~/.hisi-devtool/devtool.db) |
 | Caffeine | In-memory caches (span index, dedup) | JVM heap |
 
 ## AI Layer

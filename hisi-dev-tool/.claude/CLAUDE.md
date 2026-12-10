@@ -19,7 +19,7 @@
 | 项 | 值 |
 |---|---|
 | 主存储 | **Neo4j 5.11+**（节点 + 关系 + **原生 VECTOR INDEX，cosine**） |
-| 本地存储 | SQLite（位于 `~/.hisi-devtool/devtool.db`，存会话/任务/缓存元数据） |
+| 本地存储 | SQLite（v6 位于 `~/.hisi-devtool/v6/devtool.db`，旧分支位于 `~/.hisi-devtool/devtool.db`；v6 首次启动会把旧库复制过来，旧文件不动；存会话/任务/缓存元数据） |
 | 向量生成 | `EmbeddingService` → `ZhipuService` → 智谱 **`embedding-3` (2048d)** |
 | 描述生成 | `ZhipuService` → 智谱 **`glm-4-flash`** |
 | 向量存储 | Neo4j 节点属性：`descriptionEmbedding` / `codeEmbedding` / `sqlEmbedding`（**不是 ChromaDB**） |

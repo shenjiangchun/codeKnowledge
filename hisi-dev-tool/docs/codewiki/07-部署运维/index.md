@@ -252,7 +252,7 @@ flowchart TD
     subgraph HOST["后端所在主机"]
         BE["hisi-dev-tool<br/>Spring Boot :8080"]:::proc2
         PI["pi 子进程<br/>lib/pi"]:::process
-        SQLITE[("SQLite<br/>~/.hisi-devtool/devtool.db")]:::data
+        SQLITE[("SQLite<br/>~/.hisi-devtool/v6/devtool.db")]:::data
         FILES["pi 配置与 skills<br/>worktree / 日志文件"]:::data
         NEOE["Neo4j harness<br/>（嵌入式模式）"]:::data
         TERM["claude CLI（PTY）"]:::ext
@@ -288,10 +288,14 @@ flowchart TD
 | 8080 | 后端 HTTP | `server.port`；`mcp.json` 里的回调地址跟着它走 |
 | 7687 | 外部 Neo4j（Bolt） | 嵌入式模式下不需要 |
 | 18080 起 | APM 调试的目标进程 | 自动分配端口的起点 |
-| `~/.hisi-devtool/devtool.db` | SQLite | `spring.datasource.url` |
+| `~/.hisi-devtool/v6/devtool.db` | SQLite（v6；旧分支用 `~/.hisi-devtool/devtool.db`） | `spring.datasource.url` |
 | `~/.hisi-devtool/devtool.log` | 应用日志 | `logback-spring.xml` |
 | `<piagent.install-dir>` | pi 包 | 默认 `lib/pi`，相对后端工作目录 |
 | `<piagent.agent-dir>` | pi 配置、skills、会话 | 默认 `lib/pi-agent` |
+
+**v6 与旧分支的 SQLite 文件是分开的。** v6 用 `~/.hisi-devtool/v6/devtool.db`，旧分支继续用 `~/.hisi-devtool/devtool.db`，所以在同一个工作目录里 `git checkout` 切换分支时，两边不会写对方的库。v6 在一台机器上第一次启动（v6 目录还不存在）会把旧库复制一份过来，账号、项目登记和历史记录都在；旧文件只读不写。
+
+判断依据是 v6 目录是否存在：只想让 v6 从空库开始，停服后删掉 `v6/devtool.db` 即可（目录保留就不会再复制）；把整个 `v6` 目录删掉，下次启动会重新复制。日志文件 `devtool.log`、APM 缓存和证据包的位置不受影响，两边仍然共用。
 
 ---
 
@@ -333,7 +337,7 @@ Spring Boot Actuator 依赖在 `pom.xml` 中，`application.yml` 没有修改暴
 
 | 对象 | 位置 | 方式 |
 |------|------|------|
-| SQLite | `~/.hisi-devtool/devtool.db` | 停服后复制文件 |
+| SQLite | `~/.hisi-devtool/v6/devtool.db`（旧分支：`~/.hisi-devtool/devtool.db`） | 停服后复制文件 |
 | Neo4j（外部） | Neo4j 数据目录 | 用 Neo4j 自带的导出工具 |
 | Neo4j（嵌入式） | `neo4j.embedded.data-directory` | 停服后复制目录 |
 | 本机配置 | `.env.local` | 单独备份，不入库 |

@@ -86,5 +86,5 @@ DETACH DELETE n;
 //     生成的节点会带上新的、规范化的 projectPath。
 
 // 4.3 同步清理 SQLite 里的 generation_task 历史脏数据（可选，反斜杠版的任务记录）
-//     在 ~/.hisi-devtool/devtool.db 里执行 SQL：
+//     在 ~/.hisi-devtool/v6/devtool.db 里执行 SQL：
 //     DELETE FROM generation_task WHERE project_path LIKE '%\\%' ESCAPE '\';

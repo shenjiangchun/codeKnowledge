@@ -4,7 +4,9 @@ spring:
   profiles:
     active: dev,local
   datasource:
-    url: jdbc:sqlite:${user.home}/.hisi-devtool/devtool.db?foreign_keys=on
+    # v6 用自己的库文件；旧分支仍用 ~/.hisi-devtool/devtool.db，同一工作目录切分支时互不写对方的库。
+    # v6 在一台机器上第一次启动时会把旧库复制过来（见 SqliteLegacyDatabaseAdoption），旧文件不动。
+    url: jdbc:sqlite:${user.home}/.hisi-devtool/v6/devtool.db?foreign_keys=on
     hikari:
       connection-init-sql: PRAGMA foreign_keys = ON
   # WebSocket 配置 - 保持长连接

@@ -2,7 +2,7 @@
 # 直接插入测试数据到 SQLite 数据库
 # 使用方法: ./insert-test-data.sh
 
-DB_PATH="$HOME/.hisi-devtool/devtool.db"
+DB_PATH="$HOME/.hisi-devtool/v6/devtool.db"
 
 echo "=== 日志分析测试数据插入 ==="
 echo "数据库路径: $DB_PATH"

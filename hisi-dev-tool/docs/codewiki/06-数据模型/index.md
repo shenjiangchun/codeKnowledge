@@ -10,7 +10,7 @@
 
 | 存储 | 技术 | 内容 | 建表 / 初始化 |
 |------|------|------|--------------|
-| SQLite | `sqlite-jdbc`，文件 `${user.home}/.hisi-devtool/devtool.db` | 会话、任务、报告、配置、待办、修复运行、团队项目、评测等 **30 张表** | 启动时由各模块的 SchemaInitializer 以 `CREATE TABLE IF NOT EXISTS` 创建 |
+| SQLite | `sqlite-jdbc`，文件 `${user.home}/.hisi-devtool/v6/devtool.db`（v6 独立目录；旧分支用 `~/.hisi-devtool/devtool.db`） | 会话、任务、报告、配置、待办、修复运行、团队项目、评测等 **30 张表** | 启动时由各模块的 SchemaInitializer 以 `CREATE TABLE IF NOT EXISTS` 创建 |
 | Neo4j | 外部 Bolt 服务器或进程内 harness | 知识图谱：15 种节点标签、17 种关系、约束与索引 | `neo4j.config.Neo4jInitializer` 在 `ApplicationReadyEvent` 时创建 |
 | 进程内缓存 | Caffeine、`ConcurrentHashMap` | 诊断报告、异常 span 索引、去重缓存、查询向量、全局分析缓存 | 不持久化，重启丢失 |
 | 文件系统 | — | pi 的配置与 skills、日志文件、git worktree、架构深度分析证据包（`~/.hisi-devtool/arch-evidence/`，最多保留 50 份）、codegraph 数据库 | 由对应模块写入 |

@@ -26,7 +26,7 @@
 
 ## SQLite Schema
 ```
-~/.hisi-devtool/devtool.db
+~/.hisi-devtool/v6/devtool.db   (v6 and later; older branches use ~/.hisi-devtool/devtool.db)
 ├── agent_session        RAM/merge analysis sessions (id, type, status, project_path)
 ├── agent_event          Event sourcing log (seq, session_id, type, payload JSON)
 ├── remote_project       Git repos (git_url, encrypted_password, branch, clone_status)
