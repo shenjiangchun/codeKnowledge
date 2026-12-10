@@ -11,11 +11,12 @@ import java.util.Map;
 /**
  * 团队技能库（v7.0 M4.1）：列表登录可见；建/改/删仅管理员（AdminOnlyInterceptor 兜底）。
  * 技能名唯一；内容更新版本 +1；agent 经 team_agent.skills JSON 绑定技能名（AgentController 既有字段）。
+ * 与既有个人技能目录（/api/skills/**，GET-only）为不同域，互不干扰。
  */
 @RestController
 @RequestMapping("/api/team/skills")
 @RequiredArgsConstructor
-public class SkillController {
+public class TeamSkillController {
 
     private final SkillRepository skillRepository;
 
