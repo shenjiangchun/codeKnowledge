@@ -11,6 +11,7 @@ import com.huawei.hisi.repository.SessionRepository;
 import com.huawei.hisi.repository.SkillRepository;
 import com.huawei.hisi.service.IssueTransitionService;
 import com.huawei.hisi.service.RuntimeProtocolService;
+import com.huawei.hisi.workbench.intranet.codehub.CodeHubClient;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
@@ -54,6 +55,7 @@ public class HiSiChainEngine {
     private final AgentRepository agentRepository;
     private final SkillRepository skillRepository;
     private final SessionRepository sessionRepository;
+    private final CodeHubClient codeHubClient;
     private final ChainExecutor executor;
     private final ObjectMapper objectMapper;
     private final Path workdir;
@@ -64,7 +66,7 @@ public class HiSiChainEngine {
                            RuntimeProtocolService protocolService, IssueRepository issueRepository,
                            IssueTransitionService issueTransitionService, AgentRepository agentRepository,
                            SkillRepository skillRepository, SessionRepository sessionRepository,
-                           ChainExecutor executor,
+                           CodeHubClient codeHubClient, ChainExecutor executor,
                            ObjectMapper objectMapper,
                            @Value("${hisi-runtime.workdir:${user.home}/.hisi-devtool/v7-runtime}") String workdir) {
         this.chainStateRepository = chainStateRepository;
@@ -75,6 +77,7 @@ public class HiSiChainEngine {
         this.agentRepository = agentRepository;
         this.skillRepository = skillRepository;
         this.sessionRepository = sessionRepository;
+        this.codeHubClient = codeHubClient;
         this.executor = executor;
         this.objectMapper = objectMapper;
         this.workdir = Path.of(workdir);
@@ -219,7 +222,22 @@ public class HiSiChainEngine {
         String branch = "fix/issue-" + issue.identifier();
         String deliverNote;
         if (pushBranch) {
-            deliverNote = "分支 " + branch + " 已推送并创建合并请求（合并由评审权限把关，runtime 不自行合并）";
+            if (!codeHubClient.isConfigured()) {
+                deliverNote = "交付完成：分支 " + branch + "（推送开关开启但 CodeHub 未配置，仅记录产物）";
+            } else {
+                try {
+                    codeHubClient.createBranch(issue.projectId(), branch, null);
+                    Map<String, Object> mr = codeHubClient.createMergeRequest(issue.projectId(), branch, null,
+                            "修复 #" + issue.identifier() + " " + issue.title());
+                    String mrIid = String.valueOf(mr.getOrDefault("iid", "?"));
+                    deliverNote = "交付完成：分支 " + branch + " 已推送并创建 MR #" + mrIid
+                            + "（合并由评审权限把关，runtime 不自行合并）";
+                } catch (Exception e) {
+                    protocolService.fail(task.id(), "交付失败：CodeHub 推送异常 — " + e.getMessage());
+                    log.warn("[HiSiRuntime] 交付推送失败 task={} {}", task.id(), e.getMessage());
+                    return;
+                }
+            }
         } else {
             deliverNote = "交付完成：分支 " + branch + "（推送按设置关闭，仅记录产物）";
         }

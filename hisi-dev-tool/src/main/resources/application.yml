@@ -421,6 +421,15 @@ agentcli:
     # anthropic.model 配置短名 deepseek-v4-pro-cc，网关侧实际代码 ByteDance-deepseek-v4-pro-cc
     model-prefix: ByteDance-
 
+# v7.0 M3.1：CodeHub GitLab 兼容客户端（真机联调待内网资源；模拟件 E2E 用）
+codehub:
+  enabled: ${CODEHUB_ENABLED:false}
+  base-url: ${CODEHUB_BASE_URL:}
+  token: ${CODEHUB_TOKEN:}
+  default-target-branch: master
+  connect-timeout-ms: 3000
+  read-timeout-ms: 10000
+
 # v7.0 M2.9/M2.10：HiSi 厚运行时（平台内置 worker + 成员本机同引擎）
 hisi-runtime:
   enabled: true

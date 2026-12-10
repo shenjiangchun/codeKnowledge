@@ -12,15 +12,18 @@ import com.huawei.hisi.repository.WakeupRepository;
 import com.huawei.hisi.service.IssueTransitionService;
 import com.huawei.hisi.service.RuntimeProtocolService;
 import com.huawei.hisi.service.WakeupService;
+import com.huawei.hisi.workbench.intranet.codehub.CodeHubClient;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.SingleConnectionDataSource;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -28,6 +31,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -43,6 +47,7 @@ class HiSiChainEngineTest {
     private ChainStateRepository chainStateRepository;
     private IssueRepository issueRepository;
     private IssueTransitionService issueTransitionService;
+    private CodeHubClient codeHubClient;
     private HiSiChainEngine engine;
     private RuntimeProtocolService protocolService;
     private RuntimeGateService gateService;
@@ -116,9 +121,11 @@ class HiSiChainEngineTest {
         protocolService = new RuntimeProtocolService(runtimeRepository, jdbc, wakeupService);
         issueRepository = mock(IssueRepository.class);
         issueTransitionService = mock(IssueTransitionService.class);
+        codeHubClient = mock(CodeHubClient.class);
         engine = new HiSiChainEngine(chainStateRepository, runtimeRepository, protocolService,
                 issueRepository, issueTransitionService, new AgentRepository(jdbc), new SkillRepository(jdbc),
-                mock(SessionRepository.class), new EchoChainExecutor(), new ObjectMapper(), tempDir.toString());
+                mock(SessionRepository.class), codeHubClient,
+                new EchoChainExecutor(), new ObjectMapper(), tempDir.toString());
         gateService = new RuntimeGateService(chainStateRepository, runtimeRepository, issueRepository, new ObjectMapper());
     }
 
@@ -264,5 +271,31 @@ class HiSiChainEngineTest {
         assertTrue(state.stateJson().contains("code-review"), "绑定技能名入现场");
         verify(issueRepository).addComment(eq(6L), eq("runtime"),
                 org.mockito.ArgumentMatchers.contains("绑定技能：code-review"));
+    }
+
+    @Test
+    @DisplayName("推送开启且 CodeHub 已配置（v7.0 M3.1）：交付建分支+MR，runtime 不合并")
+    void deliverPushesToCodeHub() {
+        when(issueRepository.findById(7L)).thenReturn(Optional.of(issue(7L, "推送目标")));
+        when(codeHubClient.isConfigured()).thenReturn(true);
+        when(codeHubClient.createMergeRequest(eq("p1"), eq("fix/issue-7"), isNull(), anyString()))
+                .thenReturn(Map.of("iid", 42));
+        ReflectionTestUtils.setField(engine, "pushBranch", true);
+
+        RuntimeRepository.TaskRow first = claimAndRun(7L);
+        runTask(first.id());
+        gateService.onGateReply(7L, "确认 A");
+        RuntimeRepository.TaskRow follow = runtimeRepository.listQueued().get(0);
+        RuntimeProtocolService.RegisterResult rt = protocolService.register("root", "platform-builtin-4", "7.0.0");
+        protocolService.claim(rt.runtimeId()).orElseThrow();
+        protocolService.start(follow.id(), runtimeRepository.findTaskById(follow.id()).orElseThrow().dispatchedAt(),
+                rt.runtimeId());
+        runTask(follow.id());
+
+        assertEquals(RuntimeRepository.STATUS_SUCCEEDED, taskStatus(follow.id()));
+        verify(codeHubClient).createBranch("p1", "fix/issue-7", null);
+        verify(codeHubClient).createMergeRequest(eq("p1"), eq("fix/issue-7"), isNull(), anyString());
+        verify(issueRepository).addComment(eq(7L), eq("runtime"),
+                org.mockito.ArgumentMatchers.contains("MR #42"));
     }
 }
