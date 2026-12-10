@@ -50,6 +50,16 @@ export interface TeamLabel {
   color: string
 }
 
+export interface IssueRelation {
+  id: number | string
+  fromId: number | string
+  toId: number | string
+  kind: 'blocked_by' | 'duplicates' | 'related'
+  toTitle: string
+  toStatus: string
+  createdAt: number | string
+}
+
 export const issueApi = {
   list(projectId: string, status?: string): Promise<TeamIssue[]> {
     return request.get(`/team/projects/${projectId}/issues`, { params: { status: status || undefined } })
@@ -60,8 +70,25 @@ export const issueApi = {
     description?: string
     priority?: string
     assigneeId?: number
+    parentId?: number | string
   }): Promise<TeamIssue> {
     return request.post(`/team/projects/${projectId}/issues`, payload)
+  },
+
+  children(projectId: string, issueId: number | string): Promise<TeamIssue[]> {
+    return request.get(`/team/projects/${projectId}/issues/${issueId}/children`)
+  },
+
+  relations(projectId: string, issueId: number | string): Promise<IssueRelation[]> {
+    return request.get(`/team/projects/${projectId}/issues/${issueId}/relations`)
+  },
+
+  addRelation(projectId: string, issueId: number | string, toId: number | string, kind: string): Promise<IssueRelation> {
+    return request.post(`/team/projects/${projectId}/issues/${issueId}/relations`, { toId, kind })
+  },
+
+  removeRelation(projectId: string, issueId: number | string, relationId: number | string): Promise<void> {
+    return request.delete(`/team/projects/${projectId}/issues/${issueId}/relations/${relationId}`)
   },
 
   detail(projectId: string, issueId: number | string): Promise<{ issue: TeamIssue; properties: IssueProperty[]; events: IssueEvent[] }> {

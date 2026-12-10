@@ -376,7 +376,18 @@ public class SQLiteSchemaInitializer {
                 created_at INTEGER DEFAULT (strftime('%s','now'))
             )
             """);
-        log.info("[SQLite] Created team_issue / label / column_def / property / event tables");
+        // v7.0 M1.4：issue 依赖关系（blocked_by/duplicates/related）
+        jdbcTemplate.execute("""
+            CREATE TABLE IF NOT EXISTS team_issue_relation (
+                id         INTEGER PRIMARY KEY AUTOINCREMENT,
+                from_id    INTEGER NOT NULL,
+                to_id      INTEGER NOT NULL,
+                kind       TEXT NOT NULL DEFAULT 'blocked_by',
+                created_at INTEGER DEFAULT (strftime('%s','now')),
+                UNIQUE (from_id, to_id, kind)
+            )
+            """);
+        log.info("[SQLite] Created team_issue / label / column_def / property / event / relation tables");
 
         // Task 75: Project grouping by appId
         jdbcTemplate.execute("""

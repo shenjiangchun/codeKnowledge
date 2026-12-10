@@ -58,12 +58,17 @@ public class IssueRepository {
 
     public TeamIssue create(String projectId, String type, String title, String description,
                             String priority, String reporter, Long assigneeId) {
+        return create(projectId, type, title, description, priority, reporter, assigneeId, null);
+    }
+
+    public TeamIssue create(String projectId, String type, String title, String description,
+                            String priority, String reporter, Long assigneeId, Long parentId) {
         int identifier = nextIdentifier(projectId);
         KeyHolder keyHolder = new GeneratedKeyHolder();
         jdbc.update(con -> {
             PreparedStatement ps = con.prepareStatement("""
-                    INSERT INTO team_issue (identifier, project_id, type, title, description, priority, reporter, assignee_id)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    INSERT INTO team_issue (identifier, project_id, type, title, description, priority, reporter, assignee_id, parent_id)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """, Statement.RETURN_GENERATED_KEYS);
             ps.setInt(1, identifier);
             ps.setString(2, projectId);
@@ -76,6 +81,11 @@ public class IssueRepository {
                 ps.setNull(8, java.sql.Types.INTEGER);
             } else {
                 ps.setLong(8, assigneeId);
+            }
+            if (parentId == null) {
+                ps.setNull(9, java.sql.Types.INTEGER);
+            } else {
+                ps.setLong(9, parentId);
             }
             return ps;
         }, keyHolder);
@@ -268,5 +278,69 @@ public class IssueRepository {
                 """, (rs, n) -> new IssueEvent(rs.getLong("id"), rs.getString("actor"), rs.getString("kind"),
                 rs.getString("from_value"), rs.getString("to_value"), rs.getLong("created_at")),
                 issueId);
+    }
+
+    // ──────────────────────────── 子任务与依赖（v7.0 M1.4） ────────────────────────────
+
+    public record Relation(Long id, Long fromId, Long toId, String kind,
+                           String toTitle, String toStatus, Long createdAt) {}
+
+    public void addRelation(Long fromId, Long toId, String kind) {
+        jdbc.update("""
+                INSERT OR IGNORE INTO team_issue_relation (from_id, to_id, kind) VALUES (?, ?, ?)
+                """, fromId, toId, kind);
+    }
+
+    public boolean removeRelation(Long relationId) {
+        int rows = jdbc.update("DELETE FROM team_issue_relation WHERE id = ?", relationId);
+        return rows > 0;
+    }
+
+    public List<Relation> listRelations(Long fromId) {
+        return jdbc.query("""
+                SELECT r.id, r.from_id, r.to_id, r.kind, i.title, i.status, r.created_at
+                FROM team_issue_relation r JOIN team_issue i ON i.id = r.to_id
+                WHERE r.from_id = ? ORDER BY r.id
+                """, (rs, n) -> new Relation(rs.getLong("id"), rs.getLong("from_id"), rs.getLong("to_id"),
+                rs.getString("kind"), rs.getString("title"), rs.getString("status"), rs.getLong("created_at")),
+                fromId);
+    }
+
+    /** 子任务列表（parent_id 指向父 issue）。 */
+    public List<TeamIssue> listChildren(Long parentId) {
+        List<TeamIssue> rows = jdbc.query(BASE_SELECT + " WHERE i.parent_id = ? ORDER BY i.identifier", ROW_MAPPER, parentId);
+        return rows.stream().map(this::withLabels).toList();
+    }
+
+    /** 被 issueId 阻塞的 from 方：其全部 blocked_by 目标是否都已 done。 */
+    public List<TeamIssue> findResolvedBlockersOf(Long issueId) {
+        return jdbc.query("""
+                SELECT DISTINCT i.id FROM team_issue_relation r JOIN team_issue i ON i.id = r.from_id
+                WHERE r.kind = 'blocked_by' AND r.to_id = ?
+                  AND i.status <> 'done'
+                  AND NOT EXISTS (
+                      SELECT 1 FROM team_issue_relation r2 JOIN team_issue t ON t.id = r2.to_id
+                      WHERE r2.from_id = r.from_id AND r2.kind = 'blocked_by' AND t.status <> 'done'
+                  )
+                """, (rs, n) -> rs.getLong("id"), issueId)
+                .stream().map(this::findById).filter(java.util.Optional::isPresent)
+                .map(java.util.Optional::get).toList();
+    }
+
+    /** 指定 issue 是否存在未解阻的 blocked_by 依赖。 */
+    public boolean hasOpenBlockers(Long issueId) {
+        Integer count = jdbc.queryForObject("""
+                SELECT COUNT(*) FROM team_issue_relation r JOIN team_issue t ON t.id = r.to_id
+                WHERE r.from_id = ? AND r.kind = 'blocked_by' AND t.status <> 'done'
+                """, Integer.class, issueId);
+        return count != null && count > 0;
+    }
+
+    /** 是否已存在某类事件（幂等守卫：依赖收齐事件只发一次）。 */
+    public boolean hasEvent(Long issueId, String kind) {
+        Integer count = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM team_issue_event WHERE issue_id = ? AND kind = ?",
+                Integer.class, issueId, kind);
+        return count != null && count > 0;
     }
 }

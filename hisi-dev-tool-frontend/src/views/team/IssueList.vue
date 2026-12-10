@@ -83,6 +83,33 @@
           </el-form-item>
         </el-form>
 
+        <el-divider>子任务</el-divider>
+        <div v-for="c in children" :key="c.id" class="sub-row">
+          <el-link type="primary" @click="openDetail(c)">#{{ c.identifier }} {{ c.title }}</el-link>
+          <el-tag :type="statusTagType(c.status)" size="small">{{ statusLabel(c.status) }}</el-tag>
+        </div>
+        <div style="display: flex; gap: 8px; margin-top: 8px">
+          <el-input v-model="newSubtaskTitle" placeholder="子任务标题" />
+          <el-button type="primary" plain :loading="addingSubtask" @click="handleAddSubtask">添加</el-button>
+        </div>
+
+        <el-divider>依赖关系</el-divider>
+        <div v-for="r in relations" :key="r.id" class="sub-row">
+          <el-tag :type="relationTagType(r.kind)" size="small">{{ relationLabel(r.kind) }}</el-tag>
+          <span>#{{ r.toId }} {{ r.toTitle }}</span>
+          <el-tag :type="statusTagType(r.toStatus)" size="small">{{ statusLabel(r.toStatus) }}</el-tag>
+          <el-button size="small" type="danger" plain @click="handleRemoveRelation(r)">移除</el-button>
+        </div>
+        <div style="display: flex; gap: 8px; margin-top: 8px">
+          <el-input v-model="newRelationToId" placeholder="目标 issue ID" style="width: 130px" />
+          <el-select v-model="newRelationKind" style="width: 120px">
+            <el-option label="阻塞于" value="blocked_by" />
+            <el-option label="重复" value="duplicates" />
+            <el-option label="相关" value="related" />
+          </el-select>
+          <el-button type="primary" plain :loading="addingRelation" @click="handleAddRelation">添加</el-button>
+        </div>
+
         <el-divider>时间线</el-divider>
         <el-timeline>
           <el-timeline-item v-for="e in detail.events" :key="e.id" :timestamp="formatTime(e.createdAt)">
@@ -121,7 +148,7 @@
 <script setup lang="ts">
 import { ref, reactive, computed, onMounted } from 'vue'
 import { ElMessage } from 'element-plus'
-import { issueApi, type TeamIssue, type ColumnDef } from '@/api/issue'
+import { issueApi, type TeamIssue, type ColumnDef, type IssueRelation } from '@/api/issue'
 import { teamApi, type TeamProject } from '@/api/team'
 import { useAuthStore } from '@/stores/auth'
 
@@ -152,6 +179,14 @@ const detail = ref<{ issue: TeamIssue; properties: unknown[]; events: { id: numb
 const statusDraft = ref('')
 const priorityDraft = ref('')
 const descDraft = ref('')
+
+const children = ref<TeamIssue[]>([])
+const relations = ref<IssueRelation[]>([])
+const newSubtaskTitle = ref('')
+const addingSubtask = ref(false)
+const newRelationToId = ref('')
+const newRelationKind = ref('blocked_by')
+const addingRelation = ref(false)
 
 const columnsVisible = ref(false)
 const columnDefs = ref<ColumnDef[]>([])
@@ -217,9 +252,84 @@ async function openDetail(issue: TeamIssue) {
     priorityDraft.value = detail.value.issue.priority
     descDraft.value = detail.value.issue.description
     detailVisible.value = true
+    await reloadChildrenAndRelations()
   } catch (err: unknown) {
     ElMessage.error(err instanceof Error ? err.message : '加载详情失败')
   }
+}
+
+async function reloadChildrenAndRelations() {
+  if (!detail.value) return
+  const pid = detail.value.issue.projectId
+  const iid = detail.value.issue.id
+  try {
+    children.value = await issueApi.children(pid, iid)
+    relations.value = await issueApi.relations(pid, iid)
+  } catch {
+    /* 面板加载失败不阻塞主详情 */
+  }
+}
+
+async function handleAddSubtask() {
+  if (!detail.value || !newSubtaskTitle.value.trim()) {
+    ElMessage.warning('请输入子任务标题')
+    return
+  }
+  addingSubtask.value = true
+  try {
+    await issueApi.create(detail.value.issue.projectId, {
+      title: newSubtaskTitle.value.trim(),
+      parentId: detail.value.issue.id
+    })
+    newSubtaskTitle.value = ''
+    ElMessage.success('子任务已创建')
+    await reloadChildrenAndRelations()
+  } catch (err: unknown) {
+    ElMessage.error(err instanceof Error ? err.message : '创建失败')
+  } finally {
+    addingSubtask.value = false
+  }
+}
+
+async function handleAddRelation() {
+  if (!detail.value || !newRelationToId.value.trim()) {
+    ElMessage.warning('请输入目标 issue ID')
+    return
+  }
+  addingRelation.value = true
+  try {
+    await issueApi.addRelation(detail.value.issue.projectId, detail.value.issue.id,
+      newRelationToId.value.trim(), newRelationKind.value)
+    newRelationToId.value = ''
+    ElMessage.success('依赖已添加')
+    await reloadChildrenAndRelations()
+  } catch (err: unknown) {
+    ElMessage.error(err instanceof Error ? err.message : '添加失败')
+  } finally {
+    addingRelation.value = false
+  }
+}
+
+async function handleRemoveRelation(relation: IssueRelation) {
+  if (!detail.value) return
+  try {
+    await issueApi.removeRelation(detail.value.issue.projectId, detail.value.issue.id, relation.id)
+    ElMessage.success('依赖已移除')
+    await reloadChildrenAndRelations()
+  } catch (err: unknown) {
+    ElMessage.error(err instanceof Error ? err.message : '移除失败')
+  }
+}
+
+function relationLabel(kind: string) {
+  return { blocked_by: '阻塞于', duplicates: '重复', related: '相关' }[kind] ?? kind
+}
+
+function relationTagType(kind: string): 'danger' | 'warning' | 'info' {
+  const map: Record<string, 'danger' | 'warning' | 'info'> = {
+    blocked_by: 'danger', duplicates: 'warning', related: 'info'
+  }
+  return map[kind] ?? 'info'
 }
 
 async function handleStatus(value: string) {
@@ -352,5 +462,12 @@ onMounted(loadProjects)
   display: flex;
   gap: 8px;
   align-items: center;
+}
+
+.sub-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
 }
 </style>

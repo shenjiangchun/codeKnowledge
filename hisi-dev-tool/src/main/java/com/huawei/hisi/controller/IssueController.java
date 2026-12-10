@@ -117,9 +117,16 @@ public class IssueController {
             return ApiResponse.<TeamIssue>builder().code(400).message("priority 只允许 low/medium/high/urgent").build();
         }
         Long assigneeId = toLong(body.get("assigneeId"));
+        Long parentId = toLong(body.get("parentId"));
+        if (parentId != null) {
+            Optional<TeamIssue> parent = issueRepository.findById(parentId);
+            if (parent.isEmpty() || !projectId.equals(parent.get().projectId())) {
+                return ApiResponse.<TeamIssue>builder().code(400).message("父 issue 不存在或不属于该项目").build();
+            }
+        }
         TeamIssue issue = issueRepository.create(projectId, "task", title.trim(),
                 str(body.get("description")), priority == null ? "medium" : priority,
-                ctx.username(), assigneeId);
+                ctx.username(), assigneeId, parentId);
         return ApiResponse.success(issue);
     }
 
@@ -205,7 +212,23 @@ public class IssueController {
             return ApiResponse.<TeamIssue>builder().code(409).message("内容已被他人修改，请刷新后重试").build();
         }
         issueRepository.recordEvent(issueId, ctx == null ? null : ctx.username(), "status", issue.status(), status);
+        if ("done".equals(status)) {
+            emitDependencyResolvedEvents(issueId);
+        }
         return ApiResponse.success(issueRepository.findById(issueId).orElse(issue));
+    }
+
+    /**
+     * 依赖收齐事件（v7.0 M1.4）：本 issue 进入 done 后，所有被它阻塞且已无未解阻依赖的
+     * issue 各记一条 dependencies_resolved 事件（幂等，只发一次）；唤醒规则在 M2 挂钩。
+     */
+    private void emitDependencyResolvedEvents(Long doneIssueId) {
+        for (TeamIssue unblocked : issueRepository.findResolvedBlockersOf(doneIssueId)) {
+            if (!issueRepository.hasEvent(unblocked.id(), "dependencies_resolved")) {
+                issueRepository.recordEvent(unblocked.id(), null, "dependencies_resolved", "blocked", "open");
+                log.info("[Issue] 依赖收齐 issue={} (blocker={} done)", unblocked.id(), doneIssueId);
+            }
+        }
     }
 
     /** 指派（负责人/管理员）。 */
@@ -382,6 +405,103 @@ public class IssueController {
             return ApiResponse.<IssueRepository.Label>builder().code(400).message("标签名不能为空").build();
         }
         return ApiResponse.success(issueRepository.createLabel(projectId, name.trim(), str(body.get("color"))));
+    }
+
+    /** 子任务列表（parent_id 指向本 issue，v7.0 M1.4）。 */
+    @GetMapping("/{issueId}/children")
+    public ApiResponse<List<TeamIssue>> children(HttpServletRequest request, @PathVariable String projectId,
+                                                 @PathVariable Long issueId) {
+        ApiResponse<Void> gate = gate(request, projectId);
+        if (gate != null) {
+            return ApiResponse.<List<TeamIssue>>builder().code(gate.getCode()).message(gate.getMessage()).build();
+        }
+        if (issueRepository.findById(issueId).filter(i -> projectId.equals(i.projectId())).isEmpty()) {
+            return ApiResponse.<List<TeamIssue>>builder().code(404).message("issue 不存在").build();
+        }
+        return ApiResponse.success(issueRepository.listChildren(issueId));
+    }
+
+    /** 依赖关系列表（本 issue 的 from 侧，v7.0 M1.4）。 */
+    @GetMapping("/{issueId}/relations")
+    public ApiResponse<List<IssueRepository.Relation>> relations(HttpServletRequest request,
+                                                                 @PathVariable String projectId,
+                                                                 @PathVariable Long issueId) {
+        ApiResponse<Void> gate = gate(request, projectId);
+        if (gate != null) {
+            return ApiResponse.<List<IssueRepository.Relation>>builder()
+                    .code(gate.getCode()).message(gate.getMessage()).build();
+        }
+        if (issueRepository.findById(issueId).filter(i -> projectId.equals(i.projectId())).isEmpty()) {
+            return ApiResponse.<List<IssueRepository.Relation>>builder().code(404).message("issue 不存在").build();
+        }
+        return ApiResponse.success(issueRepository.listRelations(issueId));
+    }
+
+    /** 添加依赖关系：blocked_by/duplicates/related（自己负责的 issue 或负责人/管理员）。 */
+    @PostMapping("/{issueId}/relations")
+    public ApiResponse<IssueRepository.Relation> addRelation(HttpServletRequest request,
+                                                             @PathVariable String projectId,
+                                                             @PathVariable Long issueId,
+                                                             @RequestBody Map<String, Object> body) {
+        ApiResponse<Void> gate = gate(request, projectId);
+        if (gate != null) {
+            return ApiResponse.<IssueRepository.Relation>builder()
+                    .code(gate.getCode()).message(gate.getMessage()).build();
+        }
+        Optional<TeamIssue> found = issueRepository.findById(issueId);
+        if (found.isEmpty() || !projectId.equals(found.get().projectId())) {
+            return ApiResponse.<IssueRepository.Relation>builder().code(404).message("issue 不存在").build();
+        }
+        SecurityContext ctx = (SecurityContext) request.getAttribute(SecurityContext.ATTR_NAME);
+        Long userId = userIdOf(ctx);
+        if (!isLeadOrAdmin(request, projectId, ctx, userId) && !owns(found.get(), ctx, userId)) {
+            return ApiResponse.<IssueRepository.Relation>builder().code(403).message("仅自己负责的 issue 可维护依赖").build();
+        }
+        Long toId = toLong(body.get("toId"));
+        String kind = str(body.get("kind")) == null ? "blocked_by" : str(body.get("kind"));
+        if (!List.of("blocked_by", "duplicates", "related").contains(kind)) {
+            return ApiResponse.<IssueRepository.Relation>builder().code(400)
+                    .message("kind 只允许 blocked_by/duplicates/related").build();
+        }
+        if (toId == null || toId.equals(issueId)) {
+            return ApiResponse.<IssueRepository.Relation>builder().code(400).message("toId 不能为空或自身").build();
+        }
+        Optional<TeamIssue> target = issueRepository.findById(toId);
+        if (target.isEmpty() || !projectId.equals(target.get().projectId())) {
+            return ApiResponse.<IssueRepository.Relation>builder().code(400).message("目标 issue 不存在或不属于该项目").build();
+        }
+        issueRepository.addRelation(issueId, toId, kind);
+        // 挂到已 done 的阻塞目标：依赖已收齐，立即补发事件（幂等）
+        if ("blocked_by".equals(kind) && "done".equals(target.get().status())) {
+            if (!issueRepository.hasOpenBlockers(issueId)
+                    && !issueRepository.hasEvent(issueId, "dependencies_resolved")) {
+                issueRepository.recordEvent(issueId, ctx == null ? null : ctx.username(),
+                        "dependencies_resolved", "blocked", "open");
+            }
+        }
+        return ApiResponse.success(issueRepository.listRelations(issueId).stream()
+                .filter(r -> r.toId().equals(toId) && r.kind().equals(kind)).findFirst().orElse(null));
+    }
+
+    @DeleteMapping("/{issueId}/relations/{relationId}")
+    public ApiResponse<Void> removeRelation(HttpServletRequest request, @PathVariable String projectId,
+                                            @PathVariable Long issueId, @PathVariable Long relationId) {
+        ApiResponse<Void> gate = gate(request, projectId);
+        if (gate != null) {
+            return ApiResponse.<Void>builder().code(gate.getCode()).message(gate.getMessage()).build();
+        }
+        Optional<TeamIssue> found = issueRepository.findById(issueId);
+        if (found.isEmpty() || !projectId.equals(found.get().projectId())) {
+            return ApiResponse.<Void>builder().code(404).message("issue 不存在").build();
+        }
+        SecurityContext ctx = (SecurityContext) request.getAttribute(SecurityContext.ATTR_NAME);
+        Long userId = userIdOf(ctx);
+        if (!isLeadOrAdmin(request, projectId, ctx, userId) && !owns(found.get(), ctx, userId)) {
+            return ApiResponse.<Void>builder().code(403).message("仅自己负责的 issue 可维护依赖").build();
+        }
+        boolean removed = issueRepository.removeRelation(relationId);
+        return removed ? ApiResponse.success(null)
+                : ApiResponse.<Void>builder().code(404).message("关系不存在").build();
     }
 
     private String str(Object value) {

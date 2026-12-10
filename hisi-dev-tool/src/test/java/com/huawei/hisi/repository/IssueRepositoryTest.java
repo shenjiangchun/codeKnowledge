@@ -53,6 +53,13 @@ class IssueRepositoryTest {
                     id INTEGER PRIMARY KEY AUTOINCREMENT, issue_id INTEGER, actor TEXT,
                     kind TEXT, from_value TEXT, to_value TEXT,
                     created_at INTEGER DEFAULT (strftime('%s','now')))
+                """,
+                """
+                CREATE TABLE team_issue_relation (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, from_id INTEGER NOT NULL,
+                    to_id INTEGER NOT NULL, kind TEXT NOT NULL DEFAULT 'blocked_by',
+                    created_at INTEGER DEFAULT (strftime('%s','now')),
+                    UNIQUE (from_id, to_id, kind))
                 """)) {
             jdbc.execute(ddl);
         }
@@ -120,5 +127,45 @@ class IssueRepositoryTest {
         assertEquals(2, repository.listByProject("p1", null).size());
         assertEquals(1, repository.listByProject("p1", "in_progress").size());
         assertEquals(0, repository.listByProject("p2", null).size());
+    }
+
+    @Test
+    @DisplayName("子任务与依赖（1.4）：parent_id 子任务列表 + 依赖收齐判定")
+    void subtasksAndDependencyResolution() {
+        TeamIssue parent = repository.create("p1", "task", "父", null, "medium", "alice", null);
+        TeamIssue child = repository.create("p1", "task", "子", null, "medium", "alice", null, parent.id());
+        assertEquals(1, repository.listChildren(parent.id()).size());
+        assertEquals(child.id(), repository.listChildren(parent.id()).get(0).id());
+
+        TeamIssue blocker1 = repository.create("p1", "task", "拦1", null, "medium", "alice", null);
+        TeamIssue blocker2 = repository.create("p1", "task", "拦2", null, "medium", "alice", null);
+        TeamIssue blocked = repository.create("p1", "task", "被拦", null, "medium", "alice", null);
+
+        repository.addRelation(blocked.id(), blocker1.id(), "blocked_by");
+        repository.addRelation(blocked.id(), blocker2.id(), "blocked_by");
+        assertTrue(repository.hasOpenBlockers(blocked.id()));
+        assertEquals(0, repository.findResolvedBlockersOf(blocker1.id()).size(),
+                "一个阻塞完成时另一个未完成，不收齐");
+
+        repository.setStatus(blocker2.id(), blocker2.revision(), "done");
+        assertEquals(0, repository.findResolvedBlockersOf(blocker1.id()).size());
+
+        repository.setStatus(blocker1.id(), blocker1.revision(), "done");
+        assertFalse(repository.hasOpenBlockers(blocked.id()));
+        assertEquals(1, repository.findResolvedBlockersOf(blocker1.id()).size(),
+                "全部阻塞完成 → 收齐");
+
+        assertEquals(2, repository.listRelations(blocked.id()).size());
+        repository.removeRelation(repository.listRelations(blocked.id()).get(0).id());
+        assertEquals(1, repository.listRelations(blocked.id()).size());
+        assertFalse(repository.hasOpenBlockers(blocked.id()), "移除的是已完成阻塞，剩余阻塞仍完成");
+
+        // 新挂一条未完成的阻塞 → 重新变为未解阻；移除后恢复
+        TeamIssue blocker3 = repository.create("p1", "task", "拦3", null, "medium", "alice", null);
+        repository.addRelation(blocked.id(), blocker3.id(), "blocked_by");
+        assertTrue(repository.hasOpenBlockers(blocked.id()));
+        repository.removeRelation(repository.listRelations(blocked.id()).stream()
+                .filter(r -> r.toId().equals(blocker3.id())).findFirst().orElseThrow().id());
+        assertFalse(repository.hasOpenBlockers(blocked.id()));
     }
 }
