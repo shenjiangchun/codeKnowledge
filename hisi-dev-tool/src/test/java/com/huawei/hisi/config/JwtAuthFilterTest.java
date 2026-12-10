@@ -8,6 +8,7 @@ import jakarta.servlet.http.HttpServletResponse;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.ObjectProvider;
 
 import java.io.IOException;
 import java.util.Optional;
@@ -38,7 +39,10 @@ class JwtAuthFilterTest {
         tokenProvider.init();
         userRepo = mock(UserRepository.class);
         when(userRepo.findStatusByUsername(any())).thenReturn(Optional.of("ACTIVE"));
-        filter = new JwtAuthFilter(tokenProvider, userRepo);
+        @SuppressWarnings("unchecked")
+        ObjectProvider<UserRepository> provider = mock(ObjectProvider.class);
+        when(provider.getIfAvailable()).thenReturn(userRepo);
+        filter = new JwtAuthFilter(tokenProvider, provider);
     }
 
     private HttpServletRequest request(String authHeader, String queryToken) {
