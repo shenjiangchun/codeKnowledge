@@ -183,6 +183,11 @@ public class RuntimeRepository {
         return jdbc.query("SELECT * FROM team_task WHERE status = 'queued' ORDER BY id", TASK_MAPPER);
     }
 
+    /** 全部任务（会话页/管理用，按 id 倒序）。 */
+    public List<TaskRow> listAllTasks() {
+        return jdbc.query("SELECT * FROM team_task ORDER BY id DESC", TASK_MAPPER);
+    }
+
     /** claim：仅 queued → dispatched 原子成功（claim 是取任务唯一途径）。 */
     public boolean claim(Long taskId, Long runtimeId, long dispatchedAt, long leaseExpiresAt) {
         int rows = jdbc.update("""
