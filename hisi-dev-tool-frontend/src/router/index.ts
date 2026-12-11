@@ -274,6 +274,83 @@ const routes: RouteRecordRaw[] = [
       title: '收件箱'
     }
   },
+  {
+    // 运行时管理（v7.0 会话页补齐）：列表/轮换/吊销 + 成员机注册指引
+    path: '/team/runtimes',
+    name: 'Runtimes',
+    component: () => import('@/views/team/RuntimeView.vue'),
+    meta: { title: '运行时' }
+  },
+  {
+    // 统一会话页（v7.0 M4.2 补齐）：会话列表 + 任务转录时间线
+    path: '/team/sessions',
+    name: 'Sessions',
+    component: () => import('@/views/team/SessionsView.vue'),
+    meta: { title: '会话' }
+  },
+  {
+    // 用量看板（v7.0 M2.4/M4.3 补齐）：summary + 按天趋势
+    path: '/team/usage',
+    name: 'Usage',
+    component: () => import('@/views/team/UsageView.vue'),
+    meta: { title: '用量' }
+  },
+  {
+    // 定时自动化（v7.0 M2.5 补齐）
+    path: '/team/schedules',
+    name: 'Schedules',
+    component: () => import('@/views/team/SchedulesView.vue'),
+    meta: { title: '定时自动化' }
+  },
+  {
+    // 插件管理（v7.0 M5.5 补齐）
+    path: '/team/plugins',
+    name: 'Plugins',
+    component: () => import('@/views/team/PluginsView.vue'),
+    meta: { title: '插件' }
+  },
+  {
+    // 团队技能库（v7.0 M4.1 补齐）
+    path: '/team/skills',
+    name: 'TeamSkills',
+    component: () => import('@/views/team/SkillsView.vue'),
+    meta: { title: '技能库' }
+  },
+  {
+    // 小队（v7.0 M5.3 补齐）
+    path: '/team/squads',
+    name: 'Squads',
+    component: () => import('@/views/team/SquadsView.vue'),
+    meta: { title: '小队' }
+  },
+  {
+    // 协作文档（v7.0 M5.4 补齐）
+    path: '/team/docs',
+    name: 'TeamDocs',
+    component: () => import('@/views/team/DocsView.vue'),
+    meta: { title: '协作文档' }
+  },
+  {
+    // 席位配额（v7.0 M5.6 补齐）
+    path: '/team/seats',
+    name: 'Seats',
+    component: () => import('@/views/team/SeatsView.vue'),
+    meta: { title: '席位' }
+  },
+  {
+    // 多工作区（v7.0 M5.8 补齐）
+    path: '/team/workspaces',
+    name: 'Workspaces',
+    component: () => import('@/views/team/WorkspacesView.vue'),
+    meta: { title: '工作区' }
+  },
+  {
+    // CodeHub webhook 配置（v7.0 M2.6 补齐）
+    path: '/team/webhooks',
+    name: 'Webhooks',
+    component: () => import('@/views/team/WebhookView.vue'),
+    meta: { title: 'Webhook' }
+  },
 ]
 
 const router = createRouter({

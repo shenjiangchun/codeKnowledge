@@ -48,6 +48,23 @@
         <el-form-item label="并发上限">
           <el-input-number v-model="form.maxConcurrent" :min="1" :max="16" />
         </el-form-item>
+        <el-form-item label="执行位置（运行时）">
+          <el-select v-model="form.runtimeId" placeholder="不选 = 平台内置运行时" clearable style="width: 100%">
+            <el-option v-for="r in runtimes" :key="String(r.id)" :value="String(r.id)"
+              :label="`${r.name}（${r.owner} · ${r.status === 'ONLINE' ? '在线' : '离线'} · ${locationLabel(r.location)}）`" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="技能绑定">
+          <el-select v-model="form.skillNames" multiple placeholder="可选多个团队技能" style="width: 100%">
+            <el-option v-for="s in skills" :key="String(s.id)" :value="s.name" :label="`${s.name} v${s.version}`" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="插件绑定">
+          <el-select v-model="form.pluginNames" multiple placeholder="可选多个插件（禁用不加载）" style="width: 100%">
+            <el-option v-for="p in plugins" :key="String(p.id)" :value="p.name"
+              :label="`${p.name} v${p.version}${p.enabled ? '' : '（已禁用）'}`" :disabled="!p.enabled" />
+          </el-select>
+        </el-form-item>
       </el-form>
       <template #footer>
         <el-button @click="createVisible = false">取消</el-button>
@@ -61,12 +78,23 @@
 import { ref, reactive, onMounted } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { agentApi, type AgentItem } from '@/api/agent'
+import { teamOpsApi, type RuntimeRow, type SkillRow, type PluginRow } from '@/api/team-ops'
 
 const agents = ref<AgentItem[]>([])
+const runtimes = ref<RuntimeRow[]>([])
+const skills = ref<SkillRow[]>([])
+const plugins = ref<PluginRow[]>([])
 const loading = ref(false)
 const createVisible = ref(false)
 const creating = ref(false)
-const form = reactive({ name: '', instructions: '', model: '', access: 'OWNER', maxConcurrent: 1 })
+const form = reactive({
+  name: '', instructions: '', model: '', access: 'OWNER', maxConcurrent: 1,
+  runtimeId: '' as string, skillNames: [] as string[], pluginNames: [] as string[],
+})
+
+function locationLabel(loc: string) {
+  return { platform: '平台', remote: '远程', local: '本机' }[loc] ?? loc
+}
 
 async function load() {
   loading.value = true
@@ -79,12 +107,29 @@ async function load() {
   }
 }
 
+async function loadOptions() {
+  try {
+    const [r, s, p] = await Promise.all([
+      teamOpsApi.listRuntimes(), teamOpsApi.listSkills(), teamOpsApi.listPlugins(),
+    ])
+    runtimes.value = r
+    skills.value = s
+    plugins.value = p
+  } catch {
+    /* 选项加载失败不阻塞表单 */
+  }
+}
+
 function openCreate() {
   form.name = ''
   form.instructions = ''
   form.model = ''
   form.access = 'OWNER'
   form.maxConcurrent = 1
+  form.runtimeId = ''
+  form.skillNames = []
+  form.pluginNames = []
+  loadOptions()
   createVisible.value = true
 }
 
@@ -100,8 +145,11 @@ async function handleCreate() {
       instructions: form.instructions || undefined,
       model: form.model || undefined,
       access: form.access,
-      maxConcurrent: form.maxConcurrent
-    })
+      maxConcurrent: form.maxConcurrent,
+      runtimeId: form.runtimeId || undefined,
+      skills: form.skillNames,
+      plugins: form.pluginNames,
+    } as never)
     ElMessage.success('已创建')
     createVisible.value = false
     await load()

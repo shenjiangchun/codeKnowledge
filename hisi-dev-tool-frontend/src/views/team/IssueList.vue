@@ -198,6 +198,20 @@
           <el-button type="primary" plain :loading="uploading" @click="pickFile">上传附件</el-button>
         </div>
 
+        <el-divider>唤醒规则</el-divider>
+        <div v-for="w in wakeups" :key="String(w.id)" class="sub-row">
+          <el-tag size="small">{{ wakeupKindLabel(w.kind) }}</el-tag>
+          <span class="muted">{{ w.condition }} {{ w.active ? '' : '（已关闭）' }}</span>
+          <el-button size="small" type="danger" text @click="handleDeleteWakeup(w)">删除</el-button>
+        </div>
+        <div style="display: flex; gap: 8px; margin-top: 8px">
+          <el-select v-model="newWakeup.kind" size="small" style="width: 150px">
+            <el-option v-for="k in WAKEUP_KINDS" :key="k.value" :value="k.value" :label="k.label" />
+          </el-select>
+          <el-input v-model="newWakeup.condition" placeholder="condition JSON（comment 可为 {}）" />
+          <el-button type="primary" plain :loading="addingWakeup" @click="handleAddWakeup">添加</el-button>
+        </div>
+
         <el-divider>时间线</el-divider>
         <el-timeline>
           <el-timeline-item v-for="e in detail.events" :key="e.id" :timestamp="formatTime(e.createdAt)">
@@ -239,6 +253,7 @@ import { useRoute } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { issueApi, viewApi, type TeamIssue, type ColumnDef, type IssueRelation, type IssueComment, type IssueAttachment, type TeamLabel, type SavedView } from '@/api/issue'
 import { teamApi, type TeamProject } from '@/api/team'
+import { teamOpsApi } from '@/api/team-ops'
 import { useAuthStore } from '@/stores/auth'
 
 const route = useRoute()
@@ -289,6 +304,53 @@ const comments = ref<IssueComment[]>([])
 const newCommentBody = ref('')
 const addingComment = ref(false)
 const attachments = ref<IssueAttachment[]>([])
+
+// 唤醒规则（M2.5，issue 详情内维护）
+const WAKEUP_KINDS = [
+  { value: 'comment', label: '评论' },
+  { value: 'time_once', label: '时间·一次性' },
+  { value: 'time_periodic', label: '时间·周期' },
+  { value: 'field_change', label: '字段变化' },
+  { value: 'run_done', label: '运行结束' },
+  { value: 'subtasks_done', label: '子任务收齐' },
+  { value: 'mr_ci', label: 'MR CI/合并' },
+  { value: 'other_issue_status', label: '其它 issue 状态' },
+  { value: 'raw_event', label: '原始事件' },
+]
+const wakeups = ref<{ id: string; kind: string; condition: string; active: boolean; agentId: string | null }[]>([])
+const newWakeup = reactive({ kind: 'comment', condition: '{}' })
+const addingWakeup = ref(false)
+
+function wakeupKindLabel(kind: string) {
+  return WAKEUP_KINDS.find(k => k.value === kind)?.label ?? kind
+}
+
+async function handleAddWakeup() {
+  if (!detail.value) return
+  addingWakeup.value = true
+  try {
+    await teamOpsApi.createWakeup(detail.value.issue.projectId, detail.value.issue.id, {
+      kind: newWakeup.kind, condition: newWakeup.condition,
+    })
+    newWakeup.condition = '{}'
+    await reloadChildrenAndRelations()
+    ElMessage.success('唤醒规则已添加')
+  } catch {
+    ElMessage.error('添加失败（如时间类需 at/intervalSeconds）')
+  } finally {
+    addingWakeup.value = false
+  }
+}
+
+async function handleDeleteWakeup(w: { id: string }) {
+  if (!detail.value) return
+  try {
+    await teamOpsApi.deleteWakeup(detail.value.issue.projectId, detail.value.issue.id, w.id)
+    await reloadChildrenAndRelations()
+  } catch {
+    ElMessage.error('删除失败')
+  }
+}
 const fileInput = ref<HTMLInputElement | null>(null)
 const uploading = ref(false)
 
@@ -454,6 +516,7 @@ async function reloadChildrenAndRelations() {
     relations.value = await issueApi.relations(pid, iid)
     comments.value = await issueApi.comments(pid, iid)
     attachments.value = await issueApi.attachments(pid, iid)
+    wakeups.value = await teamOpsApi.listWakeups(pid, iid)
   } catch {
     /* 面板加载失败不阻塞主详情 */
   }

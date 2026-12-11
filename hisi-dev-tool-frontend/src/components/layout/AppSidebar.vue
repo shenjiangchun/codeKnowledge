@@ -2,7 +2,7 @@
 import {
   Document, Folder, Shop, DataAnalysis, Setting, Cpu, MagicStick, Connection,
   User, Tools, ChatDotRound, HomeFilled, TrendCharts, Files, EditPen, Collection,
-  DataLine, Message,
+  DataLine, Message, Timer,
 } from '@element-plus/icons-vue'
 import { useRoute } from 'vue-router'
 import { computed } from 'vue'
@@ -15,6 +15,8 @@ import { useShell } from '@/composables/useShell'
 type MenuKey = 'log-analysis' | 'project-management' | 'prompt-config' | 'glossary' | 'skill-market'
   | 'kg-skills-kit' | 'knowledge-graph' | 'architecture-diagnosis' | 'settings' | 'apm-debug'
   | 'ram' | 'ram-demand' | 'ram-status' | 'ram-chat' | 'merge-analysis' | 'workbench'
+  | 'runtimes' | 'sessions' | 'usage' | 'schedules' | 'plugins' | 'team-skills'
+  | 'squads' | 'docs' | 'seats' | 'workspaces' | 'webhooks'
 
 interface MenuItem {
   index: string
@@ -32,6 +34,8 @@ const baseGroups: { label: string; items: MenuItem[] }[] = [
       { index: '/team/debt-board', title: '技术债看板', icon: DataLine, menuKey: 'workbench' },
       { index: '/team/inbox', title: '收件箱', icon: Message, menuKey: 'workbench' },
       { index: '/team/agents', title: '智能体', icon: User, menuKey: 'workbench' },
+      { index: '/team/sessions', title: '会话', icon: ChatDotRound, menuKey: 'sessions' },
+      { index: '/team/usage', title: '用量', icon: TrendCharts, menuKey: 'usage' },
       { index: '/ram/chat', title: 'Agent 会话', icon: ChatDotRound, menuKey: 'ram-chat' },
     ],
   },
@@ -62,7 +66,16 @@ const baseGroups: { label: string; items: MenuItem[] }[] = [
     items: [
       { index: '/project', title: '项目管理', icon: Folder, menuKey: 'project-management' },
       { index: '/admin/projects', title: '项目接入', icon: Folder, menuKey: 'project-management' },
+      { index: '/team/runtimes', title: '运行时', icon: Cpu, menuKey: 'runtimes' },
+      { index: '/team/schedules', title: '定时自动化', icon: Timer, menuKey: 'schedules' },
+      { index: '/team/squads', title: '小队', icon: User, menuKey: 'squads' },
+      { index: '/team/docs', title: '协作文档', icon: Document, menuKey: 'docs' },
+      { index: '/team/workspaces', title: '工作区', icon: Folder, menuKey: 'workspaces' },
+      { index: '/team/webhooks', title: 'Webhook', icon: DataLine, menuKey: 'webhooks' },
+      { index: '/team/seats', title: '席位', icon: Setting, menuKey: 'seats' },
       { index: '/skill-market', title: '技能市场', icon: Shop, menuKey: 'skill-market' },
+      { index: '/team/skills', title: '技能库', icon: Shop, menuKey: 'team-skills' },
+      { index: '/team/plugins', title: '插件', icon: MagicStick, menuKey: 'plugins' },
       { index: '/kg-skills-kit', title: 'KG 套件', icon: Tools, menuKey: 'kg-skills-kit' },
       { index: '/prompt-config', title: '提示词', icon: EditPen, menuKey: 'prompt-config' },
       { index: '/glossary', title: '术语', icon: Collection, menuKey: 'glossary' },

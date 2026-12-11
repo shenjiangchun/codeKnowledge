@@ -67,6 +67,18 @@ export const useAppStore = defineStore('app', () => {
     'settings': true,
     'apm-debug': true,
     'workbench': true, // 首页工作台：聚合所有项目的日志与架构待办
+    // v7.0 会话页补齐批次：全部登录可用（页面内按角色自裁决）
+    'runtimes': true,
+    'sessions': true,
+    'usage': true,
+    'schedules': true,
+    'plugins': true,
+    'team-skills': true,
+    'squads': true,
+    'docs': true,
+    'seats': true,
+    'workspaces': true,
+    'webhooks': true,
   }))
 
   // Actions
