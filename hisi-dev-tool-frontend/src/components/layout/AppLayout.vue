@@ -4,9 +4,13 @@ import { useRoute } from 'vue-router'
 import AppHeader from './AppHeader.vue'
 import AppSidebar from './AppSidebar.vue'
 import { useAuthStore } from '@/stores/auth'
+import { useShell } from '@/composables/useShell'
+import { useSelectEscape } from '@/composables/useSelectEscape'
 
 const authStore = useAuthStore()
 onMounted(() => authStore.init())
+// 对话框/抽屉里用过下拉之后，Esc 仍然关得掉（Element Plus 的 el-select 会吞掉 Esc）
+useSelectEscape()
 
 const route = useRoute()
 // 图谱类整宽页面由路由 meta.fullBleed 逃生，不走 1320px 内容上限
@@ -14,8 +18,13 @@ const fullBleed = computed(() => Boolean(route.meta.fullBleed))
 
 // v7.0 M5.1：移动端侧栏抽屉（≤720px 覆盖式展开，路由切换自动收起）
 const mobileOpen = ref(false)
+const { pendingCreate } = useShell()
 watch(() => route.fullPath, () => {
   mobileOpen.value = false
+  // 「落地即新建」只对目标页有效：用户改去了别的页面就把请求清掉，免得日后误弹新建对话框
+  if (pendingCreate.value && route.path !== pendingCreate.value) {
+    pendingCreate.value = null
+  }
 })
 </script>
 

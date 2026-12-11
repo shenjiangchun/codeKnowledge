@@ -24,7 +24,7 @@ const PAGES: Array<{ path: string; note?: string }> = [
   { path: '/glossary', note: '术语配置' },
   { path: '/prompt-config', note: '提示词配置' },
   { path: '/settings', note: '系统设置' },
-  { path: '/admin/users', note: '用户管理（管理员）' },
+  { path: '/admin/users', note: '成员账号（管理员）' },
   { path: '/fix/chat', note: '异常修复' },
 ]
 

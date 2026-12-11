@@ -1,9 +1,9 @@
 <template>
   <div class="user-management">
-    <div class="page-header">
-      <h2>用户管理</h2>
+    <TeamPageHeader title="成员账号"
+      description="在这里给同事建账号：可以设初始密码，也可以留空生成一次性邀请链接（7 天内有效，对方打开后自己设密码）。建完账号，再到「团队项目 → 成员管理」把人加进项目。">
       <el-button type="primary" @click="openCreateDialog">新建用户</el-button>
-    </div>
+    </TeamPageHeader>
 
     <el-table :data="users" v-loading="loading" border stripe>
       <el-table-column prop="id" label="ID" width="80" />
@@ -103,7 +103,12 @@ import { ref, reactive, onMounted } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { userApi, type CreateUserResult } from '@/api/user'
 import { teamApi, type TeamProject } from '@/api/team'
+import { useCreateHandoff } from '@/composables/useShell'
+import TeamPageHeader from '@/components/team/TeamPageHeader.vue'
 import type { UserInfo } from '@/types/api'
+
+// 命令面板 / 首页的「邀请成员」：落到本页即弹出建号对话框
+useCreateHandoff('/admin/users', openCreateDialog)
 
 const users = ref<UserInfo[]>([])
 const loading = ref(false)
@@ -264,22 +269,6 @@ onMounted(() => {
 </script>
 
 <style scoped>
-.user-management {
-  padding: 20px;
-}
-
-.page-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-bottom: 20px;
-}
-
-.page-header h2 {
-  margin: 0;
-  font-size: 18px;
-}
-
 .muted {
   color: var(--el-text-color-secondary);
   font-size: 12px;

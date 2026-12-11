@@ -1,8 +1,7 @@
 <template>
   <div class="debt-board">
-    <div class="page-header">
-      <h2>技术债看板</h2>
-    </div>
+    <TeamPageHeader title="技术债看板"
+      description="日志和架构分析发现的技术债汇总：余额、清零进度、近 7 天清零。看中哪条就「去派发」成 issue，交给人或智能体处理。" />
 
     <!-- KPI 头（沿用现有概览口径） -->
     <div class="kpi-row">
@@ -19,12 +18,12 @@
       <div class="kpi-card">
         <div class="kpi-label">近 7 天清零</div>
         <div class="kpi-value">{{ kpi.cleared7d }}</div>
-        <div class="kpi-sub">—</div>
+        <div class="kpi-sub">{{ Number(kpi.cleared7d) > 0 ? '团队在稳步推进' : '这周还没有清零记录' }}</div>
       </div>
       <div class="kpi-card">
         <div class="kpi-label">在途修复</div>
         <div class="kpi-value">{{ kpi.running }}</div>
-        <div class="kpi-sub">修复中 + 方案确认中</div>
+        <div class="kpi-sub">修复中 + 方案确认中 · 到「清零工作台」确认方案</div>
       </div>
     </div>
 
@@ -51,10 +50,15 @@
       </el-select>
     </div>
 
-    <el-table :data="debts" v-loading="loading" border stripe>
+    <el-table :data="debts" v-loading="loading" border stripe max-height="600" class="debt-table">
       <el-table-column prop="identifier" label="#" width="70" />
-      <el-table-column prop="title" label="标题" min-width="200" show-overflow-tooltip />
-      <el-table-column prop="evidenceSource" label="来源" width="110" />
+      <el-table-column prop="title" label="标题" min-width="220" show-overflow-tooltip />
+      <el-table-column label="项目" width="160" show-overflow-tooltip>
+        <template #default="{ row }">{{ projectName(row.projectId) }}</template>
+      </el-table-column>
+      <el-table-column label="来源" width="110">
+        <template #default="{ row }">{{ sourceLabel(row.evidenceSource) }}</template>
+      </el-table-column>
       <el-table-column label="严重度" width="90">
         <template #default="{ row }">
           <el-tag :type="severityTagType(row.evidenceSeverity)" size="small">{{ row.evidenceSeverity ?? 'P2' }}</el-tag>
@@ -66,11 +70,14 @@
         </template>
       </el-table-column>
       <el-table-column prop="evidenceRootCause" label="根因摘要" min-width="160" show-overflow-tooltip />
-      <el-table-column label="操作" width="130">
+      <el-table-column label="操作" width="130" fixed="right">
         <template #default="{ row }">
-          <el-button size="small" @click="goIssue(row)">去派发</el-button>
+          <el-button size="small" type="primary" plain @click="goIssue(row)">去派发</el-button>
         </template>
       </el-table-column>
+      <template #empty>
+        <el-empty :image-size="90" :description="kpi.total ? '没有符合筛选条件的技术债' : '还没有技术债——到「问题诊断 → 诊断报告」或「项目洞察 → 架构诊断」跑一次分析'" />
+      </template>
     </el-table>
   </div>
 </template>
@@ -80,9 +87,23 @@ import { ref, reactive, computed, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { debtApi, type DebtKpi } from '@/api/debt'
+import { useTeamStore } from '@/stores/team'
 import type { TeamIssue } from '@/api/issue'
+import TeamPageHeader from '@/components/team/TeamPageHeader.vue'
 
 const router = useRouter()
+const teamStore = useTeamStore()
+
+/** 项目 id → 名称（债务行只带 projectId，页面显示人能看懂的名字） */
+const projectNames = ref<Record<string, string>>({})
+function projectName(projectId: string) {
+  return projectNames.value[projectId] ?? (projectId ? projectId.slice(0, 8) + '…' : '—')
+}
+
+const SOURCE_LABEL: Record<string, string> = { log: '日志', arch_rule: '架构·规则', arch_ai: '架构·AI' }
+function sourceLabel(source: string | null | undefined) {
+  return (source && SOURCE_LABEL[source]) || source || '—'
+}
 
 const statuses = [
   { value: 'backlog', label: '待规划' },
@@ -126,8 +147,21 @@ async function loadBoard() {
   }
 }
 
+/**
+ * 去派发 = 切到这条技术债所在的团队项目，并在 Issues 页直接打开它的详情（在那里指派给人或智能体）。
+ * 走全站共享的「当前团队项目」+ 跨页打开请求，不带 ?project= 参数：
+ * 页面按 fullPath 缓存，带参数会多存一份实例。
+ * 这个项目当前用户看不到时（理论上不该出现）：不切项目，明说一声，别让人以为打开的是那条。
+ */
 function goIssue(issue: TeamIssue) {
-  router.push(`/team/issues?project=${issue.projectId}`)
+  if (teamStore.projects.some(p => p.id === issue.projectId)) {
+    teamStore.setCurrent(issue.projectId)
+    teamStore.requestOpenIssue(issue.id)
+    router.push('/team/issues')
+    return
+  }
+  ElMessage.warning(`这条技术债所在的团队项目（${projectName(issue.projectId)}）你看不到，没有切换项目`)
+  router.push('/team/issues')
 }
 
 function statusLabel(status: string) {
@@ -146,26 +180,16 @@ function severityTagType(severity: string | null): 'danger' | 'warning' | 'info'
   return map[severity ?? 'P2'] ?? 'info'
 }
 
-onMounted(() => {
+onMounted(async () => {
   loadKpi()
   loadBoard()
+  // 项目名称取自全站共享的团队项目清单（各页面共用同一次加载）
+  await teamStore.load()
+  projectNames.value = Object.fromEntries(teamStore.projects.map(p => [p.id, p.name]))
 })
 </script>
 
 <style scoped>
-.debt-board {
-  padding: 20px;
-}
-
-.page-header {
-  margin-bottom: 20px;
-}
-
-.page-header h2 {
-  margin: 0;
-  font-size: 18px;
-}
-
 .kpi-row {
   display: flex;
   gap: 12px;

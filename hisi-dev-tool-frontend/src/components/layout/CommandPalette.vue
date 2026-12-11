@@ -2,57 +2,75 @@
 import { computed, nextTick, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
+import { useShell } from '@/composables/useShell'
+import { HOME_ITEM, NAV_GROUPS } from './nav'
 
 /**
- * Ctrl+K 命令面板（V3 palette）：路由导航 + 常用新建入口。
- * ↑↓ 移动、Enter 跳转、Esc 关闭。全局快捷键监听在 AppHeader。
+ * Ctrl+K 命令面板（V3 palette）：跳转页面 + 常用「新建」入口。
+ * 导航项来自 ./nav.ts（与侧栏同一份模型，按分组展示、按角色过滤）；
+ * 搜索匹配 标题 / 路径 / 一句话说明。↑↓ 移动、Enter 跳转、Esc 关闭。
+ * 全局快捷键监听在 AppHeader。
  */
 const props = defineProps<{ modelValue: boolean }>()
 const emit = defineEmits<{ (e: 'update:modelValue', v: boolean): void }>()
 
 const router = useRouter()
 const authStore = useAuthStore()
+const { pendingCreate } = useShell()
 const query = ref('')
 const activeIndex = ref(0)
 
 interface PaletteEntry {
   title: string
+  /** 说明：跳转类是路径，动作类是一句话 */
   hint: string
   to: string
+  group: string
+  /** 额外可搜索的词（别名 / 说明） */
+  keywords?: string
 }
 
-const staticEntries: PaletteEntry[] = [
-  { title: '新建需求分析', hint: '/ram/new', to: '/ram/new' },
-  { title: '新建项目现状分析', hint: '/ram/status/new', to: '/ram/status/new' },
-  { title: '新建合入分析', hint: '/merge-analysis/new', to: '/merge-analysis/new' },
-  { title: '日志检索', hint: '/log-analysis', to: '/log-analysis' },
-]
+/** 「新建」类动作：带 ?new=1 深链，目标页落地即打开新建对话框 */
+const actionEntries = computed<PaletteEntry[]>(() => {
+  const actions: PaletteEntry[] = [
+    { title: '新建 Issue', hint: '团队任务 / 技术债', to: '/team/issues?new=1', group: '新建', keywords: 'issue 任务 工单 task' },
+    { title: '新建协作文档', hint: '团队共享文档', to: '/team/docs?new=1', group: '新建', keywords: 'doc 文档' },
+    { title: '新建小队', hint: '项目内的成员分组', to: '/team/squads?new=1', group: '新建', keywords: 'squad 小队' },
+    { title: '新建智能体', hint: 'agent 配置', to: '/team/agents?new=1', group: '新建', keywords: 'agent 智能体' },
+  ]
+  if (authStore.isAdmin) {
+    actions.push(
+      { title: '新建团队项目', hint: '团队项目注册', to: '/admin/projects?new=1', group: '新建', keywords: 'project 项目' },
+      { title: '邀请成员', hint: '建账号 / 发邀请链接', to: '/admin/users?new=1', group: '新建', keywords: '用户 user 成员 邀请' },
+      { title: '新建需求分析', hint: '需求影响分析', to: '/ram/new', group: '新建', keywords: 'ram 需求' },
+      { title: '新建项目现状分析', hint: '项目现状梳理', to: '/ram/status/new', group: '新建', keywords: 'ram status 现状' },
+      { title: '新建合入分析', hint: '合入影响面', to: '/merge-analysis/new', group: '新建', keywords: 'merge 合入' },
+    )
+  }
+  actions.push({ title: '日志检索', hint: '诊断报告', to: '/log-analysis', group: '新建', keywords: 'log 日志 诊断' })
+  return actions
+})
 
-const routeEntries = computed<PaletteEntry[]>(() => {
-  const seen = new Set<string>()
-  const out: PaletteEntry[] = []
-  for (const r of router.getRoutes()) {
-    const title = r.meta?.title as string | undefined
-    if (!title || seen.has(title)) continue
-    // 带路径参数的详情页(报告详情/RAM 草稿/Phase2/影响图谱…)需要具体 id 才能打开,
-    // 从面板直接跳会落到字面 :id 路由上报 404——这些只从各自的列表页进入,不进导航面板
-    if (r.path.includes(':')) continue
-    // Diff 预览 / 影响分析结果 同理:依赖上一步写入的状态,没有独立入口
-    if (r.path === '/merge-analysis/diff' || r.path === '/merge-analysis/result') continue
-    // 仅管理员的页面（发起分析等写入口，路由守卫 requiresAdmin）对成员不出现在面板里
-    if (!authStore.isAdmin && r.meta?.requiresAdmin) continue
-    seen.add(title)
-    out.push({ title, hint: r.path, to: r.path })
+const navEntries = computed<PaletteEntry[]>(() => {
+  const out: PaletteEntry[] = [{
+    title: HOME_ITEM.title, hint: HOME_ITEM.index, to: HOME_ITEM.index, group: '首页', keywords: HOME_ITEM.hint,
+  }]
+  for (const g of NAV_GROUPS) {
+    if (g.adminOnly && !authStore.isAdmin) continue
+    for (const item of g.items) {
+      // 仅管理员的页面对成员不出现在面板里
+      if (item.adminOnly && !authStore.isAdmin) continue
+      out.push({ title: item.title, hint: item.index, to: item.index, group: g.label, keywords: `${item.hint} ${g.label}` })
+    }
   }
   return out
 })
 
 const filtered = computed(() => {
-  // 固定入口里的「新建 …」与路由表里的同名页面指向同一地址，按 to 去重（固定入口在前），否则每项会出现两次
   const seen = new Set<string>()
   const all: PaletteEntry[] = []
-  for (const e of [...staticEntries, ...routeEntries.value]) {
-    // 固定入口里的「新建 …」指向仅管理员的页面，同样按角色过滤
+  for (const e of [...actionEntries.value, ...navEntries.value]) {
+    // 动作里的「新建 …」指向仅管理员的页面，按角色过滤
     if (!authStore.isAdmin && router.resolve(e.to).meta.requiresAdmin) continue
     if (seen.has(e.to)) continue
     seen.add(e.to)
@@ -60,7 +78,23 @@ const filtered = computed(() => {
   }
   const q = query.value.trim().toLowerCase()
   if (!q) return all
-  return all.filter(e => e.title.toLowerCase().includes(q) || e.hint.toLowerCase().includes(q))
+  return all.filter(e => (e.title + ' ' + e.hint + ' ' + (e.keywords ?? '')).toLowerCase().includes(q))
+})
+
+/** 无关键字时按分组分段展示（每段第一项前插一个组头） */
+type PaletteRow = { kind: 'head'; label: string } | { kind: 'item'; entry: PaletteEntry; index: number }
+
+const grouped = computed<PaletteRow[]>(() => {
+  const list: PaletteRow[] = []
+  let last = ''
+  filtered.value.forEach((entry, index) => {
+    if (entry.group !== last) {
+      list.push({ kind: 'head', label: entry.group })
+      last = entry.group
+    }
+    list.push({ kind: 'item', entry, index })
+  })
+  return list
 })
 
 const inputRef = ref<HTMLInputElement | null>(null)
@@ -85,8 +119,15 @@ function close() {
   emit('update:modelValue', false)
 }
 
+/** 「?new=1」的入口改为跨页请求（见 useShell.pendingCreate）：目标页落地即弹新建对话框，URL 保持干净 */
 function go(entry: PaletteEntry) {
   close()
+  const [path, query] = entry.to.split('?')
+  if (query === 'new=1') {
+    pendingCreate.value = path
+    router.push(path)
+    return
+  }
   router.push(entry.to)
 }
 
@@ -121,24 +162,27 @@ function onKeydown(e: KeyboardEvent) {
             ref="inputRef"
             v-model="query"
             type="text"
-            placeholder="搜索页面或输入命令…"
+            placeholder="搜索页面、功能，或输入「新建 …」"
             @keydown="onKeydown"
           />
           <kbd>Esc</kbd>
         </div>
-        <div class="palette-list">
-          <button
-            v-for="(entry, i) in filtered"
-            :key="entry.hint"
-            class="palette-item"
-            :class="{ active: i === activeIndex }"
-            type="button"
-            @mouseenter="activeIndex = i"
-            @click="go(entry)"
-          >
-            <span class="palette-title">{{ entry.title }}</span>
-            <span class="palette-hint">{{ entry.hint }}</span>
-          </button>
+        <div class="palette-list" role="listbox">
+          <template v-for="row in grouped" :key="row.kind === 'head' ? 'h:' + row.label : 'i:' + row.entry.to">
+            <div v-if="row.kind === 'head'" class="palette-head">{{ row.label }}</div>
+            <button
+              v-else
+              class="palette-item"
+              :class="{ active: row.index === activeIndex }"
+              type="button"
+              :title="row.entry.keywords"
+              @mouseenter="activeIndex = row.index"
+              @click="go(row.entry)"
+            >
+              <span class="palette-title">{{ row.entry.title }}</span>
+              <span class="palette-hint">{{ row.entry.hint }}</span>
+            </button>
+          </template>
           <div v-if="filtered.length === 0" class="palette-empty">无匹配结果</div>
         </div>
       </div>
@@ -206,10 +250,18 @@ function onKeydown(e: KeyboardEvent) {
 }
 
 .palette-list {
-  max-height: 340px;
+  max-height: 440px;
   overflow-y: auto;
   padding: 6px;
   scrollbar-width: thin;
+}
+
+.palette-head {
+  padding: 8px 10px 4px;
+  font-size: var(--fs-12);
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  color: var(--color-text-muted);
 }
 
 .palette-item {

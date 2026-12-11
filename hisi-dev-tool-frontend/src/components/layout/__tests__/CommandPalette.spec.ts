@@ -5,19 +5,19 @@ import { createMemoryHistory, createRouter } from 'vue-router'
 import CommandPalette from '../CommandPalette.vue'
 import { useAuthStore } from '@/stores/auth'
 
-// 与真实路由表同构的最小子集：三条「新建 …」页面既在固定入口里，也在路由表里
+// 与真实路由表同构的最小子集：三条仅管理员的「新建 …」页面带 requiresAdmin
 const Blank = { template: '<div />' }
 
 async function mountPalette(role: 'ADMIN' | 'MEMBER'): Promise<{ wrapper: VueWrapper; pinia: Pinia }> {
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [
-      { path: '/workbench', component: Blank, meta: { title: '工作台' } },
+      { path: '/workbench', component: Blank, meta: { title: '清零工作台' } },
       { path: '/log-analysis', component: Blank, meta: { title: '日志分析' } },
       { path: '/ram/new', component: Blank, meta: { title: '新建需求分析', requiresAdmin: true } },
       { path: '/ram/status/new', component: Blank, meta: { title: '新建项目现状分析', requiresAdmin: true } },
       { path: '/merge-analysis/new', component: Blank, meta: { title: '新建合入分析', requiresAdmin: true } },
-      { path: '/admin/users', component: Blank, meta: { title: '用户管理', requiresAdmin: true } },
+      { path: '/admin/users', component: Blank, meta: { title: '成员账号', requiresAdmin: true } },
       { path: '/ram/draft/:sid', component: Blank, meta: { title: '需求分析草稿' } },
     ],
   })
@@ -33,30 +33,59 @@ async function mountPalette(role: 'ADMIN' | 'MEMBER'): Promise<{ wrapper: VueWra
 }
 
 const titles = (wrapper: VueWrapper) => wrapper.findAll('.palette-title').map((n) => n.text())
+const heads = (wrapper: VueWrapper) => wrapper.findAll('.palette-head').map((n) => n.text())
 
 describe('CommandPalette', () => {
   afterEach(() => {
     localStorage.clear()
   })
 
-  it('固定入口与路由表里的同名页面只出现一次（回归：「新建 …」各出现两次）', async () => {
+  it('「新建」动作在前、导航项在后；每项只出现一次；带路径参数的详情页不进面板', async () => {
     const { wrapper } = await mountPalette('ADMIN')
     const list = titles(wrapper)
-    expect(list.filter((t) => t === '新建需求分析')).toHaveLength(1)
-    expect(list.filter((t) => t === '新建项目现状分析')).toHaveLength(1)
-    expect(list.filter((t) => t === '新建合入分析')).toHaveLength(1)
-    // 固定入口排在路由项前面；带路径参数的详情页不进面板
-    expect(list.slice(0, 4)).toEqual(['新建需求分析', '新建项目现状分析', '新建合入分析', '日志检索'])
+    // 回归：「新建 …」曾在固定入口和路由表里各出现一次
+    for (const name of ['新建需求分析', '新建项目现状分析', '新建合入分析', '日志检索']) {
+      expect(list.filter((t) => t === name)).toHaveLength(1)
+    }
+    expect(list.slice(0, 10)).toEqual([
+      '新建 Issue', '新建协作文档', '新建小队', '新建智能体', '新建团队项目', '邀请成员',
+      '新建需求分析', '新建项目现状分析', '新建合入分析', '日志检索',
+    ])
+    expect(new Set(list).size).toBe(list.length)
     expect(list).not.toContain('需求分析草稿')
     wrapper.unmount()
   })
 
-  it('成员：仅管理员的页面与「新建 …」入口都不出现', async () => {
+  it('无关键字时按分组分段（新建 / 首页 / 协作 …），与侧栏同一套分组', async () => {
+    const { wrapper } = await mountPalette('ADMIN')
+    expect(heads(wrapper)).toEqual([
+      '新建', '首页', '协作', '智能体与自动化', '技术债', '项目洞察', '问题诊断', '变更评估', '知识与技能', '管理后台',
+    ])
+    wrapper.unmount()
+  })
+
+  it('成员：仅管理员的动作与页面都不出现；成员级的「新建 Issue」保留', async () => {
     const { wrapper } = await mountPalette('MEMBER')
     const list = titles(wrapper)
-    expect(list.filter((t) => /^新建/.test(t))).toEqual([])
-    expect(list).not.toContain('用户管理')
-    expect(list).toContain('工作台')
+    for (const adminOnly of [
+      '新建需求分析', '新建项目现状分析', '新建合入分析', '新建团队项目', '邀请成员',
+      '成员账号', '席位配额', '工作区', '插件', 'Webhook', '用量看板', '系统设置', '定时自动化',
+    ]) {
+      expect(list).not.toContain(adminOnly)
+    }
+    expect(list).toContain('新建 Issue')
+    expect(list).toContain('清零工作台')
+    expect(heads(wrapper)).not.toContain('管理后台')
+    wrapper.unmount()
+  })
+
+  it('「?new=1」的入口把请求交给目标页（pendingCreate），URL 不带查询参数', async () => {
+    const { wrapper, pinia } = await mountPalette('ADMIN')
+    await wrapper.findAll('.palette-item').find((n) => n.text().includes('新建 Issue'))!.trigger('click')
+    const shell = await import('@/composables/useShell')
+    expect(shell.pendingCreate.value).toBe('/team/issues')
+    shell.pendingCreate.value = null
+    expect(pinia).toBeDefined()
     wrapper.unmount()
   })
 })

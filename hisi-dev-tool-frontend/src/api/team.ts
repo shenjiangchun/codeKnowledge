@@ -52,5 +52,10 @@ export const teamApi = {
   /** 调用者在该项目中的成员身份（非成员 → null）。 */
   myMembership(projectId: string): Promise<TeamMember | null> {
     return request.get(`/team/projects/${projectId}/me`)
+  },
+
+  /** 调用者在所有项目里的成员身份：列表页用一次请求带回，不必逐个项目查。 */
+  listMyMemberships(): Promise<TeamMember[]> {
+    return request.get('/team/projects/memberships')
   }
 }

@@ -13,7 +13,7 @@
           <el-dropdown-menu>
             <el-dropdown-item v-if="authStore.isAdmin" @click="goUserManagement">
               <el-icon><User /></el-icon>
-              用户管理
+              成员账号
             </el-dropdown-item>
             <el-dropdown-item divided @click="handleLogout">
               <el-icon><SwitchButton /></el-icon>

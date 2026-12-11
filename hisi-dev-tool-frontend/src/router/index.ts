@@ -4,8 +4,15 @@ import { useAppStore } from '@/stores/app'
 
 const routes: RouteRecordRaw[] = [
   {
+    // 登录后的落地页是「首页总览」（上手清单 / 我的工作 / 能力入口），不再是技术债清零表
     path: '/',
-    redirect: '/workbench'
+    redirect: '/home'
+  },
+  {
+    path: '/home',
+    name: 'Home',
+    component: () => import('@/views/team/HomeView.vue'),
+    meta: { title: '首页' }
   },
   {
     // 邀请激活（匿名可达，v7.0 M1 邀请制）：?token= 一次性令牌
@@ -18,7 +25,7 @@ const routes: RouteRecordRaw[] = [
     path: '/workbench',
     name: 'Workbench',
     component: () => import('@/views/workbench/WorkbenchView.vue'),
-    meta: { title: '工作台' }
+    meta: { title: '清零工作台' }
   },
   {
     path: '/apm-debug',
@@ -96,7 +103,7 @@ const routes: RouteRecordRaw[] = [
     name: 'Project',
     component: () => import('@/views/project/ProjectList.vue'),
     meta: {
-      title: '项目管理'
+      title: '分析项目'
     }
   },
   {
@@ -225,7 +232,7 @@ const routes: RouteRecordRaw[] = [
     name: 'UserManagement',
     component: () => import('@/views/admin/UserManagement.vue'),
     meta: {
-      title: '用户管理',
+      title: '成员账号',
       requiresAdmin: true
     }
   },
@@ -235,7 +242,7 @@ const routes: RouteRecordRaw[] = [
     name: 'TeamProjects',
     component: () => import('@/views/admin/TeamProjects.vue'),
     meta: {
-      title: '项目接入'
+      title: '团队项目'
     }
   },
   {
@@ -286,14 +293,14 @@ const routes: RouteRecordRaw[] = [
     path: '/team/sessions',
     name: 'Sessions',
     component: () => import('@/views/team/SessionsView.vue'),
-    meta: { title: '会话' }
+    meta: { title: '任务会话' }
   },
   {
     // 用量看板（v7.0 M2.4/M4.3 补齐）：summary + 按天趋势
     path: '/team/usage',
     name: 'Usage',
     component: () => import('@/views/team/UsageView.vue'),
-    meta: { title: '用量' }
+    meta: { title: '用量看板' }
   },
   {
     // 定时自动化（v7.0 M2.5 补齐）

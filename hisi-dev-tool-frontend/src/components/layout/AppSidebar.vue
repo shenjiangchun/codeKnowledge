@@ -1,139 +1,136 @@
 <script setup lang="ts">
-import {
-  Document, Folder, Shop, DataAnalysis, Setting, Cpu, MagicStick, Connection,
-  User, Tools, ChatDotRound, HomeFilled, TrendCharts, Files, EditPen, Collection,
-  DataLine, Message, Timer,
-} from '@element-plus/icons-vue'
+import { computed, onActivated, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
-import { computed } from 'vue'
-import type { Component } from 'vue'
+import { ElMessage } from 'element-plus'
+import { ArrowRight } from '@element-plus/icons-vue'
+import { HOME_ITEM, NAV_GROUPS, groupKeyOf, isItemActive, type NavGroup, type NavItem } from './nav'
+import TeamProjectSwitch from './TeamProjectSwitch.vue'
 import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
+import { inboxApi } from '@/api/inbox'
 import { useShell } from '@/composables/useShell'
 
-// 菜单 key 与 availableMenus 对齐（stores/app.ts）
-type MenuKey = 'log-analysis' | 'project-management' | 'prompt-config' | 'glossary' | 'skill-market'
-  | 'kg-skills-kit' | 'knowledge-graph' | 'architecture-diagnosis' | 'settings' | 'apm-debug'
-  | 'ram' | 'ram-demand' | 'ram-status' | 'ram-chat' | 'merge-analysis' | 'workbench'
-  | 'runtimes' | 'sessions' | 'usage' | 'schedules' | 'plugins' | 'team-skills'
-  | 'squads' | 'docs' | 'seats' | 'workspaces' | 'webhooks'
-
-interface MenuItem {
-  index: string
-  title: string
-  icon: Component
-  menuKey: MenuKey
-}
-
-/** V3 五导航组：工作台 / 项目洞察 / 问题诊断 / 变更评估 / 平台管理 */
-const baseGroups: { label: string; items: MenuItem[] }[] = [
-  {
-    label: '工作台',
-    items: [
-      { index: '/workbench', title: '工作台', icon: HomeFilled, menuKey: 'workbench' },
-      { index: '/team/debt-board', title: '技术债看板', icon: DataLine, menuKey: 'workbench' },
-      { index: '/team/inbox', title: '收件箱', icon: Message, menuKey: 'workbench' },
-      { index: '/team/agents', title: '智能体', icon: User, menuKey: 'workbench' },
-      { index: '/team/sessions', title: '会话', icon: ChatDotRound, menuKey: 'sessions' },
-      { index: '/team/usage', title: '用量', icon: TrendCharts, menuKey: 'usage' },
-      { index: '/ram/chat', title: 'Agent 会话', icon: ChatDotRound, menuKey: 'ram-chat' },
-    ],
-  },
-  {
-    label: '项目洞察',
-    items: [
-      { index: '/ram/status', title: '项目现状', icon: TrendCharts, menuKey: 'ram-status' },
-      { index: '/architecture', title: '架构诊断', icon: Connection, menuKey: 'architecture-diagnosis' },
-      { index: '/knowledge-graph', title: '代码图谱', icon: DataAnalysis, menuKey: 'knowledge-graph' },
-    ],
-  },
-  {
-    label: '问题诊断',
-    items: [
-      { index: '/log-analysis', title: '诊断报告', icon: Document, menuKey: 'log-analysis' },
-      { index: '/apm-debug', title: 'APM 调试', icon: Cpu, menuKey: 'apm-debug' },
-    ],
-  },
-  {
-    label: '变更评估',
-    items: [
-      { index: '/ram', title: '需求分析', icon: MagicStick, menuKey: 'ram-demand' },
-      { index: '/merge-analysis', title: '合入分析', icon: Files, menuKey: 'merge-analysis' },
-    ],
-  },
-  {
-    label: '平台管理',
-    items: [
-      { index: '/project', title: '项目管理', icon: Folder, menuKey: 'project-management' },
-      { index: '/admin/projects', title: '项目接入', icon: Folder, menuKey: 'project-management' },
-      { index: '/team/runtimes', title: '运行时', icon: Cpu, menuKey: 'runtimes' },
-      { index: '/team/schedules', title: '定时自动化', icon: Timer, menuKey: 'schedules' },
-      { index: '/team/squads', title: '小队', icon: User, menuKey: 'squads' },
-      { index: '/team/docs', title: '协作文档', icon: Document, menuKey: 'docs' },
-      { index: '/team/workspaces', title: '工作区', icon: Folder, menuKey: 'workspaces' },
-      { index: '/team/webhooks', title: 'Webhook', icon: DataLine, menuKey: 'webhooks' },
-      { index: '/team/seats', title: '席位', icon: Setting, menuKey: 'seats' },
-      { index: '/skill-market', title: '技能市场', icon: Shop, menuKey: 'skill-market' },
-      { index: '/team/skills', title: '技能库', icon: Shop, menuKey: 'team-skills' },
-      { index: '/team/plugins', title: '插件', icon: MagicStick, menuKey: 'plugins' },
-      { index: '/kg-skills-kit', title: 'KG 套件', icon: Tools, menuKey: 'kg-skills-kit' },
-      { index: '/prompt-config', title: '提示词', icon: EditPen, menuKey: 'prompt-config' },
-      { index: '/glossary', title: '术语', icon: Collection, menuKey: 'glossary' },
-      { index: '/settings', title: '设置', icon: Setting, menuKey: 'settings' },
-    ],
-  },
-]
+/**
+ * 侧栏（v7.0 体验补全：两级可折叠）。
+ * 结构 = 品牌 / 团队项目切换器 / 首页 / 9 个分组（点开才看二级）。
+ * 导航模型在 ./nav.ts，与命令面板共用；角色感知：仅管理员的分组/项对成员不渲染。
+ * 收起态（手动或 ≤1024px）是图标轨：点分组图标弹出该组的二级。
+ */
+const props = defineProps<{ mobileOpen?: boolean }>()
+const emit = defineEmits<{ (e: 'close'): void }>()
 
 const route = useRoute()
 const appStore = useAppStore()
 const authStore = useAuthStore()
-// 顶层解构:模板里 railCollapsed 才会被自动解包(嵌套在 shell 对象里不会,曾导致恒真恒收起)
-const { railCollapsed } = useShell()
+// 顶层解构:模板里这些 ref 才会被自动解包
+const { railCollapsed, railNarrow, projectOpen, navOpen, toggleNavGroup } = useShell()
 
-// v7.0 M5.1：移动端抽屉（≤720px 覆盖式展开；点击遮罩关闭）
-defineProps<{ mobileOpen?: boolean }>()
-const emit = defineEmits<{ (e: 'close'): void }>()
+// 窄屏判定走 JS 而不是纯 CSS：两级导航在图标轨下要换一种渲染（弹出层），模板得知道当前是不是收起态
+let media: MediaQueryList | null = null
+function onMediaChange(e: MediaQueryListEvent) {
+  railNarrow.value = e.matches
+}
 
-/** 不可用菜单保留可见但禁用（提示先选项目），管理员在平台管理组拼接用户管理 */
-const groups = computed(() => {
-  const gs = baseGroups.map(g => ({
-    label: g.label,
-    items: g.items.map(item => ({
-      ...item,
-      disabled: !appStore.availableMenus[item.menuKey],
-    })),
-  }))
-  if (authStore.isAdmin) {
-    gs[gs.length - 1].items.push({
-      index: '/admin/users',
-      title: '用户管理',
-      icon: User,
-      menuKey: 'settings' as MenuKey,
-      disabled: false,
-    })
+/** 折叠态 = 手动收起或窄屏；移动端抽屉拉开时始终全宽全标签 */
+const collapsed = computed(() => (railCollapsed.value || railNarrow.value) && !props.mobileOpen)
+
+const groups = computed(() => NAV_GROUPS
+  .filter(g => !g.adminOnly || authStore.isAdmin)
+  .map(g => ({ ...g, items: g.items.filter(i => !i.adminOnly || authStore.isAdmin) })))
+
+function isDisabled(item: NavItem) {
+  return !appStore.availableMenus[item.menuKey]
+}
+
+function isOpen(group: NavGroup) {
+  return navOpen.value.has(group.key)
+}
+
+function isActiveGroup(group: NavGroup) {
+  return group.items.some(i => isItemActive(i, route.path))
+}
+
+// ── 图标轨下的分组弹出层 ──
+// 必须声明在下面 immediate 的路由 watch 之前：watch 在 setup 期同步执行回调
+const flyout = ref<{ key: string; top: number } | null>(null)
+const flyoutGroup = computed(() => groups.value.find(g => g.key === flyout.value?.key) ?? null)
+function closeFlyout() {
+  flyout.value = null
+}
+function onFlyoutKeydown(e: KeyboardEvent) {
+  if (e.key === 'Escape') closeFlyout()
+}
+
+// 当前路由所在的分组自动展开（只开不关，用户手动展开的其它分组保持）
+watch(() => route.path, (path) => {
+  const key = groupKeyOf(path)
+  if (key && !navOpen.value.has(key)) toggleNavGroup(key, true)
+  closeFlyout()
+}, { immediate: true })
+
+function onGroupClick(e: MouseEvent, group: NavGroup) {
+  if (collapsed.value) {
+    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect()
+    flyout.value = {
+      key: group.key,
+      top: Math.max(8, Math.min(Math.round(rect.top), window.innerHeight - 220)),
+    }
+    return
   }
-  return gs
+  toggleNavGroup(group.key)
+}
+
+/** 置灰项 = 还没选分析项目：点它打开顶栏「在看项目」抽屉并说明原因，而不是毫无反应 */
+function onNavClick(e: MouseEvent, item: NavItem) {
+  closeFlyout()
+  if (isDisabled(item)) {
+    e.preventDefault()
+    ElMessage.info('这个页面需要先勾选要分析的代码仓库')
+    projectOpen.value = true
+    return
+  }
+  emit('close')
+}
+
+// ── 收件箱未读角标 ──
+const unread = ref(0)
+let unreadTimer: ReturnType<typeof setInterval> | null = null
+async function refreshUnread() {
+  if (!authStore.isLoggedIn) {
+    unread.value = 0
+    return
+  }
+  try {
+    const res = await inboxApi.unreadCount()
+    unread.value = Number(res?.unread ?? 0) || 0
+  } catch {
+    /* 后端不可用时静默，下个周期重试 */
+  }
+}
+watch(() => route.fullPath, () => {
+  if (authStore.isLoggedIn) refreshUnread()
 })
 
-function isActive(item: MenuItem): boolean {
-  // /ram 家族有 5 个页面分属 3 个导航项(/ram/chat=Agent 会话、/ram/status*=项目现状、其余=需求分析),
-  // 单纯 startsWith('/ram') 会让它们同时高亮;更具体的路径优先匹配,再退回前缀匹配
-  const p = route.path
-  if (item.index === '/ram') {
-    return p === '/ram' || p.startsWith('/ram/new') || p.startsWith('/ram/draft') || p.startsWith('/ram/graph') || p.startsWith('/ram/phase2')
-  }
-  if (item.index === '/ram/status') {
-    return p.startsWith('/ram/status')
-  }
-  if (item.index === '/ram/chat') {
-    return p.startsWith('/ram/chat')
-  }
-  return p.startsWith(item.index) || p === item.index
-}
+onMounted(() => {
+  media = window.matchMedia('(max-width: 1024px)')
+  railNarrow.value = media.matches
+  media.addEventListener('change', onMediaChange)
+  window.addEventListener('keydown', onFlyoutKeydown)
+  refreshUnread()
+  unreadTimer = setInterval(refreshUnread, 60_000)
+})
+onActivated(() => {
+  if (authStore.isLoggedIn) refreshUnread()
+})
+onUnmounted(() => {
+  media?.removeEventListener('change', onMediaChange)
+  window.removeEventListener('keydown', onFlyoutKeydown)
+  if (unreadTimer) clearInterval(unreadTimer)
+})
 </script>
 
 <template>
-  <aside class="app-sidebar" :class="{ collapsed: railCollapsed, 'mobile-open': mobileOpen }">
+  <aside class="app-sidebar" :class="{ collapsed, 'mobile-open': mobileOpen }">
     <div class="sidebar-brand">
       <span class="brand-glyph" aria-hidden="true">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -144,24 +141,84 @@ function isActive(item: MenuItem): boolean {
       </span>
       <span class="brand-name">HiSi DevTool</span>
     </div>
-    <nav class="sidebar-nav">
-      <template v-for="group in groups" :key="group.label">
-        <div class="nav-group-label">{{ group.label }}</div>
-        <router-link
-          v-for="item in group.items"
-          :key="item.index"
-          :to="item.index"
-          class="nav-item"
-          :class="{ active: isActive(item), disabled: item.disabled }"
-          :tabindex="item.disabled ? -1 : 0"
-          @click.prevent="item.disabled ? undefined : undefined"
+
+    <TeamProjectSwitch v-if="!collapsed" />
+
+    <nav class="sidebar-nav" aria-label="主导航">
+      <router-link
+        :to="HOME_ITEM.index"
+        class="nav-item nav-home"
+        :class="{ active: isItemActive(HOME_ITEM, route.path) }"
+        :title="collapsed ? HOME_ITEM.title : HOME_ITEM.hint"
+        @click="emit('close')"
+      >
+        <el-icon><component :is="HOME_ITEM.icon" /></el-icon>
+        <span class="grow">{{ HOME_ITEM.title }}</span>
+      </router-link>
+
+      <template v-for="group in groups" :key="group.key">
+        <button
+          type="button"
+          class="nav-group"
+          :class="{ open: isOpen(group), 'has-active': isActiveGroup(group) }"
+          :data-group="group.key"
+          :aria-expanded="isOpen(group)"
+          :title="collapsed ? group.label : undefined"
+          @click="onGroupClick($event, group)"
         >
-          <el-icon><component :is="item.icon" /></el-icon>
-          <span class="grow">{{ item.title }}</span>
-        </router-link>
+          <el-icon><component :is="group.icon" /></el-icon>
+          <span class="grow">{{ group.label }}</span>
+          <el-icon class="chev" aria-hidden="true"><ArrowRight /></el-icon>
+        </button>
+
+        <template v-if="!collapsed && isOpen(group)">
+          <router-link
+            v-for="item in group.items"
+            :key="item.index"
+            :to="item.index"
+            class="nav-item nav-sub"
+            :class="{ active: isItemActive(item, route.path), disabled: isDisabled(item) }"
+            :aria-disabled="isDisabled(item) ? 'true' : undefined"
+            :aria-current="isItemActive(item, route.path) ? 'page' : undefined"
+            :title="isDisabled(item) ? '需先在顶栏勾选要分析的项目——点击去勾选' : item.hint"
+            @click="onNavClick($event, item)"
+          >
+            <span class="sub-dot" aria-hidden="true"></span>
+            <span class="grow">{{ item.title }}</span>
+            <span v-if="item.index === '/team/inbox' && unread > 0" class="nav-badge" :title="`${unread} 条未读`">
+              {{ unread > 99 ? '99+' : unread }}
+            </span>
+          </router-link>
+        </template>
       </template>
     </nav>
   </aside>
+
+  <!-- 图标轨（收起态）下点分组图标：弹出该组的二级 -->
+  <Teleport to="body">
+    <template v-if="flyout && flyoutGroup">
+      <div class="nav-flyout-backdrop" @click="closeFlyout" @contextmenu.prevent></div>
+      <div class="nav-flyout" :style="{ top: flyout.top + 'px' }" role="menu" :aria-label="flyoutGroup.label">
+        <div class="nav-flyout-title">{{ flyoutGroup.label }}</div>
+        <router-link
+          v-for="item in flyoutGroup.items"
+          :key="item.index"
+          :to="item.index"
+          class="nav-item nav-flyout-item"
+          :class="{ active: isItemActive(item, route.path), disabled: isDisabled(item) }"
+          role="menuitem"
+          :title="isDisabled(item) ? '需先在顶栏勾选要分析的项目——点击去勾选' : item.hint"
+          @click="onNavClick($event, item)"
+        >
+          <span class="grow">{{ item.title }}</span>
+          <span v-if="item.index === '/team/inbox' && unread > 0" class="nav-badge">
+            {{ unread > 99 ? '99+' : unread }}
+          </span>
+        </router-link>
+      </div>
+    </template>
+  </Teleport>
+
   <div v-if="mobileOpen" class="sidebar-backdrop" aria-hidden="true" @click="emit('close')" />
 </template>
 
@@ -177,41 +234,6 @@ function isActive(item: MenuItem): boolean {
   transition: width var(--dur) ease;
 }
 
-/* v7.0 M5.1：移动端（≤720px）侧栏改为覆盖式抽屉 */
-.sidebar-backdrop {
-  display: none;
-}
-
-@media (max-width: 720px) {
-  .app-sidebar {
-    position: fixed;
-    top: 0;
-    left: 0;
-    height: 100vh;
-    width: var(--rail-w);
-    z-index: 1200;
-    transform: translateX(-100%);
-    transition: transform var(--dur) ease;
-  }
-
-  /* 抽屉展开时始终全宽（收起态只属于桌面） */
-  .app-sidebar.collapsed {
-    width: var(--rail-w);
-  }
-
-  .app-sidebar.mobile-open {
-    transform: translateX(0);
-  }
-
-  .sidebar-backdrop {
-    display: block;
-    position: fixed;
-    inset: 0;
-    background: rgba(0, 0, 0, 0.4);
-    z-index: 1199;
-  }
-}
-
 /* ── 品牌区 ── */
 .sidebar-brand {
   height: var(--topbar-h);
@@ -219,7 +241,6 @@ function isActive(item: MenuItem): boolean {
   align-items: center;
   gap: 10px;
   padding: 0 12px 0 16px;
-  border-bottom: 1px solid var(--color-border);
   flex-shrink: 0;
 }
 
@@ -251,17 +272,8 @@ function isActive(item: MenuItem): boolean {
 .sidebar-nav {
   flex: 1;
   overflow-y: auto;
-  padding: 10px 8px;
+  padding: 6px 8px 12px;
   scrollbar-width: thin;
-}
-
-.nav-group-label {
-  padding: 14px 10px 6px;
-  font-size: var(--fs-12);
-  font-weight: 600;
-  letter-spacing: 0.05em;
-  color: var(--color-text-muted);
-  white-space: nowrap;
 }
 
 .nav-item {
@@ -296,13 +308,13 @@ function isActive(item: MenuItem): boolean {
   color: var(--color-accent-hover);
 }
 
+/* 置灰 = 还没选分析项目：仍可点（点了打开勾选抽屉），只是降透明度并给出提示 */
 .nav-item.disabled {
-  opacity: 0.4;
-  pointer-events: none;
-  cursor: not-allowed;
+  opacity: 0.45;
 }
 
-.nav-item:focus-visible {
+.nav-item:focus-visible,
+.nav-group:focus-visible {
   outline: 2px solid var(--color-accent);
   outline-offset: -2px;
 }
@@ -321,62 +333,190 @@ function isActive(item: MenuItem): boolean {
   text-overflow: ellipsis;
 }
 
-/* ── 收起态（手动开关或 ≤1024px 自动） ── */
+/* 一级分组头 */
+.nav-group {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  height: 36px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  font: inherit;
+  font-size: var(--fs-14);
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  color: var(--color-text-primary);
+  text-align: left;
+  cursor: pointer;
+  margin: 1px 0;
+  transition: background-color var(--dur), color var(--dur);
+}
+
+.nav-group:hover {
+  background: var(--color-surface-2);
+}
+
+.nav-group.has-active {
+  color: var(--color-accent-hover);
+}
+
+.nav-group.has-active > :deep(.el-icon) {
+  color: var(--color-accent-hover);
+}
+
+.nav-group :deep(.el-icon) {
+  flex-shrink: 0;
+  width: 16px;
+  height: 16px;
+  color: var(--color-icon);
+}
+
+.nav-group .chev {
+  width: 12px;
+  height: 12px;
+  transition: transform var(--dur);
+}
+
+.nav-group.open .chev {
+  transform: rotate(90deg);
+}
+
+/* 二级项：缩进 + 圆点 */
+.nav-sub {
+  height: 32px;
+  padding-left: 14px;
+  font-weight: 400;
+}
+
+.nav-sub.active {
+  font-weight: 600;
+}
+
+.sub-dot {
+  flex: none;
+  width: 5px;
+  height: 5px;
+  margin: 0 2px 0 12px;
+  border-radius: 50%;
+  background: var(--color-border-strong);
+}
+
+.nav-sub.active .sub-dot {
+  background: var(--color-accent-hover);
+}
+
+.nav-badge {
+  flex: none;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 9px;
+  background: var(--color-warn);
+  color: #fff;
+  font-size: var(--fs-12);
+  font-weight: 600;
+  line-height: 18px;
+  text-align: center;
+}
+
+/* ── 收起态（图标轨：手动开关或 ≤1024px） ── */
 .app-sidebar.collapsed {
   width: var(--rail-w-c);
 }
 
 .app-sidebar.collapsed .brand-name,
-.app-sidebar.collapsed .nav-group-label,
-.app-sidebar.collapsed .grow {
+.app-sidebar.collapsed .grow,
+.app-sidebar.collapsed .chev {
   display: none;
 }
 
-.app-sidebar.collapsed .sidebar-brand {
-  padding: 0 0 0 17px;
-}
-
-.app-sidebar.collapsed .nav-item {
+.app-sidebar.collapsed .sidebar-brand,
+.app-sidebar.collapsed .nav-item,
+.app-sidebar.collapsed .nav-group {
   justify-content: center;
   padding: 0;
 }
 
-@media (max-width: 1024px) {
-  .app-sidebar {
-    width: var(--rail-w-c);
-  }
+.app-sidebar.collapsed .nav-group .chev {
+  display: none;
+}
 
-  .app-sidebar .brand-name,
-  .app-sidebar .nav-group-label,
-  .app-sidebar .grow {
-    display: none;
-  }
+/* ── 图标轨的分组弹出层 ── */
+.nav-flyout-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1290;
+}
 
-  .app-sidebar .sidebar-brand {
-    padding: 0 0 0 17px;
-  }
+.nav-flyout {
+  position: fixed;
+  left: calc(var(--rail-w-c) + 6px);
+  z-index: 1300;
+  min-width: 220px;
+  max-height: calc(100vh - 24px);
+  overflow-y: auto;
+  padding: 6px;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-drawer);
+  animation: nav-flyout-in var(--dur) ease-out;
+}
 
-  .app-sidebar .nav-item {
-    justify-content: center;
-    padding: 0;
+.nav-flyout-title {
+  padding: 6px 10px;
+  font-size: var(--fs-12);
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  color: var(--color-text-muted);
+}
+
+.nav-flyout-item {
+  width: 100%;
+}
+
+@keyframes nav-flyout-in {
+  from {
+    opacity: 0;
+    transform: translateX(-4px);
   }
 }
 
-/* v7.0 M5.1：移动端抽屉展开时强制全宽 + 标签可见（置于 collapsed 规则之后才能覆盖） */
+/* ── 移动端（≤720px）：侧栏改为覆盖式抽屉 ── */
+.sidebar-backdrop {
+  display: none;
+}
+
 @media (max-width: 720px) {
+  .app-sidebar {
+    position: fixed;
+    top: 0;
+    left: 0;
+    height: 100vh;
+    width: var(--rail-w);
+    z-index: 1200;
+    transform: translateX(-100%);
+    transition: transform var(--dur) ease;
+  }
+
+  /* 抽屉展开时始终全宽（收起态只属于桌面） */
   .app-sidebar.collapsed {
     width: var(--rail-w);
   }
 
-  .app-sidebar.collapsed .brand-name,
-  .app-sidebar.collapsed .nav-group-label,
-  .app-sidebar.collapsed .grow {
-    display: inline-block;
+  .app-sidebar.mobile-open {
+    transform: translateX(0);
   }
 
-  .app-sidebar.collapsed .nav-item {
-    justify-content: flex-start;
-    padding: 0 12px 0 16px;
+  .sidebar-backdrop {
+    display: block;
+    position: fixed;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.4);
+    z-index: 1199;
   }
 }
 </style>

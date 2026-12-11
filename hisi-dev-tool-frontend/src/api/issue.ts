@@ -57,6 +57,8 @@ export interface IssueRelation {
   kind: 'blocked_by' | 'duplicates' | 'related'
   toTitle: string
   toStatus: string
+  /** 目标 issue 在项目内的序号（按 #序号 展示） */
+  toIdentifier?: number | string
   createdAt: number | string
 }
 
@@ -112,16 +114,30 @@ export const issueApi = {
   list(projectId: string, filters?: {
     status?: string
     priority?: string
+    /** 用户 id；传 0 = 只看未指派 */
     assigneeId?: number | string
     labelId?: number | string
     source?: string
+    /** 关键字：#序号 / 裸序号 / 标题 / 描述 */
+    q?: string
   }): Promise<TeamIssue[]> {
     const params: Record<string, string> = {}
     if (filters?.status) params.status = filters.status
     if (filters?.priority) params.priority = filters.priority
-    if (filters?.assigneeId) params.assigneeId = String(filters.assigneeId)
+    if (filters?.assigneeId !== undefined && filters.assigneeId !== null && filters.assigneeId !== '') {
+      params.assigneeId = String(filters.assigneeId)
+    }
     if (filters?.labelId) params.labelId = String(filters.labelId)
     if (filters?.source) params.source = filters.source
+    if (filters?.q?.trim()) params.q = filters.q.trim()
+    return request.get(`/team/projects/${projectId}/issues`, { params })
+  },
+
+  /** issue 选择器数据源：关键字模糊搜索，结果按相关度排序（序号精确 → 序号前缀 → 标题前缀 → 包含）。 */
+  search(projectId: string, q: string, opts?: { excludeId?: number | string; limit?: number }): Promise<TeamIssue[]> {
+    const params: Record<string, string> = { q }
+    if (opts?.excludeId !== undefined && opts?.excludeId !== null) params.excludeId = String(opts.excludeId)
+    if (opts?.limit) params.limit = String(opts.limit)
     return request.get(`/team/projects/${projectId}/issues`, { params })
   },
 

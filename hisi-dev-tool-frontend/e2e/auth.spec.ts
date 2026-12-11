@@ -87,8 +87,10 @@ test.describe('认证', () => {
   })
 
   test('未登录访问受保护接口 → 401', async ({ request }) => {
-    // 实测受保护的读接口：工作流定义（KG 的 tasks/status 匿名返回空列表，不在此断言）
-    const response = await request.get('http://localhost:8080/api/v2/workflow/definitions')
+    // 实测受保护的读接口：团队项目清单（团队数据一律要登录）。
+    // 不要用工作流定义：v6 起分析类的纯读接口对匿名开放，匿名返回 200 是设计如此；
+    // KG 的 tasks/status 匿名返回空列表，也不在此断言
+    const response = await request.get('http://localhost:8080/api/team/projects')
     expect(response.status()).toBe(401)
   })
 })

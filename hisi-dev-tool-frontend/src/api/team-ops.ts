@@ -86,6 +86,9 @@ export interface SquadRow {
   name: string
   leadId: string | null
   memberIds: string[]
+  /** 成员 [{id, username}]（v7.0 体验补全：页面显示姓名而不是一串 id） */
+  members?: { id: string; username: string }[]
+  leadName?: string | null
 }
 
 // ── 协作文档（M5.4）──
@@ -232,6 +235,10 @@ export const teamOpsApi = {
   },
   assignIssueToSquad(projectId: string, id: string, issueId: string | number): Promise<void> {
     return request.post(`/team/projects/${projectId}/squads/${id}/issues`, { issueId })
+  },
+  /** 某个小队名下的 issue */
+  squadIssues(projectId: string, id: string): Promise<import('@/api/issue').TeamIssue[]> {
+    return request.get(`/team/projects/${projectId}/squads/${id}/issues`)
   },
 
   // 协作文档

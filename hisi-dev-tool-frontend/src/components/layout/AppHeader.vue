@@ -21,23 +21,28 @@ const appStore = useAppStore()
 // v7.0 M5.1：移动端菜单按钮（≤720px 时顶栏菜单键同时开抽屉）
 const emit = defineEmits<{ (e: 'toggle-menu'): void }>()
 
-const paletteOpen = ref(false)
 const inboxOpen = ref(false)
 const trayOpen = ref(false)
-const projectOpen = ref(false)
+// 命令面板与「分析项目」抽屉的开关放在共享状态里：首页能直接拉起搜索，侧栏置灰的分析项被点击时也能打开抽屉
+const paletteOpen = shell.paletteOpen
+const projectOpen = shell.projectOpen
 
 const pendingCount = ref(0)
 const runningCount = ref(0)
 
 const scopeName = computed(() => {
   const n = appStore.selectedProjects.length
-  if (n === 0) return '未选择项目'
+  if (n === 0) return '未选择'
   if (n === 1) return appStore.selectedProjects[0].name
   return `${appStore.selectedProjects[0].name} 等 ${n} 个项目`
 })
 
 function toggleRail() {
   shell.railCollapsed.value = !shell.railCollapsed.value
+}
+
+function openProject() {
+  projectOpen.value = true
 }
 
 let timer: ReturnType<typeof setInterval> | null = null
@@ -87,8 +92,9 @@ watch(() => authStore.isLoggedIn, (v) => {
       <el-icon><Menu /></el-icon>
     </button>
 
-    <button class="tb-btn bordered proj-switch" type="button" @click="projectOpen = true">
+    <button class="tb-btn bordered proj-switch" type="button" title="选择要分析的代码仓库（代码图谱、架构诊断、变更评估的数据范围）" @click="openProject">
       <i class="proj-dot" aria-hidden="true"></i>
+      <span class="scope-kind">分析项目</span>
       <span class="path">{{ scopeName }}</span>
       <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
         <path d="m7 10 5 5 5-5" />
@@ -193,7 +199,14 @@ watch(() => authStore.isLoggedIn, (v) => {
 }
 
 .proj-switch {
-  max-width: 320px;
+  max-width: 360px;
+}
+
+/* 与侧栏的「团队项目」区分开：顶栏这个是代码仓库范围 */
+.scope-kind {
+  flex: none;
+  font-size: var(--fs-12);
+  color: var(--color-text-muted);
 }
 
 .proj-dot {
@@ -225,7 +238,8 @@ watch(() => authStore.isLoggedIn, (v) => {
 
 @media (max-width: 1024px) {
   .tb-btn .lbl,
-  .tb-btn kbd {
+  .tb-btn kbd,
+  .scope-kind {
     display: none;
   }
 

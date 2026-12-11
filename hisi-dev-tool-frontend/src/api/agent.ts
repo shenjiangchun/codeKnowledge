@@ -31,8 +31,30 @@ export const agentApi = {
     return request.post('/team/agents', payload)
   },
 
-  update(id: number | string, payload: Record<string, unknown>): Promise<AgentItem> {
+  /**
+   * 修改（所有者/管理员）。字段缺省 = 不改；
+   * runtimeId 传空串 = 改回平台内置运行时。
+   */
+  update(id: number | string, payload: {
+    name?: string
+    instructions?: string | null
+    model?: string | null
+    access?: string
+    maxConcurrent?: number
+    skills?: string[]
+    runtimeId?: string
+  }): Promise<AgentItem> {
     return request.put(`/team/agents/${id}`, payload)
+  },
+
+  /** 绑定插件名单（传空数组 = 解除全部绑定）。 */
+  setPlugins(id: number | string, plugins: string[]): Promise<void> {
+    return request.put(`/team/agents/${id}/plugins`, { plugins })
+  },
+
+  /** 已绑定的插件名单（编辑回显）。 */
+  plugins(id: number | string): Promise<string[]> {
+    return request.get(`/team/agents/${id}/plugins`)
   },
 
   remove(id: number | string): Promise<void> {
