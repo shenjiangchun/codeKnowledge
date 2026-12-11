@@ -147,6 +147,17 @@ public class ProjectRepository {
         return rows.stream().findFirst();
     }
 
+    /** 一个用户在所有项目里的成员关系（含 PENDING）：项目列表页一次带回「我的身份」，不必逐个项目查。 */
+    public List<ProjectMember> listMembershipsOf(Long userId) {
+        return jdbc.query("""
+                SELECT m.id, m.project_id, m.user_id, u.username, m.role, m.status, m.created_at
+                FROM sys_project_member m LEFT JOIN sys_user u ON u.id = m.user_id
+                WHERE m.user_id = ?
+                ORDER BY m.id
+                """,
+                MEMBER_ROW_MAPPER, userId);
+    }
+
     public boolean removeMember(String projectId, Long userId) {
         int rows = jdbc.update("DELETE FROM sys_project_member WHERE project_id = ? AND user_id = ?",
                 projectId, userId);

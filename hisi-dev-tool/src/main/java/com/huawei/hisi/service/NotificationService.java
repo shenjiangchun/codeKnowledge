@@ -49,15 +49,19 @@ public class NotificationService {
         this.teamEventPublisher = teamEventPublisher;
     }
 
+    /** projectId / identifier：关联 issue 所属的团队项目与项目内序号（v7.0 体验补全，收件箱点通知能跳到那条 issue）。 */
     public record Notification(Long id, Long userId, String type, Long issueId, Long taskId,
-                               String body, Long readAt, Long createdAt) {}
+                               String body, Long readAt, Long createdAt, String projectId, Integer identifier) {}
 
-    private static final RowMapper<Notification> ROW_MAPPER = (rs, rowNum) ->
-            new Notification(rs.getLong("id"), rs.getLong("user_id"), rs.getString("type"),
-                    rs.getLong("issue_id") == 0 ? null : rs.getLong("issue_id"),
-                    rs.getLong("task_id") == 0 ? null : rs.getLong("task_id"),
-                    rs.getString("body"), rs.getLong("read_at") == 0 ? null : rs.getLong("read_at"),
-                    rs.getLong("created_at"));
+    private static final RowMapper<Notification> ROW_MAPPER = (rs, rowNum) -> {
+        Object identifier = rs.getObject("identifier");
+        return new Notification(rs.getLong("id"), rs.getLong("user_id"), rs.getString("type"),
+                rs.getLong("issue_id") == 0 ? null : rs.getLong("issue_id"),
+                rs.getLong("task_id") == 0 ? null : rs.getLong("task_id"),
+                rs.getString("body"), rs.getLong("read_at") == 0 ? null : rs.getLong("read_at"),
+                rs.getLong("created_at"), rs.getString("project_id"),
+                identifier == null ? null : ((Number) identifier).intValue());
+    };
 
     public void notify(Long userId, String type, Long issueId, Long taskId, String body) {
         notify(userId, type, issueId, taskId, body, null);
@@ -132,8 +136,10 @@ public class NotificationService {
 
     public List<Notification> listMine(Long userId) {
         return jdbc.query("""
-                SELECT id, user_id, type, issue_id, task_id, body, read_at, created_at
-                FROM team_notification WHERE user_id = ? ORDER BY id DESC LIMIT 200
+                SELECT n.id, n.user_id, n.type, n.issue_id, n.task_id, n.body, n.read_at, n.created_at,
+                       i.project_id, i.identifier
+                FROM team_notification n LEFT JOIN team_issue i ON i.id = n.issue_id
+                WHERE n.user_id = ? ORDER BY n.id DESC LIMIT 200
                 """, ROW_MAPPER, userId);
     }
 

@@ -1,6 +1,7 @@
 package com.huawei.hisi.config;
 
 import org.junit.jupiter.api.Test;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Primary;
 import org.springframework.data.neo4j.repository.config.EnableNeo4jRepositories;
@@ -51,6 +52,27 @@ class Neo4jConfigTest {
         assertThat(tmMethod.getAnnotation(Primary.class))
             .as("neo4jTransactionManager 应为 @Primary，供按类型注入时唯一命中")
             .isNotNull();
+    }
+
+    /**
+     * 外部 Bolt 驱动与嵌入式驱动的创建条件必须互为补集：任何配置下只应存在一个 Driver。
+     * 回归背景：外部驱动曾用 {@code @ConditionalOnMissingBean(Driver.class)}，按配置类处理顺序判定，
+     * 嵌入式模式下两个驱动并存，多出的那个连不上 7687，把 /actuator/health 拉成 DOWN。
+     */
+    @Test
+    void externalAndEmbeddedDriverConditions_areComplementary() throws NoSuchMethodException {
+        ConditionalOnProperty external = Neo4jConfig.class
+            .getDeclaredMethod("neo4jDriver")
+            .getAnnotation(ConditionalOnProperty.class);
+        assertThat(external).as("外部驱动的创建条件不能依赖 bean 的处理顺序").isNotNull();
+        assertThat(external.name()).containsExactly("neo4j.embedded.enabled");
+        assertThat(external.havingValue()).isEqualTo("false");
+        assertThat(external.matchIfMissing()).as("属性缺省时走嵌入式，不能两个都建").isFalse();
+
+        ConditionalOnProperty embedded = Neo4jHarnessConfig.class.getAnnotation(ConditionalOnProperty.class);
+        assertThat(embedded.name()).containsExactly("neo4j.embedded.enabled");
+        assertThat(embedded.havingValue()).isEqualTo("true");
+        assertThat(embedded.matchIfMissing()).isTrue();
     }
 
     private static Method findMethod(Class<?> clazz, String name) {

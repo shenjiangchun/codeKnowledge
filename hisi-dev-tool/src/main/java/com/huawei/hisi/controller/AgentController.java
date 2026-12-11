@@ -73,6 +73,10 @@ public class AgentController {
         int maxConcurrent = body.get("maxConcurrent") instanceof Number n ? Math.max(1, n.intValue()) : 1;
         AgentRepository.Agent agent = agentRepository.create(username, name.trim(),
                 str(body.get("instructions")), str(body.get("model")), skills, access, runtimeId, maxConcurrent);
+        // 新建时一并落插件名单（v7.0 体验补全）：此前表单里选了插件却被静默丢弃，只能建完再单独绑一次
+        if (body.get("plugins") != null) {
+            agentRepository.setPlugins(agent.id(), toJson(body.get("plugins")));
+        }
         return ApiResponse.success(agent);
     }
 
@@ -91,14 +95,27 @@ public class AgentController {
         if (access != null && !List.of("OWNER", "PROJECT", "TEAM").contains(access)) {
             return ApiResponse.<AgentRepository.Agent>builder().code(400).message("access 只允许 OWNER/PROJECT/TEAM").build();
         }
+        // runtimeId：缺省 = 不改；空串 = 改回平台内置运行时（v7.0 体验补全，原先空串会 500）
+        Long runtimeId = existing.runtimeId();
+        if (body.get("runtimeId") != null) {
+            String raw = String.valueOf(body.get("runtimeId")).trim();
+            if (!raw.isEmpty()) {
+                try {
+                    runtimeId = Long.valueOf(raw);
+                } catch (NumberFormatException e) {
+                    return ApiResponse.<AgentRepository.Agent>builder().code(400).message("runtimeId 不是合法 id").build();
+                }
+            } else {
+                runtimeId = null;
+            }
+        }
         agentRepository.update(id,
                 str(body.get("name")) == null ? existing.name() : str(body.get("name")).trim(),
                 str(body.get("instructions")) == null ? existing.instructions() : str(body.get("instructions")),
                 str(body.get("model")) == null ? existing.model() : str(body.get("model")),
                 body.get("skills") == null ? existing.skills() : toJson(body.get("skills")),
                 access == null ? existing.access() : access,
-                body.get("runtimeId") == null ? existing.runtimeId()
-                        : Long.valueOf(String.valueOf(body.get("runtimeId"))),
+                runtimeId,
                 body.get("maxConcurrent") instanceof Number n ? Math.max(1, n.intValue()) : existing.maxConcurrent());
         return ApiResponse.success(agentRepository.findById(id).orElseThrow());
     }
@@ -131,6 +148,15 @@ public class AgentController {
         }
         agentRepository.setPlugins(id, toJson(body.get("plugins")));
         return ApiResponse.success(null);
+    }
+
+    /** 插件名单读取（v7.0 体验补全）：页面编辑智能体时回显已绑定的插件。 */
+    @GetMapping("/{id}/plugins")
+    public ApiResponse<List<String>> pluginsOf(@PathVariable Long id) {
+        if (agentRepository.findById(id).isEmpty()) {
+            return ApiResponse.<List<String>>builder().code(404).message("agent 不存在").build();
+        }
+        return ApiResponse.success(agentRepository.pluginNames(id));
     }
 
     private String toJson(Object value) {

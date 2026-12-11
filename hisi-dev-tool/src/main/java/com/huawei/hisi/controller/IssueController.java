@@ -107,13 +107,18 @@ public class IssueController {
                                              @RequestParam(required = false) String priority,
                                              @RequestParam(required = false) Long assigneeId,
                                              @RequestParam(required = false) Long labelId,
-                                             @RequestParam(required = false) String source) {
+                                             @RequestParam(required = false) String source,
+                                             @RequestParam(required = false) String q,
+                                             @RequestParam(required = false) Long excludeId,
+                                             @RequestParam(required = false) Integer limit) {
         ApiResponse<Void> gate = gate(request, projectId);
         if (gate != null) {
             return ApiResponse.<List<TeamIssue>>builder().code(gate.getCode()).message(gate.getMessage()).build();
         }
-        return ApiResponse.success(
-                issueRepository.listByProject(projectId, status, priority, assigneeId, labelId, source));
+        // assigneeId = 0 → 只看未指派；q 关键字（序号/标题/描述）；excludeId 排除自身；limit 截断（选择器下拉用，v7.0 体验补全）
+        return ApiResponse.success(issueRepository.listByProject(projectId, status, priority, assigneeId,
+                labelId, source, null, null, q, excludeId,
+                limit == null || limit < 1 ? 0 : Math.min(limit, 200)));
     }
 
     @PostMapping
@@ -580,10 +585,25 @@ public class IssueController {
             }
             userRepository.findByUsername(mentioned).ifPresent(u ->
                     notificationService.notify(u.id(), NotificationService.TYPE_MENTION,
-                            issueId, null, author + " 在评论中提及了你", projectId));
+                            issueId, null, mentionBody(author, text), projectId));
         }
         return ApiResponse.success(comment);
     }
+
+    /**
+     * @提及通知的正文：带一段评论摘要（v7.0 体验补全）。
+     * 只写「某某提及了你」，对方得点进去才知道说了什么。
+     */
+    static String mentionBody(String author, String comment) {
+        String oneLine = comment.replaceAll("\\s+", " ").trim();
+        StringBuilder body = new StringBuilder(author).append(" 在评论中 @了你：");
+        // 按码点截断，不把代理对（emoji 等）从中间切开
+        int end = oneLine.codePointCount(0, oneLine.length()) > MENTION_EXCERPT_CP
+                ? oneLine.offsetByCodePoints(0, MENTION_EXCERPT_CP) : oneLine.length();
+        return body.append(oneLine, 0, end).append(end < oneLine.length() ? "…" : "").toString();
+    }
+
+    private static final int MENTION_EXCERPT_CP = 60;
 
     /** 编辑评论（revision 防覆盖，409）：仅评论作者或负责人/管理员。 */
     @PutMapping("/{issueId}/comments/{commentId}")

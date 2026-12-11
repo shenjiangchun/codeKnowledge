@@ -69,15 +69,38 @@ public class SquadController {
             return ApiResponse.<List<Map<String, Object>>>builder()
                     .code(gate.getCode()).message(gate.getMessage()).build();
         }
-        List<Map<String, Object>> rows = squadRepository.listByProject(projectId).stream()
-                .map(s -> {
-                    Map<String, Object> row = new java.util.LinkedHashMap<>();
-                    row.put("id", s.id());
-                    row.put("name", s.name());
-                    row.put("leadId", s.leadId());
-                    row.put("memberIds", squadRepository.listMemberIds(s.id()));
-                    return row;
-                }).toList();
+        // 成员/负责人姓名一次批量回填（v7.0 体验补全：页面不再只显示一串用户 id）；memberIds 保留给旧调用方
+        List<Map<String, Object>> squadRows = new java.util.ArrayList<>();
+        java.util.Set<Long> userIds = new java.util.HashSet<>();
+        for (SquadRepository.Squad s : squadRepository.listByProject(projectId)) {
+            List<Long> ids = squadRepository.listMemberIds(s.id());
+            userIds.addAll(ids);
+            if (s.leadId() != null) {
+                userIds.add(s.leadId());
+            }
+            Map<String, Object> row = new java.util.LinkedHashMap<>();
+            row.put("id", s.id());
+            row.put("name", s.name());
+            row.put("leadId", s.leadId());
+            row.put("memberIds", ids);
+            squadRows.add(row);
+        }
+        Map<Long, String> names = new java.util.HashMap<>();
+        for (com.huawei.hisi.model.User u : userRepository.findUsernamesByIds(userIds)) {
+            names.put(u.id(), u.username());
+        }
+        List<Map<String, Object>> rows = new java.util.ArrayList<>();
+        for (Map<String, Object> row : squadRows) {
+            Object leadId = row.get("leadId");
+            row.put("leadName", leadId == null ? null : names.get(((Number) leadId).longValue()));
+            List<Map<String, Object>> members = new java.util.ArrayList<>();
+            for (Object id : (List<?>) row.get("memberIds")) {
+                members.add(Map.of("id", String.valueOf(id),
+                        "username", names.getOrDefault(((Number) id).longValue(), "用户" + id)));
+            }
+            row.put("members", members);
+            rows.add(row);
+        }
         return ApiResponse.success(rows);
     }
 

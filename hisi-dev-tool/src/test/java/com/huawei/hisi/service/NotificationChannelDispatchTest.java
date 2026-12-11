@@ -37,6 +37,11 @@ class NotificationChannelDispatchTest {
                     type TEXT NOT NULL, issue_id INTEGER, task_id INTEGER, body TEXT,
                     read_at INTEGER, created_at INTEGER DEFAULT (strftime('%s','now')))
                 """);
+        // 收件箱列表会关联 team_issue 带出所属项目和项目内序号（点通知直达那条 issue），内存库里也要有这张表
+        jdbc.execute("""
+                CREATE TABLE team_issue (
+                    id INTEGER PRIMARY KEY, identifier INTEGER NOT NULL, project_id TEXT NOT NULL)
+                """);
     }
 
     @Test

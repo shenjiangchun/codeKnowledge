@@ -9,6 +9,8 @@ import org.springframework.stereotype.Repository;
 
 import java.sql.PreparedStatement;
 import java.sql.Statement;
+import java.util.ArrayList;
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 
@@ -135,6 +137,62 @@ public class UserRepository {
         Integer count = jdbc.queryForObject("SELECT COUNT(*) FROM sys_user WHERE username = ?",
                 Integer.class, username);
         return count != null && count > 0;
+    }
+
+    /**
+     * 团队通讯录模糊搜索（v7.0 体验补全：成员/负责人选择器）。只返回可协作账号
+     * （ACTIVE / 待激活 INVITED），不含口令等敏感列；q 为空按用户名取前 limit 条，
+     * 非空按「用户名子串 或 精确 id」匹配，完全同名优先。
+     */
+    public List<User> searchDirectory(String query, int limit) {
+        String q = query == null ? "" : query.trim();
+        if (q.isEmpty()) {
+            return jdbc.query("""
+                    SELECT id, username, role, status, created_at FROM sys_user
+                    WHERE status IN ('ACTIVE', 'INVITED')
+                    ORDER BY CASE status WHEN 'ACTIVE' THEN 0 ELSE 1 END, username
+                    LIMIT ?
+                    """, USER_ROW_MAPPER, limit);
+        }
+        String lower = q.toLowerCase();
+        Long id = q.matches("\\d{1,18}") ? Long.parseLong(q) : null;
+        StringBuilder sql = new StringBuilder("""
+                SELECT id, username, role, status, created_at FROM sys_user
+                WHERE status IN ('ACTIVE', 'INVITED')
+                  AND (LOWER(username) LIKE ? ESCAPE '\\'
+                """);
+        List<Object> args = new ArrayList<>();
+        args.add("%" + escapeLike(lower) + "%");
+        if (id != null) {
+            sql.append(" OR id = ?");
+            args.add(id);
+        }
+        sql.append(") ORDER BY (LOWER(username) = ?) DESC, LENGTH(username), username LIMIT ?");
+        args.add(lower);
+        args.add(limit);
+        return jdbc.query(sql.toString(), USER_ROW_MAPPER, args.toArray());
+    }
+
+    /** 批量取用户名（小队成员等列表回填姓名，避免逐个查）。 */
+    public List<User> findUsernamesByIds(Collection<Long> ids) {
+        if (ids == null || ids.isEmpty()) {
+            return List.of();
+        }
+        List<User> out = new ArrayList<>();
+        List<Long> all = new ArrayList<>(new java.util.TreeSet<>(ids));
+        // SQLite 变量个数有上限，分批 IN
+        for (int from = 0; from < all.size(); from += 500) {
+            List<Long> chunk = all.subList(from, Math.min(from + 500, all.size()));
+            String marks = String.join(",", java.util.Collections.nCopies(chunk.size(), "?"));
+            out.addAll(jdbc.query("SELECT id, username, role, status, created_at FROM sys_user WHERE id IN (" + marks + ")",
+                    USER_ROW_MAPPER, chunk.toArray()));
+        }
+        return out;
+    }
+
+    /** LIKE 通配符转义（配合 ESCAPE '\'），用户输入的 % _ 不当通配用。 */
+    private static String escapeLike(String s) {
+        return s.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_");
     }
 
     public boolean existsById(Long id) {

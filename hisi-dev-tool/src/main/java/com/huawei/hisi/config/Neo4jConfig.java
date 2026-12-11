@@ -7,6 +7,7 @@ import org.neo4j.driver.GraphDatabase;
 import org.neo4j.driver.SessionConfig;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.core.convert.converter.Converter;
@@ -53,11 +54,15 @@ public class Neo4jConfig {
     private Duration connectionTimeout;
 
     /**
-     * 创建 Neo4j Driver Bean（外部 Bolt 服务器模式）
-     * 当 Neo4jHarnessConfig 提供嵌入式 Driver 时，此 bean 自动跳过
+     * 创建 Neo4j Driver Bean（外部 Bolt 服务器模式）。
+     * 仅当显式关闭嵌入式模式（neo4j.embedded.enabled=false）时才创建，与 Neo4jHarnessConfig 的条件互为补集。
+     *
+     * <p>以前写的是 {@code @ConditionalOnMissingBean(Driver.class)}。那个条件按配置类的处理顺序判定：
+     * 本类先于 Neo4jHarnessConfig 被处理，此时还没有任何 Driver，条件成立——结果嵌入式模式下两个 Driver 并存，
+     * 多出来的那个连不上 127.0.0.1:7687，把 /actuator/health 拉成 DOWN（应用本身用的是内嵌那个，功能不受影响）。
      */
     @Bean
-    @ConditionalOnMissingBean(Driver.class)
+    @ConditionalOnProperty(name = "neo4j.embedded.enabled", havingValue = "false")
     public Driver neo4jDriver() {
         Config config = Config.builder()
             .withMaxConnectionPoolSize(maxConnectionPoolSize)

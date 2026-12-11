@@ -144,6 +144,18 @@ public class IssueRepository {
 
     public List<TeamIssue> listByProject(String projectId, String status, String priority,
                                          Long assigneeId, Long labelId, String source, String type, Long squadId) {
+        return listByProject(projectId, status, priority, assigneeId, labelId, source, type, squadId, null, null, 0);
+    }
+
+    /**
+     * 带关键字检索的列表（v7.0 体验补全：issue 选择器 / 列表搜索框）。
+     * q 非空时按「项目内序号或 id 精确命中 → 序号前缀 → 标题前缀 → 标题/描述包含」由近及远排序，
+     * 其余情况仍按序号升序；assigneeId = 0 表示只看未指派；excludeId 排除自身（建依赖时选目标）；
+     * limit &gt; 0 时截断（下拉只取前若干条，拼接的是已校验的 int）。
+     */
+    public List<TeamIssue> listByProject(String projectId, String status, String priority,
+                                         Long assigneeId, Long labelId, String source, String type, Long squadId,
+                                         String q, Long excludeId, int limit) {
         StringBuilder sql = new StringBuilder(BASE_SELECT).append(" WHERE i.project_id = ?");
         List<Object> args = new ArrayList<>();
         args.add(projectId);
@@ -155,7 +167,9 @@ public class IssueRepository {
             sql.append(" AND i.priority = ?");
             args.add(priority);
         }
-        if (assigneeId != null) {
+        if (assigneeId != null && assigneeId == 0) {
+            sql.append(" AND i.assignee_id IS NULL");
+        } else if (assigneeId != null) {
             sql.append(" AND i.assignee_id = ?");
             args.add(assigneeId);
         }
@@ -175,7 +189,49 @@ public class IssueRepository {
             sql.append(" AND i.id IN (SELECT issue_id FROM team_issue_label WHERE label_id = ?)");
             args.add(labelId);
         }
-        sql.append(" ORDER BY i.identifier");
+        if (excludeId != null) {
+            sql.append(" AND i.id != ?");
+            args.add(excludeId);
+        }
+        boolean hasQuery = q != null && !q.isBlank();
+        Long number = null;
+        if (hasQuery) {
+            String needle = q.trim().toLowerCase();
+            String bare = needle.startsWith("#") ? needle.substring(1) : needle;
+            number = bare.matches("\\d{1,18}") ? Long.parseLong(bare) : null;
+            String escaped = bare.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_");
+            sql.append(" AND (LOWER(i.title) LIKE ? ESCAPE '\\' OR LOWER(i.description) LIKE ? ESCAPE '\\'");
+            args.add("%" + escaped + "%");
+            args.add("%" + escaped + "%");
+            if (number != null) {
+                sql.append(" OR i.identifier = ? OR i.id = ? OR CAST(i.identifier AS TEXT) LIKE ?");
+                args.add(number);
+                args.add(number);
+                args.add(number + "%");
+            }
+            sql.append(")");
+            // 排序参数在 WHERE 参数之后绑定，先攒着最后追加
+            List<Object> orderArgs = new ArrayList<>();
+            sql.append(" ORDER BY CASE");
+            int rank = 0;
+            if (number != null) {
+                sql.append(" WHEN i.identifier = ? THEN 0 WHEN i.id = ? THEN 1 WHEN CAST(i.identifier AS TEXT) LIKE ? THEN 2");
+                orderArgs.add(number);
+                orderArgs.add(number);
+                orderArgs.add(number + "%");
+                rank = 3;
+            }
+            sql.append(" WHEN LOWER(i.title) LIKE ? ESCAPE '\\' THEN ").append(rank)
+                    .append(" ELSE ").append(rank + 1)
+                    .append(" END, i.identifier DESC");
+            orderArgs.add(escaped + "%");
+            args.addAll(orderArgs);
+        } else {
+            sql.append(" ORDER BY i.identifier");
+        }
+        if (limit > 0) {
+            sql.append(" LIMIT ").append(limit);
+        }
         List<TeamIssue> rows = jdbc.query(sql.toString(), ROW_MAPPER, args.toArray());
         return rows.stream().map(this::withLabels).toList();
     }
@@ -384,8 +440,9 @@ public class IssueRepository {
 
     // ──────────────────────────── 子任务与依赖（v7.0 M1.4） ────────────────────────────
 
+    /** toIdentifier = 目标 issue 在项目内的序号（页面按 #序号 展示，与列表一致；v7.0 体验补全）。 */
     public record Relation(Long id, Long fromId, Long toId, String kind,
-                           String toTitle, String toStatus, Long createdAt) {}
+                           String toTitle, String toStatus, Long createdAt, int toIdentifier) {}
 
     public void addRelation(Long fromId, Long toId, String kind) {
         jdbc.update("""
@@ -400,11 +457,12 @@ public class IssueRepository {
 
     public List<Relation> listRelations(Long fromId) {
         return jdbc.query("""
-                SELECT r.id, r.from_id, r.to_id, r.kind, i.title, i.status, r.created_at
+                SELECT r.id, r.from_id, r.to_id, r.kind, i.title, i.status, r.created_at, i.identifier
                 FROM team_issue_relation r JOIN team_issue i ON i.id = r.to_id
                 WHERE r.from_id = ? ORDER BY r.id
                 """, (rs, n) -> new Relation(rs.getLong("id"), rs.getLong("from_id"), rs.getLong("to_id"),
-                rs.getString("kind"), rs.getString("title"), rs.getString("status"), rs.getLong("created_at")),
+                rs.getString("kind"), rs.getString("title"), rs.getString("status"), rs.getLong("created_at"),
+                rs.getInt("identifier")),
                 fromId);
     }
 

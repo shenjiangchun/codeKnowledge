@@ -99,6 +99,52 @@ class ProjectRegistryControllerTest {
     }
 
     @Test
+    void creatorAutomaticallyBecomesLead() {
+        // 普通成员建项目：自动成为项目负责人——否则私有项目连自己都看不到、也建不了单
+        asMember("alice", 7L);
+        when(projectRepository.findById(anyString())).thenReturn(Optional.empty());
+        ApiResponse<Project> resp = controller.create(request,
+                new ProjectRegistryController.CreateProjectRequest("demo", null, null, null, "PRIVATE"));
+        assertEquals(200, resp.getCode());
+        verify(projectRepository).upsertMember(resp.getData().id(), 7L, "LEAD");
+    }
+
+    @Test
+    void creatorWithoutUserRecordStillCreatesProject() {
+        // 调用者账号在 sys_user 里查不到（极端情况）：项目照建，只是不落成员关系，不能因此 500
+        asAdmin();
+        when(userRepository.findByUsername("root")).thenReturn(Optional.empty());
+        when(projectRepository.findById(anyString())).thenReturn(Optional.empty());
+        ApiResponse<Project> resp = controller.create(request,
+                new ProjectRegistryController.CreateProjectRequest("demo", null, null, null, "PRIVATE"));
+        assertEquals(200, resp.getCode());
+        verify(projectRepository, never()).upsertMember(anyString(), any(), anyString());
+    }
+
+    @Test
+    void myMembershipsReturnsAllMyRolesInOneCall() {
+        // 项目列表页的「我的身份」：一次请求带回全部，不再逐个项目查（N+1，项目多了会把连接占满）
+        asMember("alice", 7L);
+        when(projectRepository.listMembershipsOf(7L)).thenReturn(List.of(
+                new ProjectMember(1L, "p1", 7L, "alice", "LEAD", "APPROVED", 1L),
+                new ProjectMember(2L, "p2", 7L, "alice", "MEMBER", "PENDING", 2L)));
+        ApiResponse<List<ProjectMember>> resp = controller.myMemberships(request);
+        assertEquals(200, resp.getCode());
+        assertEquals(2, resp.getData().size());
+        assertEquals("LEAD", resp.getData().get(0).role());
+        assertEquals("PENDING", resp.getData().get(1).status());
+    }
+
+    @Test
+    void myMembershipsWithoutLoginIsEmpty() {
+        when(request.getAttribute(SecurityContext.ATTR_NAME)).thenReturn(null);
+        ApiResponse<List<ProjectMember>> resp = controller.myMemberships(request);
+        assertEquals(200, resp.getCode());
+        assertEquals(0, resp.getData().size());
+        verify(projectRepository, never()).listMembershipsOf(any());
+    }
+
+    @Test
     void detailReturnsProjectWhenAuthorized() {
         allowRead("p1");
         asAdmin();

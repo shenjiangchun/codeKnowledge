@@ -68,6 +68,12 @@ public class ProjectRegistryController {
                 ctx != null ? ctx.username() : null,
                 null, null, visibility);
         projectRepository.insert(project);
+        // 创建者自动成为项目负责人（v7.0 体验补全）：否则私有项目连创建者自己都看不到、也建不了单，
+        // 还得再手动把自己任命一遍
+        if (ctx != null && ctx.username() != null) {
+            userRepository.findByUsername(ctx.username()).ifPresent(u ->
+                    projectRepository.upsertMember(project.id(), u.id(), ProjectRepository.ROLE_LEAD));
+        }
         log.info("[TeamProject] 项目已创建 id={} name={} by={} visibility={}",
                 project.id(), project.name(), project.createdBy(), visibility);
         return ApiResponse.success(projectRepository.findById(project.id()).orElse(project));
@@ -194,6 +200,21 @@ public class ProjectRegistryController {
             return ApiResponse.success(null);
         }
         return ApiResponse.success(projectRepository.findMember(id, userId).orElse(null));
+    }
+
+    /** 调用者在所有项目里的成员身份（v7.0 体验补全）：项目列表页用一次请求带回「我的身份」。 */
+    @GetMapping("/memberships")
+    public ApiResponse<List<ProjectMember>> myMemberships(HttpServletRequest request) {
+        SecurityContext ctx = (SecurityContext) request.getAttribute(SecurityContext.ATTR_NAME);
+        if (ctx == null) {
+            return ApiResponse.success(List.of());
+        }
+        Long userId = userRepository.findByUsername(ctx.username())
+                .map(UserRepository.UserWithPassword::id).orElse(null);
+        if (userId == null) {
+            return ApiResponse.success(List.of());
+        }
+        return ApiResponse.success(projectRepository.listMembershipsOf(userId));
     }
 
     /** 任命/调整项目成员（ADMIN 或该项目 LEAD）。重复任命覆盖角色，申请即审批通过。 */
