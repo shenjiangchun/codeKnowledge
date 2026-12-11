@@ -9,6 +9,8 @@
     <el-select v-model="projectId" placeholder="选择项目" size="small" style="width: 280px" @change="load">
       <el-option v-for="p in projects" :key="p.id" :value="p.id" :label="p.name" />
     </el-select>
+    <el-alert v-if="!projectId" type="info" :closable="false" show-icon class="mb"
+      title="Webhook 属于项目：请先在上方选择项目，再配置密钥。" />
 
     <template v-if="projectId">
       <div class="cfg-card" v-if="config">

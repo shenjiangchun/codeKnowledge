@@ -5,8 +5,14 @@
       <el-select v-model="projectId" placeholder="选择项目" size="small" style="width: 280px" @change="load">
         <el-option v-for="p in projects" :key="p.id" :value="p.id" :label="p.name" />
       </el-select>
-      <el-button size="small" type="primary" :disabled="!projectId" @click="openCreate">新建文档</el-button>
+      <el-button size="small" type="primary" :disabled="!projectId"
+        :title="projectId ? '在当前项目下新建文档' : '请先在左侧选择项目——文档属于某个项目'" @click="openCreate">
+        新建文档
+      </el-button>
     </div>
+
+    <el-alert v-if="!projectId" type="info" :closable="false" show-icon class="mb"
+      title="协作文档属于项目：请先在上方选择项目。" />
 
     <el-empty v-if="!projectId" description="先选择项目" />
     <template v-else>
@@ -137,6 +143,7 @@ onMounted(async () => {
 </script>
 
 <style scoped>
+.mb { margin-bottom: 12px; }
 .doc-layout { display: flex; gap: 16px; min-height: 420px; }
 .doc-list { width: 300px; flex-shrink: 0; border-right: 1px solid var(--color-border, #e5e7eb); padding-right: 12px; }
 .doc-item { padding: 10px 8px; border-radius: 6px; cursor: pointer; }

@@ -5,8 +5,14 @@
       <el-select v-model="projectId" placeholder="选择项目" size="small" style="width: 280px" @change="load">
         <el-option v-for="p in projects" :key="p.id" :value="p.id" :label="p.name" />
       </el-select>
-      <el-button size="small" type="primary" :disabled="!projectId" @click="openCreate">新建小队</el-button>
+      <el-button size="small" type="primary" :disabled="!projectId"
+        :title="projectId ? '在当前项目下新建小队' : '请先在左侧选择项目——小队属于某个项目'" @click="openCreate">
+        新建小队
+      </el-button>
     </div>
+
+    <el-alert v-if="!projectId" type="info" :closable="false" show-icon class="mb"
+      title="小队属于项目：请先在上方选择项目，再创建小队（不是没有权限——root/项目负责人/管理员均可创建）。" />
 
     <el-empty v-if="!projectId" description="先选择项目" />
     <template v-else>
@@ -147,6 +153,7 @@ onMounted(async () => {
 
 <style scoped>
 .squad-card { border: 1px solid var(--color-border, #e5e7eb); border-radius: 8px; padding: 12px 16px; margin-bottom: 10px; }
+.mb { margin-bottom: 12px; }
 .squad-head { display: flex; align-items: center; gap: 12px; margin-bottom: 6px; }
 .spring { flex: 1; }
 .muted { color: var(--color-text-secondary, #8a8f98); font-size: 12px; }
