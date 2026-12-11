@@ -400,17 +400,17 @@ router.beforeEach(async (to, _from, next) => {
   const menuAvailability = appStore.availableMenus
 
   if (to.path.startsWith('/knowledge-graph') && !menuAvailability['knowledge-graph']) {
-    ElMessage.warning('请先在项目管理页面选择项目')
+    ElMessage.warning('请先在「分析项目」页选择要分析的项目')
     return next('/project')
   }
 
   if (to.path.startsWith('/architecture') && !menuAvailability['architecture-diagnosis']) {
-    ElMessage.warning('请先在项目管理页面选择项目')
+    ElMessage.warning('请先在「分析项目」页选择要分析的项目')
     return next('/project')
   }
 
   if (to.path.startsWith('/ram') && !menuAvailability['ram']) {
-    ElMessage.warning('请先在项目管理页面选择项目')
+    ElMessage.warning('请先在「分析项目」页选择要分析的项目')
     return next('/project')
   }
 

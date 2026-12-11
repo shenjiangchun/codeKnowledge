@@ -221,11 +221,11 @@
               <div style="text-align: center;">
                 <p>请先选择项目</p>
                 <p style="color: var(--el-text-color-secondary); font-size: 12px; margin-top: 8px;">
-                  在「项目管理」页面勾选项目后，点击「确认选择」按钮，再返回本页面
+                  在「分析项目」页勾选项目后，点击「确认选择」按钮，再返回本页面
                 </p>
               </div>
             </template>
-            <el-button type="primary" @click="router.push('/project')">去项目管理</el-button>
+            <el-button type="primary" @click="router.push('/project')">去分析项目</el-button>
           </el-empty>
         </el-tab-pane>
         <!-- 语义搜索（POST /api/vector-search/v2）为纯读，成员可用；生成中心（AI 生成建议）仅管理员 -->
@@ -242,7 +242,7 @@
               <div style="text-align: center;">
                 <p>请先选择项目</p>
                 <p style="color: var(--el-text-color-secondary); font-size: 12px; margin-top: 8px;">
-                  在「项目管理」页面勾选项目后，点击「确认选择」按钮
+                  在「分析项目」页勾选项目后，点击「确认选择」按钮
                 </p>
               </div>
             </template>
@@ -262,7 +262,7 @@
               <div style="text-align: center;">
                 <p>请先选择项目</p>
                 <p style="color: var(--el-text-color-secondary); font-size: 12px; margin-top: 8px;">
-                  在「项目管理」页面勾选项目后，点击「确认选择」按钮
+                  在「分析项目」页勾选项目后，点击「确认选择」按钮
                 </p>
               </div>
             </template>
@@ -279,7 +279,7 @@
               <div style="text-align: center;">
                 <p>请先选择项目</p>
                 <p style="color: var(--el-text-color-secondary); font-size: 12px; margin-top: 8px;">
-                  在「项目管理」页面勾选项目后，点击「确认选择」按钮
+                  在「分析项目」页勾选项目后，点击「确认选择」按钮
                 </p>
               </div>
             </template>
@@ -296,7 +296,7 @@
               <div style="text-align: center;">
                 <p>请先选择项目</p>
                 <p style="color: var(--el-text-color-secondary); font-size: 12px; margin-top: 8px;">
-                  在「项目管理」页面勾选项目后，点击「确认选择」按钮
+                  在「分析项目」页勾选项目后，点击「确认选择」按钮
                 </p>
               </div>
             </template>

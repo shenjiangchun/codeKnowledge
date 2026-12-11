@@ -871,7 +871,7 @@ const doRecursiveQuery = async (type: 'upstream' | 'downstream', method: string)
       ? props.projectPaths
       : (props.projectPath ? [props.projectPath] : [])
     if (paths.length === 0) {
-      ElMessage.error('查询失败：未指定项目路径（请在项目管理中选择项目）')
+      ElMessage.error('查询失败：未指定项目路径（请在「分析项目」中选择项目）')
       return
     }
 

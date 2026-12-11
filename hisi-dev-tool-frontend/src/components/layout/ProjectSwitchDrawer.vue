@@ -171,7 +171,7 @@ watch(
           <span class="proj-path muted mono">{{ proj.path }}</span>
         </label>
 
-        <div v-if="projects.length === 0" class="proj-empty">没有可用项目，请先在「项目管理」接入或克隆项目</div>
+        <div v-if="projects.length === 0" class="proj-empty">没有可用项目，请先在「分析项目」接入或克隆项目</div>
       </template>
       <div v-else-if="failed" class="proj-empty">加载失败，请稍后重试</div>
     </div>

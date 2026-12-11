@@ -7,8 +7,8 @@ import { openAsAdmin, collectPageErrors } from './helpers/session'
  * 无算力消耗；带参数的会话页（/ram/draft/:sid 等）由 e2e-real 覆盖。
  */
 const PAGES: Array<{ path: string; note?: string }> = [
-  { path: '/workbench', note: '工作台' },
-  { path: '/project', note: '项目管理' },
+  { path: '/workbench', note: '清零工作台' },
+  { path: '/project', note: '分析项目' },
   { path: '/knowledge-graph', note: '知识图谱' },
   { path: '/architecture', note: '架构诊断' },
   { path: '/log-analysis', note: '日志分析' },

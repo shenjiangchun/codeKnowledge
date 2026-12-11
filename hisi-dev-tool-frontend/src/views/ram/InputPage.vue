@@ -54,6 +54,7 @@ interface ProjectOption {
   type: 'appId' | 'project'
   paths: string[]      // appId 对应的所有 project paths，project 则是 [path]
   disabled?: boolean
+  unlisted?: boolean   // 已选、但不在分组/扫描列表里的路径：标签用目录名
 }
 
 // 构建合并的选项列表
@@ -77,6 +78,20 @@ const allOptions = computed<ProjectOption[]>(() => {
       label: p.name,
       type: 'project',
       paths: [p.path]
+    })
+  }
+
+  // 已选、但不在上面两个列表里的路径（从全局选中项目恢复的、手输的）也给出选项。
+  // 否则下拉只能把整条路径当标签显示：手机宽度下会把下拉撑爆，Element Plus 内部还会陷入尺寸重算循环
+  for (const v of selectedValues.value) {
+    if (!v.startsWith('path:') || opts.some(o => o.value === v)) continue
+    const path = v.slice('path:'.length)
+    opts.push({
+      value: v,
+      label: path.split(/[\\/]/).filter(Boolean).pop() || path,
+      type: 'project',
+      paths: [path],
+      unlisted: true,
     })
   }
 
@@ -296,6 +311,7 @@ async function onSubmit(): Promise<void> {
                   </el-tag>
                   <span>{{ opt.label }}</span>
                   <span v-if="opt.type === 'appId'" class="option-count">({{ opt.paths.length }} 个项目)</span>
+                  <span v-if="opt.unlisted" class="option-count">(不在扫描列表里，按路径)</span>
                 </div>
               </el-option>
             </el-select>
@@ -311,7 +327,7 @@ async function onSubmit(): Promise<void> {
             <span>已选 {{ projectPaths.length }} 个项目</span>
           </div>
           <div v-if="projects.length === 0 && groups.length === 0 && !loadingProjects" class="empty-hint">
-            未扫描到 Git 仓库，可点击「更多选择方式」手动输入路径，或在「项目管理」中克隆/添加项目。
+            未扫描到 Git 仓库，可点击「更多选择方式」手动输入路径，或在「分析项目」中克隆/添加项目。
           </div>
 
           <!-- R-14: Advanced options collapsed by default -->
@@ -408,13 +424,19 @@ async function onSubmit(): Promise<void> {
 .card-header {
   display: flex;
   align-items: baseline;
+  flex-wrap: wrap;
   gap: 12px;
+}
+/* 标题不参与收缩：窄屏下让说明文字自己换行，而不是把标题挤成两行 */
+.card-header > span:first-child {
+  flex: none;
 }
 .card-header .hint {
   color: var(--el-text-color-secondary);
   font-size: 12px;
 }
 .project-row {
+  flex-wrap: wrap;
   display: flex;
   align-items: center;
   gap: 8px;

@@ -34,7 +34,7 @@
         <!-- ========== 本地项目 Tab ========== -->
         <el-tab-pane label="本地项目" name="local">
           <div class="card-header tab-header">
-            <span>项目管理</span>
+            <span>分析项目</span>
             <div class="header-buttons">
               <el-button
                 v-write
