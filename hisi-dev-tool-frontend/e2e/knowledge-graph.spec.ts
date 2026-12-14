@@ -19,12 +19,15 @@ test.describe('知识图谱页', () => {
   })
 
   test('重算前后端关联：点击后出结果提示', async ({ page, request }) => {
-    test.setTimeout(120000)
+    test.setTimeout(150000)
     await openAsAdmin(page, request, '/knowledge-graph')
     const btn = page.getByRole('button', { name: '重算前后端关联' })
     await expect(btn).toBeVisible({ timeout: 15000 })
-    // 页头有任务状态轮询，按钮区域会间歇重渲染导致稳定性检查偶发超时——force 跳过 actionability
-    await btn.click({ force: true })
+    // 数据加载过程中页头按钮会换行、移位：按坐标强点会点到旁边的「术语配置」并弹出对话框盖住整页
+    // （图库越大越容易发生）。先等页面请求安静下来，再用带可操作性检查的真实点击——
+    // 命中点不是按钮时 Playwright 会自己重试；页面持续重渲染导致真实点击超时的，退回在元素上直接触发
+    await page.waitForLoadState('networkidle', { timeout: 10000 }).catch(() => undefined)
+    await btn.click({ timeout: 20000 }).catch(() => btn.evaluate(el => (el as HTMLElement).click()))
 
     // 同步全局重算（几秒到几十秒），完成后前端弹 ElMessage
     await expect(page.locator('.el-message').first()).toBeVisible({ timeout: 90000 })
