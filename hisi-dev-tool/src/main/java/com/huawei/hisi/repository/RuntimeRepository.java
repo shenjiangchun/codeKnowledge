@@ -34,13 +34,15 @@ public class RuntimeRepository {
 
     // ──────────────────────────── runtime ────────────────────────────
 
+    // 令牌哈希不进这一行（同 TaskRow 的做法）：RuntimeRow 会原样出现在管理接口的返回里，
+    // 认证只按哈希查行，不需要把哈希读出来
     public record RuntimeRow(Long id, String owner, String name, String version,
-                             String tokenHash, String status, Long lastSeenAt, Long createdAt,
+                             String status, Long lastSeenAt, Long createdAt,
                              Long tokenExpiresAt, String location) {}
 
     private static final RowMapper<RuntimeRow> RUNTIME_MAPPER = (rs, n) ->
             new RuntimeRow(rs.getLong("id"), rs.getString("owner"), rs.getString("name"),
-                    rs.getString("version"), rs.getString("token_hash"), rs.getString("status"),
+                    rs.getString("version"), rs.getString("status"),
                     rs.getLong("last_seen_at") == 0 ? null : rs.getLong("last_seen_at"),
                     rs.getLong("created_at"),
                     rs.getLong("token_expires_at") == 0 ? null : rs.getLong("token_expires_at"),
