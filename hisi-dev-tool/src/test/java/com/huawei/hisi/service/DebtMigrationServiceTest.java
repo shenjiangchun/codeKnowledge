@@ -4,6 +4,7 @@ import com.huawei.hisi.model.Project;
 import com.huawei.hisi.repository.IssueRepository;
 import com.huawei.hisi.repository.ProjectRepository;
 import com.huawei.hisi.repository.UserRepository;
+import com.huawei.hisi.workbench.event.WorkbenchItemsSyncedEvent;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -16,7 +17,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * 技术债迁移（v7.0 M1.7）：workbench_item 全量映射、五态映射、幂等、旧表不删。
+ * 技术债迁移（v7.0 M1.7）：workbench_item 全量映射、五态映射、幂等、旧表不删、汇总后补映射。
  * 真实内存 SQLite。
  */
 class DebtMigrationServiceTest {
@@ -149,6 +150,31 @@ class DebtMigrationServiceTest {
         seedItem("k7", "log", "D:/other", "P2", "NEW");
         assertEquals(1, service.migrate());
         assertEquals(2, projects.findAll().size(), "复用既有项目，不新建");
+    }
+
+    @Test
+    @DisplayName("启动后新增的待办：汇总落库事件触发补映射（无需重启）；重复触发不重复建 issue")
+    void syncEventMapsNewItemsWithoutRestart() {
+        seedItem("k1", "log", "D:/proj/demo", "P0", "NEW");
+        assertEquals(1, service.migrate(), "启动时的全量映射");
+        IssueRepository issues = new IssueRepository(jdbc);
+
+        // 运行期间新产生的待办（日志分析 / 架构分析 / 内网同步写入 workbench_item）
+        seedItem("k2", "arch_ai", "D:/proj/demo", "P1", "NEW");
+        service.onWorkbenchItemsSynced(new WorkbenchItemsSyncedEvent(1));
+
+        List<com.huawei.hisi.model.TeamIssue> debts = issues.listDebt(null, null, null, null);
+        assertEquals(2, debts.size());
+        com.huawei.hisi.model.TeamIssue k2 = debtByTitle(debts, "k2标题");
+        assertEquals("todo", k2.status());
+        assertEquals("arch_ai", k2.evidenceSource());
+        assertEquals("high", k2.priority());
+        assertEquals(2, jdbc.queryForObject("SELECT COUNT(*) FROM team_debt_issue_map", Integer.class));
+
+        // 下一轮汇总没有新增：事件照样到达，但不能重复映射
+        service.onWorkbenchItemsSynced(new WorkbenchItemsSyncedEvent(0));
+        assertEquals(2, issues.listDebt(null, null, null, null).size());
+        assertEquals(2, jdbc.queryForObject("SELECT COUNT(*) FROM team_debt_issue_map", Integer.class));
     }
 
     @Test

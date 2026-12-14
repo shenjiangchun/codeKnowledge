@@ -4,9 +4,11 @@ import com.huawei.hisi.model.Project;
 import com.huawei.hisi.model.TeamIssue;
 import com.huawei.hisi.repository.IssueRepository;
 import com.huawei.hisi.repository.ProjectRepository;
+import com.huawei.hisi.workbench.event.WorkbenchItemsSyncedEvent;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.boot.ApplicationArguments;
 import org.springframework.boot.ApplicationRunner;
+import org.springframework.context.event.EventListener;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 
@@ -24,6 +26,9 @@ import java.util.UUID;
  *   why → evidence_root_cause（根因摘要）、suggestion → description
  * - 项目归属：按 canonical_root 找注册表项目，找不到则新建（PRIVATE）
  * - team_debt_issue_map 记录对应关系；旧表一律不删不改
+ *
+ * <p>启动之外，每轮待办汇总落库后也会补映射新增条目（见 onWorkbenchItemsSynced），
+ * 技术债看板不必等下一次重启才更新。
  */
 @Slf4j
 @Component
@@ -50,10 +55,20 @@ public class DebtMigrationService implements ApplicationRunner {
         }
     }
 
+    /** 待办汇总落库后补映射：新增条目随即进入技术债看板，不必等下一次重启。 */
+    @EventListener
+    public void onWorkbenchItemsSynced(WorkbenchItemsSyncedEvent event) {
+        int migrated = migrate();
+        if (migrated > 0) {
+            log.info("[DebtMigration] 汇总后新增 {} 条技术债映射（本轮新增待办 {} 条）", migrated, event.created());
+        }
+    }
+
     private record DebtRow(Long id, String itemKey, String source, String projectPath, String title,
                            String location, String severity, String status, String why, String suggestion) {}
 
-    public int migrate() {
+    // 启动线程与汇总线程（定时/手动）都会进来：串行化，避免同一条待办被映射成两个 issue
+    public synchronized int migrate() {
         Integer tableCount = jdbc.queryForObject(
                 "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='workbench_item'", Integer.class);
         if (tableCount == null || tableCount == 0) {

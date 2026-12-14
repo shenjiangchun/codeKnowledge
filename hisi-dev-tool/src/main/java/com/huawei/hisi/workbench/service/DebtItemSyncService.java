@@ -10,11 +10,13 @@ import com.huawei.hisi.repository.AppLogConfigRepository;
 import com.huawei.hisi.repository.LogAnalysisRepository;
 import com.huawei.hisi.repository.LogAnalysisRepository.LogAnalysisReportEntity;
 import com.huawei.hisi.utils.PathUtils;
+import com.huawei.hisi.workbench.event.WorkbenchItemsSyncedEvent;
 import com.huawei.hisi.workbench.intranet.IntranetSyncService;
 import com.huawei.hisi.workbench.model.WorkbenchItem;
 import com.huawei.hisi.workbench.repository.WorkbenchRepository;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
@@ -35,6 +37,9 @@ import java.util.Set;
  * <p>按键 upsert（同一问题多次出现只会更新内容与出现次数），用户的状态决定
  * （IGNORED / DONE / RUNNING / WAITING）不会被同步覆盖。聚合只做读表，
  * 图谱影响面在详情接口按需查询，避免批量同步拖慢。
+ *
+ * <p>每轮汇总落库后发布 {@link WorkbenchItemsSyncedEvent}：下游（技术债映射）
+ * 据此把新增待办接进团队看板，不必等下一次重启。
  */
 @Slf4j
 @Service
@@ -51,6 +56,7 @@ public class DebtItemSyncService {
     private final WorkbenchRepository workbenchRepository;
     private final IntranetSyncService intranetSyncService;
     private final ObjectMapper objectMapper;
+    private final ApplicationEventPublisher eventPublisher;
 
     private final boolean syncEnabled;
 
@@ -61,6 +67,7 @@ public class DebtItemSyncService {
                                WorkbenchRepository workbenchRepository,
                                IntranetSyncService intranetSyncService,
                                ObjectMapper objectMapper,
+                               ApplicationEventPublisher eventPublisher,
                                @Value("${workbench.sync.enabled:true}") boolean syncEnabled) {
         this.logRepository = logRepository;
         this.appLogConfigRepository = appLogConfigRepository;
@@ -69,6 +76,7 @@ public class DebtItemSyncService {
         this.workbenchRepository = workbenchRepository;
         this.intranetSyncService = intranetSyncService;
         this.objectMapper = objectMapper;
+        this.eventPublisher = eventPublisher;
         this.syncEnabled = syncEnabled;
     }
 
@@ -136,6 +144,13 @@ public class DebtItemSyncService {
         long archItems = candidates.size() - logItems - intranetItems;
         log.info("[WorkbenchSync] 候选 {} 条（新增 {}），日志 {} 架构 {} 内网 {}",
                 candidates.size(), created, logItems, archItems, intranetItems);
+        // 落库后通知下游（技术债映射）。它是汇总的「后续动作」：下游失败只记录，
+        // 不能让已经落库的汇总被当成失败（定时任务会记一条误导性的错误，手动接口会返回 500）
+        try {
+            eventPublisher.publishEvent(new WorkbenchItemsSyncedEvent(created));
+        } catch (Exception e) {
+            log.error("[WorkbenchSync] 汇总后的后续处理失败（技术债映射会在下次汇总或重启时重试）", e);
+        }
         return SyncStats.of((int) logItems, (int) archItems, (int) intranetItems, created);
     }
 

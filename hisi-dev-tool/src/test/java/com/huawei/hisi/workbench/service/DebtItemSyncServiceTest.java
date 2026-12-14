@@ -15,6 +15,7 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
@@ -28,6 +29,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+import com.huawei.hisi.workbench.event.WorkbenchItemsSyncedEvent;
 import com.huawei.hisi.workbench.intranet.IntranetPlatformRegistry;
 import com.huawei.hisi.workbench.intranet.IntranetSyncService;
 import java.util.List;
@@ -35,13 +37,82 @@ import java.util.List;
 class DebtItemSyncServiceTest {
 
     private final ObjectMapper objectMapper = new ObjectMapper();
+    /** 默认的发布器只记录：每个用例里 sync() 一共发出了哪些事件。 */
+    private final List<Object> published = new ArrayList<>();
 
     private DebtItemSyncService service(LogAnalysisRepository logs, AppLogConfigRepository configs,
                                         ArchDiagnosisSnapshotRepository snapshots, AgentEventRepository events,
                                         WorkbenchRepository repo) {
         // 内网源用零适配器的真实注册表：默认关闭,同步链路行为与之前完全一致
         IntranetSyncService intranet = new IntranetSyncService(new IntranetPlatformRegistry(List.of()));
-        return new DebtItemSyncService(logs, configs, snapshots, events, repo, intranet, objectMapper, true);
+        return new DebtItemSyncService(logs, configs, snapshots, events, repo, intranet, objectMapper,
+                published::add, true);
+    }
+
+    // ──────────────────────────── 汇总后事件 ────────────────────────────
+
+    @Test
+    void syncPublishesOneEventCarryingTheNumberOfNewItems() {
+        LogAnalysisRepository logs = mock(LogAnalysisRepository.class);
+        LogAnalysisReportEntity report = new LogAnalysisReportEntity();
+        report.setReportId(9L);
+        report.setErrorType("SQLException");
+        report.setQueryParams(Map.of("projectPath", "D:/svc"));
+        when(logs.findByStatus("completed")).thenReturn(List.of(report));
+        service(logs, mock(AppLogConfigRepository.class), mock(ArchDiagnosisSnapshotRepository.class),
+                mock(AgentEventRepository.class), mock(WorkbenchRepository.class)).sync();
+
+        assertEquals(1, published.size());
+        assertEquals(1, ((WorkbenchItemsSyncedEvent) published.get(0)).created());
+    }
+
+    @Test
+    void syncStillPublishesWhenNothingIsNewSoUnmappedLeftoversGetRetried() {
+        LogAnalysisRepository logs = mock(LogAnalysisRepository.class);
+        LogAnalysisReportEntity report = new LogAnalysisReportEntity();
+        report.setReportId(9L);
+        report.setErrorType("SQLException");
+        report.setQueryParams(Map.of("projectPath", "D:/svc"));
+        when(logs.findByStatus("completed")).thenReturn(List.of(report));
+        WorkbenchRepository repo = mock(WorkbenchRepository.class);
+        when(repo.listItems()).thenReturn(List.of(WorkbenchItem.builder().itemKey("log:D:/svc:9").build()));
+
+        service(logs, mock(AppLogConfigRepository.class), mock(ArchDiagnosisSnapshotRepository.class),
+                mock(AgentEventRepository.class), repo).sync();
+
+        // 上一轮没映射成功的条目靠这一次补上，所以没有新增也要发
+        assertEquals(1, published.size());
+        assertEquals(0, ((WorkbenchItemsSyncedEvent) published.get(0)).created());
+    }
+
+    @Test
+    void nothingToAggregatePublishesNothing() {
+        service(mock(LogAnalysisRepository.class), mock(AppLogConfigRepository.class),
+                mock(ArchDiagnosisSnapshotRepository.class), mock(AgentEventRepository.class),
+                mock(WorkbenchRepository.class)).sync();
+
+        assertTrue(published.isEmpty());
+    }
+
+    @Test
+    void aFailingListenerDoesNotTurnTheSyncIntoAFailure() {
+        LogAnalysisRepository logs = mock(LogAnalysisRepository.class);
+        LogAnalysisReportEntity report = new LogAnalysisReportEntity();
+        report.setReportId(9L);
+        report.setErrorType("SQLException");
+        report.setQueryParams(Map.of("projectPath", "D:/svc"));
+        when(logs.findByStatus("completed")).thenReturn(List.of(report));
+        WorkbenchRepository repo = mock(WorkbenchRepository.class);
+        IntranetSyncService intranet = new IntranetSyncService(new IntranetPlatformRegistry(List.of()));
+        DebtItemSyncService service = new DebtItemSyncService(logs, mock(AppLogConfigRepository.class),
+                mock(ArchDiagnosisSnapshotRepository.class), mock(AgentEventRepository.class), repo, intranet,
+                objectMapper, event -> { throw new IllegalStateException("映射失败"); }, true);
+
+        // 待办已经落库：汇总必须照常返回统计，不能因为下游失败而抛出
+        DebtItemSyncService.SyncStats stats = service.sync();
+
+        assertEquals(1, stats.changed());
+        verify(repo).upsertItem(any(WorkbenchItem.class));
     }
 
     // ──────────────────────────── 纯函数 ────────────────────────────
