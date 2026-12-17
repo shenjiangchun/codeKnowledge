@@ -15,6 +15,9 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.BiConsumer;
+import java.util.function.Function;
+import java.util.function.Supplier;
 
 /**
  * 前端节点向量化服务。
@@ -22,11 +25,16 @@ import java.util.Map;
  * <p>在「构建前后端完整图谱」流程中，为前端节点（Component/FrontendRoute/ApiClient）
  * 生成描述文本并调用 embedding 服务写回 {@code descriptionEmbedding}。单个节点向量
  * 生成失败不阻断其余节点（保留节点、计数失败）。</p>
+ *
+ * <p>2026-12-17 优化（P1.4）：逐条串行 HTTP 改为批量 embedding（每批
+ * {@value #EMBEDDING_BATCH} 个文本一次请求），失败批降级逐条。</p>
  */
 @Service
 @RequiredArgsConstructor
 @Slf4j
 public class FrontendNodeVectorizer {
+
+    private static final int EMBEDDING_BATCH = 50;
 
     private final EmbeddingService embeddingService;
     private final Neo4jComponentNodeRepository componentNodeRepository;
@@ -55,56 +63,77 @@ public class FrontendNodeVectorizer {
     }
 
     private int vectorizeComponents(String projectPath) {
-        int ok = 0;
-        int fail = 0;
-        for (ComponentNode node : componentNodeRepository.findWithoutEmbeddingByProjectPath(projectPath)) {
-            try {
-                float[] emb = embeddingService.generateEmbedding(
-                        FrontendNodeDescriptionBuilder.forComponent(node));
-                componentNodeRepository.updateDescriptionEmbedding(node.getComponentId(), toDoubleList(emb));
-                ok++;
-            } catch (Exception e) {
-                fail++;
-                log.warn("[FrontendNodeVectorizer] Component 向量失败: {}", node.getComponentId(), e);
-            }
-        }
-        logFail("Component", ok, fail);
-        return ok;
+        return vectorizeType("Component",
+                () -> componentNodeRepository.findWithoutEmbeddingByProjectPath(projectPath),
+                FrontendNodeDescriptionBuilder::forComponent,
+                (node, emb) -> componentNodeRepository.updateDescriptionEmbedding(
+                        node.getComponentId(), toDoubleList(emb)));
     }
 
     private int vectorizeRoutes(String projectPath) {
-        int ok = 0;
-        int fail = 0;
-        for (FrontendRouteNode node : frontendRouteNodeRepository.findWithoutEmbeddingByProjectPath(projectPath)) {
-            try {
-                float[] emb = embeddingService.generateEmbedding(
-                        FrontendNodeDescriptionBuilder.forRoute(node));
-                frontendRouteNodeRepository.updateDescriptionEmbedding(node.getFrontendRouteId(), toDoubleList(emb));
-                ok++;
-            } catch (Exception e) {
-                fail++;
-                log.warn("[FrontendNodeVectorizer] FrontendRoute 向量失败: {}", node.getFrontendRouteId(), e);
-            }
-        }
-        logFail("FrontendRoute", ok, fail);
-        return ok;
+        return vectorizeType("FrontendRoute",
+                () -> frontendRouteNodeRepository.findWithoutEmbeddingByProjectPath(projectPath),
+                FrontendNodeDescriptionBuilder::forRoute,
+                (node, emb) -> frontendRouteNodeRepository.updateDescriptionEmbedding(
+                        node.getFrontendRouteId(), toDoubleList(emb)));
     }
 
     private int vectorizeApiClients(String projectPath) {
+        return vectorizeType("ApiClient",
+                () -> apiClientNodeRepository.findWithoutEmbeddingByProjectPath(projectPath),
+                FrontendNodeDescriptionBuilder::forApiClient,
+                (node, emb) -> apiClientNodeRepository.updateDescriptionEmbedding(
+                        node.getApiClientId(), toDoubleList(emb)));
+    }
+
+    /**
+     * 通用批量向量化：查询待处理节点 → 按 {@link #EMBEDDING_BATCH} 分批批量 embedding → 写回。
+     * 批次失败时降级为逐条（保持原有"单节点失败不阻断其余"语义）。
+     */
+    private <T> int vectorizeType(String type, Supplier<List<T>> finder,
+                                  Function<T, String> textBuilder,
+                                  BiConsumer<T, float[]> writer) {
+        List<T> nodes = finder.get();
+        if (nodes.isEmpty()) {
+            return 0;
+        }
         int ok = 0;
         int fail = 0;
-        for (ApiClientNode node : apiClientNodeRepository.findWithoutEmbeddingByProjectPath(projectPath)) {
+        for (int offset = 0; offset < nodes.size(); offset += EMBEDDING_BATCH) {
+            int end = Math.min(offset + EMBEDDING_BATCH, nodes.size());
+            List<T> batch = nodes.subList(offset, end);
+            List<String> texts = batch.stream().map(textBuilder).toList();
             try {
-                float[] emb = embeddingService.generateEmbedding(
-                        FrontendNodeDescriptionBuilder.forApiClient(node));
-                apiClientNodeRepository.updateDescriptionEmbedding(node.getApiClientId(), toDoubleList(emb));
-                ok++;
+                List<float[]> embeddings = embeddingService.batchGenerateEmbeddings(texts);
+                if (embeddings == null || embeddings.size() != batch.size()) {
+                    // 批量响应条数不匹配 → 整批降级逐条（不逐条误判为写失败）
+                    throw new IllegalStateException("批量向量数量不匹配: expected=" + batch.size()
+                            + ", actual=" + (embeddings == null ? 0 : embeddings.size()));
+                }
+                for (int i = 0; i < batch.size(); i++) {
+                    try {
+                        writer.accept(batch.get(i), embeddings.get(i));
+                        ok++;
+                    } catch (Exception e) {
+                        fail++;
+                        log.warn("[FrontendNodeVectorizer] {} 向量写回失败: {}", type, e.getMessage());
+                    }
+                }
             } catch (Exception e) {
-                fail++;
-                log.warn("[FrontendNodeVectorizer] ApiClient 向量失败: {}", node.getApiClientId(), e);
+                log.warn("[FrontendNodeVectorizer] {} 批量向量失败: {}, 降级逐条", type, e.getMessage());
+                for (T node : batch) {
+                    try {
+                        float[] emb = embeddingService.generateEmbedding(textBuilder.apply(node));
+                        writer.accept(node, emb);
+                        ok++;
+                    } catch (Exception ex) {
+                        fail++;
+                        log.warn("[FrontendNodeVectorizer] {} 向量失败", type, ex);
+                    }
+                }
             }
         }
-        logFail("ApiClient", ok, fail);
+        logFail(type, ok, fail);
         return ok;
     }
 

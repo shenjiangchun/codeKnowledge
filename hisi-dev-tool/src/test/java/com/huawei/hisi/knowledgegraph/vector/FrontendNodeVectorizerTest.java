@@ -19,13 +19,15 @@ import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
- * 前端节点向量化单测：描述生成 + 向量写回 + 失败不阻断。
+ * 前端节点向量化单测：描述生成 + 批量向量写回 + 失败不阻断。
+ * 2026-12-17 起走批量契约（batchGenerateEmbeddings），批失败降级逐条 generateEmbedding。
  */
 @ExtendWith(MockitoExtension.class)
 class FrontendNodeVectorizerTest {
@@ -48,7 +50,7 @@ class FrontendNodeVectorizerTest {
     }
 
     @Test
-    @DisplayName("三类节点均生成向量并写回")
+    @DisplayName("三类节点均生成向量并写回（批量路径，每类一次批量调用）")
     void vectorize_allThreeTypes_writesEmbeddings() {
         ComponentNode comp = ComponentNode.builder().componentId("c1").componentName("Home").description("首页").build();
         FrontendRouteNode route = FrontendRouteNode.builder().frontendRouteId("r1").path("/home").componentName("Home").build();
@@ -57,7 +59,10 @@ class FrontendNodeVectorizerTest {
         when(componentNodeRepository.findWithoutEmbeddingByProjectPath("/fe")).thenReturn(List.of(comp));
         when(frontendRouteNodeRepository.findWithoutEmbeddingByProjectPath("/fe")).thenReturn(List.of(route));
         when(apiClientNodeRepository.findWithoutEmbeddingByProjectPath("/fe")).thenReturn(List.of(client));
-        when(embeddingService.generateEmbedding(anyString())).thenReturn(new float[]{0.1f, 0.2f});
+        when(embeddingService.batchGenerateEmbeddings(anyList()))
+                .thenAnswer(inv -> ((List<String>) inv.getArgument(0)).stream()
+                        .map(t -> new float[]{0.1f, 0.2f})
+                        .toList());
 
         Map<String, Object> result = vectorizer.vectorize("/fe");
 
@@ -71,13 +76,16 @@ class FrontendNodeVectorizerTest {
     }
 
     @Test
-    @DisplayName("向量生成失败不阻断其余节点（保留节点，计数成功）")
+    @DisplayName("批量失败且逐条也失败:不抛异常,仅计数 0,不写库")
     void vectorize_failureDoesNotAbortOthers() {
         ComponentNode comp = ComponentNode.builder().componentId("c1").componentName("Home").build();
         when(componentNodeRepository.findWithoutEmbeddingByProjectPath("/fe")).thenReturn(List.of(comp));
         when(frontendRouteNodeRepository.findWithoutEmbeddingByProjectPath("/fe")).thenReturn(List.of());
         when(apiClientNodeRepository.findWithoutEmbeddingByProjectPath("/fe")).thenReturn(List.of());
-        when(embeddingService.generateEmbedding(anyString())).thenThrow(new RuntimeException("timeout"));
+        when(embeddingService.batchGenerateEmbeddings(anyList()))
+                .thenThrow(new RuntimeException("timeout"));
+        when(embeddingService.generateEmbedding(anyString()))
+                .thenThrow(new RuntimeException("timeout"));
 
         Map<String, Object> result = vectorizer.vectorize("/fe");
 
@@ -85,5 +93,21 @@ class FrontendNodeVectorizerTest {
         assertThat(result.get("componentEmbeddings")).isEqualTo(0);
         assertThat(result.get("totalEmbeddings")).isEqualTo(0);
         verify(componentNodeRepository, never()).updateDescriptionEmbedding(anyString(), any());
+    }
+
+    @Test
+    @DisplayName("批量响应条数不匹配:整批降级逐条,逐条成功则计数")
+    void vectorize_batchSizeMismatch_fallsBackToSingle() {
+        ComponentNode comp = ComponentNode.builder().componentId("c1").componentName("Home").build();
+        when(componentNodeRepository.findWithoutEmbeddingByProjectPath("/fe")).thenReturn(List.of(comp));
+        when(frontendRouteNodeRepository.findWithoutEmbeddingByProjectPath("/fe")).thenReturn(List.of());
+        when(apiClientNodeRepository.findWithoutEmbeddingByProjectPath("/fe")).thenReturn(List.of());
+        when(embeddingService.batchGenerateEmbeddings(anyList())).thenReturn(List.of()); // 短响应
+        when(embeddingService.generateEmbedding(anyString())).thenReturn(new float[]{0.1f, 0.2f});
+
+        Map<String, Object> result = vectorizer.vectorize("/fe");
+
+        assertThat(result.get("componentEmbeddings")).isEqualTo(1);
+        verify(componentNodeRepository).updateDescriptionEmbedding(anyString(), any());
     }
 }

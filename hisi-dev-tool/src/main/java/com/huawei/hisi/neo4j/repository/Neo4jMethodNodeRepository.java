@@ -585,6 +585,20 @@ public interface Neo4jMethodNodeRepository extends Neo4jRepository<MethodNode, S
     );
 
     /**
+     * 仅更新双向量（P3 拆写：描述先落库，向量后落库，进程中断不重付 LLM 描述）
+     */
+    @Query("""
+        MATCH (m:Method {nodeId: $nodeId})
+        SET m.descriptionEmbedding = $descriptionEmbedding,
+            m.codeEmbedding = $codeEmbedding
+        """)
+    void updateEmbeddings(
+        @Param("nodeId") String nodeId,
+        @Param("descriptionEmbedding") List<Double> descriptionEmbedding,
+        @Param("codeEmbedding") List<Double> codeEmbedding
+    );
+
+    /**
      * 描述向量相似度查询 (使用余弦相似度)
      * 用于自然语言搜索
      */

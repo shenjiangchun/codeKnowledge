@@ -303,6 +303,13 @@ public class LLMDescriptionService {
      * @return 与输入顺序一致的描述列表
      */
     public List<String> generateDescriptionsBatch(List<MethodNode> nodes) {
+        return generateDescriptionsBatch(nodes, null);
+    }
+
+    /**
+     * 批量生成方法描述（术语表由调用方批外查询一次传入，避免每批重复查库）。
+     */
+    public List<String> generateDescriptionsBatch(List<MethodNode> nodes, String glossarySegment) {
         if (nodes == null || nodes.isEmpty()) {
             return List.of();
         }
@@ -319,7 +326,9 @@ public class LLMDescriptionService {
             methods.add(m);
         }
 
-        String glossary = nodes.isEmpty() ? "" : buildGlossarySegment(nodes.get(0).getProjectPath());
+        String glossary = glossarySegment != null
+                ? glossarySegment
+                : buildGlossarySegment(nodes.get(0).getProjectPath());
 
         try {
             return textService.generateDescriptionsBatch(methods, glossary);
@@ -337,6 +346,11 @@ public class LLMDescriptionService {
             }
             return results;
         }
+    }
+
+    /** 批外查询一次术语表（package-private，供 VectorGenerationService 传入批量调用）。 */
+    String buildGlossarySegmentFor(String projectPath) {
+        return buildGlossarySegment(projectPath);
     }
 
     private String buildGlossarySegment(String projectPath) {

@@ -45,6 +45,22 @@ public class TextModelConfig {
     /** 批量描述生成时的最大 Token 数（默认 2048，0 表示不启用批量专用值，回退 maxTokens） */
     private int batchMaxTokens = 0;
 
+    /** 批量描述分片：每块条目上限（2026-12-17 真实场景 demo 校准：15 条以上错位率显著上升） */
+    private int batchMaxItems = 15;
+
+    /** 批量描述分片：每块字符上限（≈10k token 安全区；Java 代码实测 ~4 字符/token） */
+    private int batchMaxChars = 30000;
+
+    /** 批量 prompt 中单个方法体的截断上限（与单条路径 MAX_METHOD_BODY_LENGTH 对齐） */
+    private int batchBodyCap = 2000;
+
+    /** 批量调用 429/5xx 退避基础延迟（毫秒）。上游免费档实测 75-90s 节拍仍频繁 429，
+     *  5s 级退避完全无效；批量任务默认 60s 起步。 */
+    private long batchRetryBaseDelayMs = 60000;
+
+    /** 批量描述重复率阈值：对齐后重复描述占比超过该值视为质量退化，触发重分片 */
+    private double batchDupThreshold = 0.3;
+
     /** JSON 输出策略: auto | json-mode | prompt-only */
     private String jsonOutputStrategy = "auto";
 }
