@@ -182,6 +182,55 @@ public class WakeupController {
                 : ApiResponse.<Void>builder().code(404).message("规则不存在").build();
     }
 
+    /** P2（2026-12-18）：编辑规则——之前只能删了重建。校验口径与 create 一致。 */
+    @PutMapping("/{wakeupId}")
+    public ApiResponse<WakeupRepository.Wakeup> update(HttpServletRequest request,
+                                                       @PathVariable String projectId,
+                                                       @PathVariable Long issueId,
+                                                       @PathVariable Long wakeupId,
+                                                       @RequestBody Map<String, Object> body) {
+        ApiResponse<Void> gate = gate(request, projectId, issueId);
+        if (gate != null) {
+            return ApiResponse.<WakeupRepository.Wakeup>builder()
+                    .code(gate.getCode()).message(gate.getMessage()).build();
+        }
+        SecurityContext ctx = (SecurityContext) request.getAttribute(SecurityContext.ATTR_NAME);
+        Long userId = userIdOf(ctx);
+        TeamIssue issue = issueRepository.findById(issueId).orElseThrow();
+        if (!isLeadOrAdmin(ctx, projectId, userId) && !owns(issue, ctx, userId)) {
+            return ApiResponse.<WakeupRepository.Wakeup>builder().code(403)
+                    .message("仅自己负责的 issue 可维护唤醒规则（负责人/管理员不限）").build();
+        }
+        String kind = str(body.get("kind"));
+        if (kind == null || !KINDS.contains(kind)) {
+            return ApiResponse.<WakeupRepository.Wakeup>builder().code(400)
+                    .message("kind 只允许 " + KINDS).build();
+        }
+        String condition = str(body.get("condition"));
+        if (parseJson(condition) == null) {
+            return ApiResponse.<WakeupRepository.Wakeup>builder().code(400).message("condition 不是合法 JSON 对象").build();
+        }
+        Long agentId = toLong(body.get("agentId"));
+        if (agentId == null) {
+            return ApiResponse.<WakeupRepository.Wakeup>builder().code(400)
+                    .message("必须选一个智能体：触发时才知道交给谁执行（本平台没有「默认智能体」）").build();
+        }
+        if (agentRepository.findById(agentId).isEmpty()) {
+            return ApiResponse.<WakeupRepository.Wakeup>builder().code(400).message("agent 不存在").build();
+        }
+        try {
+            boolean ok = wakeupService.update(issueId, wakeupId, kind,
+                    condition == null ? "{}" : condition, str(body.get("instruction")), agentId);
+            if (!ok) {
+                return ApiResponse.<WakeupRepository.Wakeup>builder().code(404).message("规则不存在").build();
+            }
+            return ApiResponse.success(wakeupService.list(issueId).stream()
+                    .filter(w -> w.id().equals(wakeupId)).findFirst().orElse(null));
+        } catch (IllegalArgumentException e) {
+            return ApiResponse.<WakeupRepository.Wakeup>builder().code(400).message(e.getMessage()).build();
+        }
+    }
+
     private String str(Object value) {
         return value == null ? null : String.valueOf(value);
     }

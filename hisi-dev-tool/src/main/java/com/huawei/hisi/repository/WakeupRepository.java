@@ -92,6 +92,15 @@ public class WakeupRepository {
         return rows > 0;
     }
 
+    /** P2（2026-12-18）：编辑唤醒规则——之前只能删了重建。 */
+    public boolean update(Long id, String kind, String condition, String instruction, Long agentId) {
+        int rows = jdbc.update("""
+                UPDATE team_wakeup SET kind = ?, condition = ?, instruction = ?, agent_id = ?
+                WHERE id = ?
+                """, kind, condition, instruction, agentId, id);
+        return rows > 0;
+    }
+
     /** 项目级的唤醒规则（F9「定时自动化」页聚合展示用）：规则 + 所属 issue 的序号与标题。 */
     public record WakeupInProject(Wakeup wakeup, String issueIdentifier, String issueTitle) {}
 

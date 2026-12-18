@@ -362,6 +362,12 @@ export const teamOpsApi = {
   }): Promise<{ id: string }> {
     return request.post(`/team/projects/${projectId}/issues/${issueId}/wakeups`, payload)
   },
+  /** P2（2026-12-18）：编辑唤醒规则（之前只能删了重建）。 */
+  updateWakeup(projectId: string, issueId: string | number, id: string, payload: {
+    kind: string; condition?: string; instruction?: string; agentId?: string | number
+  }): Promise<unknown> {
+    return request.put(`/team/projects/${projectId}/issues/${issueId}/wakeups/${id}`, payload)
+  },
   deleteWakeup(projectId: string, issueId: string | number, id: string): Promise<void> {
     return request.delete(`/team/projects/${projectId}/issues/${issueId}/wakeups/${id}`)
   },

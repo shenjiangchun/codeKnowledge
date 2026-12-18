@@ -391,8 +391,49 @@
             <span v-if="w.lastFiredAt" class="muted">上次触发 {{ formatTime(w.lastFiredAt) }}</span>
             <span v-if="w.instruction" class="muted ellipsis" :title="w.instruction">{{ w.instruction }}</span>
             <el-tag v-if="!w.active" size="small" type="info">已关闭</el-tag>
+            <el-button size="small" text :disabled="!perms.wakeup.allowed" @click="openEditWakeup(w)">编辑</el-button>
             <el-button size="small" type="danger" text :disabled="!perms.wakeup.allowed" @click="handleDeleteWakeup(w)">删除</el-button>
           </div>
+          <!-- 唤醒规则编辑（P2：之前只能删了重建） -->
+          <el-dialog v-model="wakeupEditVisible" title="编辑唤醒规则" width="min(520px, 100vw - 32px)" :close-on-click-modal="false">
+            <div class="wakeup-line">
+              <el-select v-model="wakeupEdit.kind" style="width: 170px">
+                <el-option v-for="k in WAKEUP_KINDS" :key="k.value" :value="k.value" :label="k.label" />
+              </el-select>
+              <el-select v-model="wakeupEdit.agentId" placeholder="交给哪个智能体（必选）" style="width: 250px">
+                <el-option v-for="a in agents" :key="String(a.id)" :value="String(a.id)" :label="a.name" />
+              </el-select>
+            </div>
+            <div class="wakeup-line">
+              <el-date-picker
+                v-if="wakeupEdit.kind === 'time_once'"
+                v-model="wakeupEdit.at"
+                type="datetime"
+                value-format="X"
+                placeholder="选择触发时间"
+                style="width: 210px"
+              />
+              <el-select v-else-if="wakeupEdit.kind === 'time_periodic'" v-model="wakeupEdit.intervalSeconds" style="width: 210px">
+                <el-option v-for="o in INTERVALS" :key="o.value" :label="o.label" :value="o.value" />
+              </el-select>
+              <template v-else-if="wakeupEdit.kind === 'other_issue_status'">
+                <IssuePicker v-model="wakeupEdit.refIssueId" :project-id="detail.issue.projectId" :exclude-id="detail.issue.id" width="250px" placeholder="哪一个 issue" />
+                <el-select v-model="wakeupEdit.refStatus" style="width: 130px">
+                  <el-option v-for="s in statuses" :key="s.value" :label="`变为${s.label}`" :value="s.value" />
+                </el-select>
+              </template>
+              <el-select v-else-if="wakeupEdit.kind === 'field_change'" v-model="wakeupEdit.refStatus" style="width: 210px">
+                <el-option v-for="s in statuses" :key="s.value" :label="`状态变为${s.label}`" :value="s.value" />
+              </el-select>
+              <span v-else class="muted">{{ WAKEUP_KINDS.find(k => k.value === wakeupEdit.kind)?.hint }}</span>
+            </div>
+            <el-input v-model="wakeupEdit.instruction" type="textarea" :rows="2"
+              placeholder="唤醒后让智能体做什么（建议写清楚，例如：检查依赖的 issue 是否已完成，完成了就开始开发）" />
+            <template #footer>
+              <el-button @click="wakeupEditVisible = false">取消</el-button>
+              <el-button type="primary" :loading="wakeupEditSaving" :disabled="!wakeupEdit.agentId" @click="handleSaveWakeup">保存</el-button>
+            </template>
+          </el-dialog>
           <div class="wakeup-form">
             <div class="wakeup-line">
               <el-select v-model="newWakeup.kind" style="width: 170px">
@@ -1579,6 +1620,59 @@ async function handleDeleteWakeup(w: WakeupRow) {
     await reloadChildrenAndRelations()
   } catch (err: unknown) {
     notifyApiError(err, '删除失败')
+  }
+}
+
+// ── 唤醒规则编辑（P2：之前只能删了重建）──
+const wakeupEditVisible = ref(false)
+const wakeupEditSaving = ref(false)
+const editingWakeupId = ref<string | null>(null)
+const wakeupEdit = reactive({ kind: 'comment', agentId: '', at: '', intervalSeconds: 3600, refIssueId: null as string | null, refStatus: '', instruction: '' })
+
+function openEditWakeup(w: WakeupRow) {
+  editingWakeupId.value = String(w.id)
+  wakeupEdit.kind = w.kind
+  wakeupEdit.agentId = w.agentId ? String(w.agentId) : ''
+  wakeupEdit.instruction = w.instruction || ''
+  wakeupEdit.at = ''
+  wakeupEdit.refIssueId = null
+  wakeupEdit.refStatus = ''
+  try {
+    const c = JSON.parse(w.condition || '{}')
+    if (w.kind === 'time_once' && c.at) wakeupEdit.at = String(c.at)
+    if (w.kind === 'time_periodic' && c.intervalSeconds) wakeupEdit.intervalSeconds = Number(c.intervalSeconds)
+    if (w.kind === 'field_change' && c.value) wakeupEdit.refStatus = String(c.value)
+    if (w.kind === 'other_issue_status') { wakeupEdit.refIssueId = String(c.issueId ?? ''); wakeupEdit.refStatus = String(c.status ?? '') }
+  } catch { /* 条件解析不了就只改能改的字段 */ }
+  wakeupEditVisible.value = true
+}
+
+function buildEditCondition(): string {
+  switch (wakeupEdit.kind) {
+    case 'time_once': return JSON.stringify({ at: Number(wakeupEdit.at) || 0 })
+    case 'time_periodic': return JSON.stringify({ intervalSeconds: Number(wakeupEdit.intervalSeconds) || 3600 })
+    case 'field_change': return JSON.stringify({ value: wakeupEdit.refStatus })
+    case 'other_issue_status': return JSON.stringify({ issueId: wakeupEdit.refIssueId, status: wakeupEdit.refStatus })
+    default: return '{}'
+  }
+}
+
+async function handleSaveWakeup() {
+  if (!detail.value || !editingWakeupId.value) return
+  wakeupEditSaving.value = true
+  try {
+    await teamOpsApi.updateWakeup(detail.value.issue.projectId, detail.value.issue.id, editingWakeupId.value, {
+      kind: wakeupEdit.kind, condition: buildEditCondition(),
+      instruction: wakeupEdit.instruction.trim() || undefined,
+      agentId: wakeupEdit.agentId || undefined,
+    })
+    wakeupEditVisible.value = false
+    await reloadChildrenAndRelations()
+    ElMessage.success('唤醒规则已更新')
+  } catch (err: unknown) {
+    notifyApiError(err, '保存失败')
+  } finally {
+    wakeupEditSaving.value = false
   }
 }
 

@@ -60,6 +60,16 @@ public class WakeupService {
         return wakeupRepository.listByIssue(issueId);
     }
 
+    /** P2（2026-12-18）：编辑规则。规则必须属于该 issue；编辑不改变触发记录（last_fired_at 保留）。
+     *  kind/condition/agentId 的合法性由控制器校验（与 create 同口径）。 */
+    public boolean update(Long issueId, Long wakeupId, String kind, String conditionJson, String instruction, Long agentId) {
+        boolean belongs = wakeupRepository.listByIssue(issueId).stream().anyMatch(w -> w.id().equals(wakeupId));
+        if (!belongs) {
+            return false;
+        }
+        return wakeupRepository.update(wakeupId, kind, conditionJson == null ? "{}" : conditionJson, instruction, agentId);
+    }
+
     public boolean delete(Long issueId, Long wakeupId) {
         return wakeupRepository.listByIssue(issueId).stream()
                 .anyMatch(w -> w.id().equals(wakeupId)) && wakeupRepository.delete(wakeupId);

@@ -172,6 +172,7 @@ function onUpdate(v: unknown) {
     :loading="loading"
     :placeholder="placeholder"
     :disabled="disabled"
+    :title="placeholder"
     :style="{ width }"
     class="user-picker"
     popper-class="user-picker-popper"

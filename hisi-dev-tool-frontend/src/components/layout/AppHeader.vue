@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
-import { Menu, Search, Bell, Loading } from '@element-plus/icons-vue'
+import { Menu, Search, Bell, Loading, QuestionFilled } from '@element-plus/icons-vue'
 import UserDropdown from '@/components/auth/UserDropdown.vue'
 import CommandPalette from './CommandPalette.vue'
 import CenterDrawer from './CenterDrawer.vue'
 import ProjectSwitchDrawer from './ProjectSwitchDrawer.vue'
+import HelpDialog from './HelpDialog.vue'
 import { useShell } from '@/composables/useShell'
 import { useAuthStore } from '@/stores/auth'
 import { useAppStore } from '@/stores/app'
@@ -22,6 +23,7 @@ const appStore = useAppStore()
 const emit = defineEmits<{ (e: 'toggle-menu'): void }>()
 
 const inboxOpen = ref(false)
+const helpOpen = ref(false)
 const trayOpen = ref(false)
 // 命令面板与「分析项目」抽屉的开关放在共享状态里：首页能直接拉起搜索，侧栏置灰的分析项被点击时也能打开抽屉
 const paletteOpen = shell.paletteOpen
@@ -109,6 +111,11 @@ watch(() => authStore.isLoggedIn, (v) => {
       <kbd>Ctrl K</kbd>
     </button>
 
+    <button class="tb-btn" type="button" title="帮助：关键概念与常见问题" @click="helpOpen = true">
+      <el-icon><QuestionFilled /></el-icon>
+      <span class="lbl">帮助</span>
+    </button>
+
     <button class="tb-btn" type="button" title="待确认中心：只统计与你和你的项目有关、需要你处理的事项" @click="inboxOpen = true">
       <el-icon><Bell /></el-icon>
       <span class="lbl">待确认</span>
@@ -125,6 +132,7 @@ watch(() => authStore.isLoggedIn, (v) => {
   </el-header>
 
   <CommandPalette v-model="paletteOpen" />
+  <HelpDialog v-model="helpOpen" />
   <CenterDrawer v-model="inboxOpen" kind="pending" />
   <CenterDrawer v-model="trayOpen" kind="running" />
   <ProjectSwitchDrawer v-model="projectOpen" />
