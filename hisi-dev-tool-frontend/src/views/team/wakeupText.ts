@@ -6,7 +6,7 @@ export interface WakeupKindInfo {
 }
 
 export const WAKEUP_KINDS: WakeupKindInfo[] = [
-  { value: 'comment', label: '有人评论时', hint: '任何人在这个 issue 下评论就唤醒（「确认/驳回/追问」这类门禁回复除外）' },
+  { value: 'comment', label: '有人评论时', hint: '评论里 @到这个智能体才会唤醒（「确认/驳回/追问」这类门禁回复除外）；普通讨论不会触发' },
   { value: 'time_once', label: '到某个时间点', hint: '' },
   { value: 'time_periodic', label: '按周期反复', hint: '' },
   { value: 'field_change', label: '状态变为…时', hint: '' },

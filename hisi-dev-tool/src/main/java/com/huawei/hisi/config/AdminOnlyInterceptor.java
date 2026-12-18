@@ -92,6 +92,14 @@ public class AdminOnlyInterceptor implements HandlerInterceptor {
             return true;
         }
 
+        // P0-3（2026-12-18 体验轮复发修复）：项目设置保存（PUT /api/team/projects/{id}）登录即可进入，
+        // 由 ProjectRegistryController.canManage 按 ADMIN / 该项目 LEAD 双角色裁决。
+        // 上一版只给 LEAD 加了前端入口，没放行这条写接口——负责人保存代码目录被拦 403，智能体链全线阻塞
+        if ("PUT".equals(method) && uri.startsWith("/api/team/projects/")
+                && !uri.substring("/api/team/projects/".length()).contains("/")) {
+            return true;
+        }
+
         // v7.0 M1：成员自行申请入项目（POST /api/team/projects/{id}/apply）登录即可进入，
         // 由 ProjectRegistryController 裁决（PENDING，待负责人审批）
         if ("POST".equals(method) && uri.startsWith("/api/team/projects/") && uri.endsWith("/apply")) {

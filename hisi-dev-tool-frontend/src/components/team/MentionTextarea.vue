@@ -222,7 +222,9 @@ onBeforeUnmount(() => {
   z-index: 20;
   left: 0;
   right: 0;
-  bottom: calc(100% - 30px);
+  /* P4 轮修复：原来 bottom: calc(100% - 30px) 让候选框下沿压回输入框、甚至挡住下方「发表」按钮——
+     点发表时点击被候选层吃掉（真机 30 秒无请求）。改为纯上方展开，不覆盖输入框与按钮 */
+  bottom: 100%;
   max-height: 220px;
   overflow: auto;
   padding: 4px;

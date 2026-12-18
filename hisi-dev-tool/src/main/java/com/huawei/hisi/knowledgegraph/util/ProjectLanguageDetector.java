@@ -2,6 +2,7 @@ package com.huawei.hisi.knowledgegraph.util;
 
 import lombok.extern.slf4j.Slf4j;
 
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -78,12 +79,31 @@ public final class ProjectLanguageDetector {
 
     /**
      * Check if the project has Java-specific marker files.
+     * P4 轮（2026-12-18）修复：monorepo 根（pom 在一级子模块、前端也在子目录）原来被误判成 TS——
+     * 主仓库根无 pom.xml，但根下 1000 个文件里必有 .ts → 走 codegraph 路径 → CLI 缺失整图建不了。
+     * Java 标记放宽到一级子模块，且 Java 优先级高于 TS。
      */
     private static boolean hasJavaMarkers(Path root) {
-        return Files.exists(root.resolve("pom.xml"))
+        if (Files.exists(root.resolve("pom.xml"))
             || Files.exists(root.resolve("build.gradle"))
             || Files.exists(root.resolve("build.gradle.kts"))
-            || Files.exists(root.resolve("src/main/java"));
+            || Files.exists(root.resolve("src/main/java"))) {
+            return true;
+        }
+        // monorepo：一级子模块带 Java 标记即按 Java 处理（前端子目录的 .ts 不该把整个仓库判成 TS）
+        try (java.util.stream.Stream<Path> dirs = Files.list(root)) {
+            for (Path d : dirs.filter(Files::isDirectory).toList()) {
+                if (Files.exists(d.resolve("pom.xml"))
+                        || Files.exists(d.resolve("src/main/java"))
+                        || Files.exists(d.resolve("build.gradle"))
+                        || Files.exists(d.resolve("build.gradle.kts"))) {
+                    return true;
+                }
+            }
+        } catch (IOException ignored) {
+            // 根目录读不了：按既有信号走
+        }
+        return false;
     }
 
     /**
