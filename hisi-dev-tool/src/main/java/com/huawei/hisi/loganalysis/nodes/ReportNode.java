@@ -33,6 +33,13 @@ public class ReportNode implements LogAnalysisDagNode {
         String rootCauseAnalysis = (String) input.get("rootCauseAnalysis");
         List<Map<String, Object>> fixSuggestions = (List<Map<String, Object>>) input.get("fixSuggestions");
         String confidence = (String) input.get("analysisConfidence");
+        // 与 v1 同一口径：报告置信度用 Round1 的模式置信度（ClaudeAnalyzeNode.mergeResults 即如此）。
+        // 综合置信度缺失（含显式 unknown）时回退 patternConfidence——卡片不能一边显示 unknown、
+        // 一边正文里写着 medium，自相矛盾
+        if ((confidence == null || confidence.isBlank() || "unknown".equalsIgnoreCase(confidence))
+                && input.get("patternConfidence") instanceof String p && !p.isBlank()) {
+            confidence = p;
+        }
         List<Map<String, Object>> keyFrames = (List<Map<String, Object>>) input.get("keyFrames");
         List<?> entryPoints = (List<?>) input.get("entryPoints");
         String errorFingerprint = (String) input.get("errorFingerprint");

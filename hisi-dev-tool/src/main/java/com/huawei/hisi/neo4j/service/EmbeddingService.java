@@ -43,7 +43,8 @@ public class EmbeddingService {
         }
 
         float[] embedding = embeddingService.generateEmbedding(text);
-        log.info("[EMBEDDING-API] dim={}, text='{}'", embedding.length, truncateText(text, 30));
+        // P2.9：万级调用时 INFO 级逐条日志 I/O 可观，降为 DEBUG
+        log.debug("[EMBEDDING-API] dim={}, text='{}'", embedding.length, truncateText(text, 30));
         return embedding;
     }
 

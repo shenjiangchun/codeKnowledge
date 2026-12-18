@@ -111,6 +111,7 @@ public class CrossServiceLinkScheduler {
                     + " INFERRED=" + r.byConfidence().getOrDefault("INFERRED", 0)
                     + " AMBIGUOUS=" + r.byConfidence().getOrDefault("AMBIGUOUS", 0)
                     + " UNRESOLVED=" + r.byConfidence().getOrDefault("UNRESOLVED", 0)
+                    + " self=" + r.selfCalls()
                     + " degraded=" + r.degraded() + " deleted=" + r.deleted();
             if (task != null) {
                 // 写进去的边都算成功（没对上的也落了占位边，不算任务失败）；分布写进说明列做展示
@@ -120,7 +121,8 @@ public class CrossServiceLinkScheduler {
             }
             log.info("[XService] 全局重连完成: {}", detail);
             return Map.of("status", "DONE", "trigger", trigger, "matched", r.matched(), "unresolved", r.unresolved(),
-                    "degraded", r.degraded(), "stale", r.stale(), "deleted", r.deleted(), "byConfidence", r.byConfidence());
+                    "degraded", r.degraded(), "stale", r.stale(), "deleted", r.deleted(), "byConfidence", r.byConfidence(),
+                    "self", r.selfCalls());
         } catch (Exception e) {
             log.error("[XService] 全局重连失败: {}", e.getMessage(), e);
             if (task != null) {
@@ -185,7 +187,7 @@ public class CrossServiceLinkScheduler {
             log.warn("[XService] 查找指向 {} 的调用方失败，只重算它自己的边: {}", project, e.getMessage());
         }
         CrossServiceLinker.Result r = linker.relink(scope);
-        log.info("[XService] 局部重连完成: callers={} matched={} unresolved={} degraded={}",
-                scope, r.matched(), r.unresolved(), r.degraded());
+        log.info("[XService] 局部重连完成: callers={} matched={} unresolved={} self={} degraded={}",
+                scope, r.matched(), r.unresolved(), r.selfCalls(), r.degraded());
     }
 }

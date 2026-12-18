@@ -15,6 +15,7 @@ import org.springframework.web.client.ResourceAccessException;
 import org.springframework.web.client.RestTemplate;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicLong;
@@ -85,6 +86,18 @@ public class UnifiedTextService {
      * 若 {@code finish_reason=length}（token 预算耗尽），会自动以 2x max_tokens 重试一次。
      */
     public String generateText(String prompt) {
+        return generateText(prompt, 100);
+    }
+
+    /**
+     * 通用文本生成，结果截断上限可配置。
+     * 入口详细描述（100-200 字目标）需用 {@link #generateTextWithLimit} 避免被 100 字截断。
+     */
+    public String generateTextWithLimit(String prompt, int maxChars) {
+        return generateText(prompt, maxChars);
+    }
+
+    private String generateText(String prompt, int maxChars) {
         int maxRetries = config.getMaxRetries();
         long baseDelay = config.getRetryBaseDelayMs();
 
@@ -128,13 +141,13 @@ public class UnifiedTextService {
                 long apiMs = System.currentTimeMillis() - apiStart;
                 log.info("[TextModel] API响应耗时={}ms, status={}, body={}", apiMs, response.getStatusCode(), truncate(response.getBody(), 300));
 
-                String result = extractTextContent(response.getBody());
+                String result = extractTextContent(response.getBody(), maxChars);
 
                 // finish_reason=length → token 预算不够，推理模型思考链吃光了预算
                 // 用 2x max_tokens 重试一次（不走外层重试循环，因为不是错误，只是截断）
                 if (isFinishReasonLength(response.getBody()) && config.getMaxTokens() < 2048) {
                     log.warn("[TextModel] finish_reason=length, 以 max_tokens={} 重试一次", config.getMaxTokens() * 2);
-                    String longer = retryWithMoreTokens(prompt, config.getMaxTokens() * 2);
+                    String longer = retryWithMoreTokens(prompt, config.getMaxTokens() * 2, maxChars);
                     // 重试可能超时返回 null——保留首轮已经拿到的有效结果，而不是覆盖成 null
                     if (longer != null) {
                         result = longer;
@@ -202,7 +215,7 @@ public class UnifiedTextService {
     /**
      * 以更大的 max_tokens 重试一次文本生成（用于推理模型思考链消耗预算的场景）。
      */
-    private String retryWithMoreTokens(String prompt, int overrideMaxTokens) {
+    private String retryWithMoreTokens(String prompt, int overrideMaxTokens, int maxChars) {
         try {
             String url = config.getBaseUrl() + "/chat/completions";
 
@@ -234,7 +247,7 @@ public class UnifiedTextService {
                     () -> rt.exchange(url, HttpMethod.POST, entity, String.class));
             log.info("[TextModel] 重试文本生成成功: status={}, body={}", response.getStatusCode(), truncate(response.getBody(), 300));
 
-            return extractTextContent(response.getBody());
+            return extractTextContent(response.getBody(), maxChars);
         } catch (Exception e) {
             log.warn("[TextModel] 重试文本生成失败: {}, 使用上一次的结果", e.getMessage());
             return null;
@@ -318,6 +331,78 @@ public class UnifiedTextService {
             }
         }
         throw new RuntimeException("chat 调用失败: 超过最大重试次数");
+    }
+
+    /**
+     * 结构化 JSON Chat 调用（json_object 强制），返回完整响应文本（不截断）。
+     * 供入口合并单调用 {brief, detailed} 等结构化输出场景使用。
+     */
+    public String chatJson(String systemPrompt, String userPrompt, int maxTokens) {
+        int maxRetries = config.getMaxRetries();
+        long baseDelay = config.getBatchRetryBaseDelayMs();
+
+        for (int attempt = 0; attempt <= maxRetries; attempt++) {
+            try {
+                String url = config.getBaseUrl() + "/chat/completions";
+
+                ObjectNode requestBody = objectMapper.createObjectNode();
+                requestBody.put("model", config.getModel());
+                requestBody.put("temperature", 0.0);
+                requestBody.put("max_tokens", maxTokens);
+
+                disableThinking(requestBody, config.getModel());
+                ObjectNode rf = requestBody.putObject("response_format");
+                rf.put("type", "json_object");
+
+                ArrayNode messages = requestBody.putArray("messages");
+                if (systemPrompt != null && !systemPrompt.isBlank()) {
+                    ObjectNode sysMsg = messages.addObject();
+                    sysMsg.put("role", "system");
+                    sysMsg.put("content", systemPrompt);
+                }
+                ObjectNode userMsg = messages.addObject();
+                userMsg.put("role", "user");
+                userMsg.put("content", userPrompt);
+
+                HttpHeaders headers = new HttpHeaders();
+                headers.setContentType(MediaType.APPLICATION_JSON);
+                headers.set("Authorization", "Bearer " + config.getApiKey());
+
+                HttpEntity<String> entity = new HttpEntity<>(
+                        objectMapper.writeValueAsString(requestBody), headers);
+
+                RestTemplate rt = proxyConfig.getCurrentRestTemplate();
+                ResponseEntity<String> response = gateway.call(
+                        com.huawei.hisi.llmgateway.LlmRequest.batch("glm-text", "chat_json", config.getModel()),
+                        () -> rt.exchange(url, HttpMethod.POST, entity, String.class));
+
+                return extractFullTextContent(response.getBody());
+
+            } catch (HttpClientErrorException e) {
+                if (e.getStatusCode().value() == 429 && attempt < maxRetries) {
+                    long delay = computeRetryDelay(e.getResponseHeaders(), baseDelay, attempt);
+                    log.warn("[TextModel] chatJson: 限流(429)，第{}次重试，等待{}ms", attempt + 1, delay);
+                    sleepQuietly(delay);
+                    continue;
+                }
+                throw new RuntimeException("chatJson 调用失败: " + e.getMessage(), e);
+            } catch (HttpServerErrorException e) {
+                if (attempt < maxRetries) {
+                    sleepQuietly(baseDelay * (1L << attempt));
+                    continue;
+                }
+                throw new RuntimeException("chatJson 调用失败: " + e.getMessage(), e);
+            } catch (ResourceAccessException e) {
+                if (attempt < maxRetries) {
+                    sleepQuietly(baseDelay * (1L << attempt));
+                    continue;
+                }
+                throw new RuntimeException("chatJson 调用失败(IO): " + e.getMessage(), e);
+            } catch (Exception e) {
+                throw new RuntimeException("chatJson 调用失败: " + e.getMessage(), e);
+            }
+        }
+        throw new RuntimeException("chatJson 调用失败: 超过最大重试次数");
     }
 
     /**
@@ -503,7 +588,7 @@ public class UnifiedTextService {
      *
      * @return 提取的文本内容，不超过 100 字符
      */
-    private String extractTextContent(String response) {
+    private String extractTextContent(String response, int maxChars) {
         try {
             JsonNode root = objectMapper.readTree(response);
             JsonNode choices = root.get("choices");
@@ -558,8 +643,8 @@ public class UnifiedTextService {
                         config.getMaxTokens());
             }
 
-            if (content.length() > 100) {
-                content = content.substring(0, 100);
+            if (content.length() > maxChars) {
+                content = truncateChars(content, maxChars);
             }
             return content;
 
@@ -607,17 +692,94 @@ public class UnifiedTextService {
 
     // ==================== 批量描述生成 ====================
 
-    /** 每个方法描述约需的输出 token 数（50 中文字符 ≈ 25-30 tokens） */
+    /** 每方法描述约需的输出 token 数（50 中文字符 ≈ 25-30 tokens） */
     private static final int OUTPUT_TOKENS_PER_DESC = 30;
 
-    /**
-     * 单批方法数硬上限：单批过大时模型输出更容易漂移/截断，重试代价按批放大。
-     * 超限按 500 一批递归拆分，单批失败影响面收敛到 500。
-     */
-    private static final int MAX_METHODS_PER_BATCH = 500;
+    /** 对半拆分的最小块：低于该值不再拆，交给调用方逐条降级。 */
+    private static final int MIN_SPLIT_ITEMS = 5;
 
     /**
-     * 批量生成方法描述。
+     * 输入预算分片（P1.3）：每块 ≤ {@code maxItems} 条 且 ≤ {@code maxChars} 字符。
+     *
+     * <p>条目数与字符数双重上限来自 2026-12-17 真实场景 demo 校准：真实方法体
+     * 在 20 条/块时已出现 json 错位（18/20、19/20），15 条/块稳定对齐。
+     * 方法体超过 {@code bodyCap} 按截断后的长度计入预算；单方法截断后仍超预算则独占一块。
+     * 顺序保持不变，块内方法按原始顺序。
+     */
+    static List<List<Map<String, String>>> chunkMethodsByInputBudget(
+            List<Map<String, String>> methods, int maxItems, int maxChars, int bodyCap) {
+        List<List<Map<String, String>>> chunks = new ArrayList<>();
+        if (methods == null || methods.isEmpty()) {
+            return chunks;
+        }
+        List<Map<String, String>> cur = new ArrayList<>();
+        int curChars = 0;
+        for (Map<String, String> m : methods) {
+            int cost = methodBlockChars(m, bodyCap);
+            if (!cur.isEmpty() && (cur.size() >= maxItems || curChars + cost > maxChars)) {
+                chunks.add(cur);
+                cur = new ArrayList<>();
+                curChars = 0;
+            }
+            cur.add(m);
+            curChars += cost;
+        }
+        if (!cur.isEmpty()) {
+            chunks.add(cur);
+        }
+        return chunks;
+    }
+
+    /** 单方法在批量 prompt 中的字符开销（含标签与缩进，按 bodyCap 截断后的方法体）。 */
+    static int methodBlockChars(Map<String, String> m, int bodyCap) {
+        String body = m.getOrDefault("methodBody", "无");
+        if (body.length() > bodyCap) {
+            body = body.substring(0, bodyCap) + "\n// ... (截断)";
+        }
+        String block = "---\n[] 类名：" + m.getOrDefault("className", "") + "\n"
+                + "    方法名：" + m.getOrDefault("methodName", "") + "\n"
+                + "    签名：" + m.getOrDefault("signature", "") + "\n"
+                + "    注释：" + m.getOrDefault("comment", "无") + "\n"
+                + "    方法体：\n    " + body.replace("\n", "\n    ");
+        return block.length() + 6;
+    }
+
+    /**
+     * 重复率检测（P2.7）：对齐成功后重复描述占比超过阈值说明模型在长批中退化为
+     * 复制输出，质量已损失，应重分片而不是直接落库。
+     */
+    static boolean hasExcessiveDuplication(List<String> descriptions, double threshold) {
+        if (descriptions == null || descriptions.size() <= 1) {
+            return false;
+        }
+        Map<String, Integer> counts = new HashMap<>();
+        for (String d : descriptions) {
+            counts.merge(d == null ? "" : d, 1, Integer::sum);
+        }
+        int dup = 0;
+        for (int c : counts.values()) {
+            if (c > 1) {
+                dup += c - 1;
+            }
+        }
+        return (double) dup / descriptions.size() > threshold;
+    }
+
+    /** 按字符数截断（空安全），用于生成文本的长度上限。 */
+    static String truncateChars(String s, int maxChars) {
+        if (s == null || s.isEmpty()) {
+            return "";
+        }
+        return s.length() <= maxChars ? s : s.substring(0, maxChars);
+    }
+
+    /**
+     * 批量生成方法描述（输入预算分片 + 逐块降级阶梯）。
+     *
+     * <p>分片：chunkMethodsByInputBudget（条目上限 + 字符上限，方法体截断）。
+     * 块级阶梯：json_object → prompt-only → 对半拆分（最小 5 条）→ 逐条。
+     * 每块只有在对齐成功且重复率不超阈值时才返回，否则降级重试，
+     * 避免生产旧逻辑「整批错位 → 直接逐条 N 次调用」的灾难路径。
      *
      * @param methods 方法信息列表（className, methodName, signature, comment, methodBody）
      * @param glossary 术语表片段（可为空字符串）
@@ -627,8 +789,7 @@ public class UnifiedTextService {
         if (methods == null || methods.isEmpty()) {
             return List.of();
         }
-        int count = methods.size();
-        if (count == 1) {
+        if (methods.size() == 1) {
             return List.of(generateDescriptionWithBody(
                     methods.get(0).get("className"),
                     methods.get(0).get("methodName"),
@@ -636,82 +797,94 @@ public class UnifiedTextService {
                     methods.get(0).get("methodBody")));
         }
 
-        // 单批硬上限：按 500 一批递归拆分，单批失败影响面收敛
-        if (count > MAX_METHODS_PER_BATCH) {
-            log.info("[BATCH-LLM] 方法数 {} 超过单批上限 {}, 拆分重试", count, MAX_METHODS_PER_BATCH);
-            List<String> results = new ArrayList<>(count);
-            for (int i = 0; i < count; i += MAX_METHODS_PER_BATCH) {
-                results.addAll(generateDescriptionsBatch(
-                        methods.subList(i, Math.min(count, i + MAX_METHODS_PER_BATCH)), glossary));
+        int maxItems = Math.min(config.getBatchMaxItems(), 200);
+        int maxChars = config.getBatchMaxChars();
+        int bodyCap = config.getBatchBodyCap();
+
+        List<List<Map<String, String>>> chunks =
+                chunkMethodsByInputBudget(methods, maxItems, maxChars, bodyCap);
+        if (chunks.size() > 1) {
+            log.info("[BATCH-LLM] 输入预算分片: 方法数 {} → {} 块, 块内条数 {}",
+                    methods.size(), chunks.size(),
+                    chunks.stream().map(List::size).toList());
+        }
+
+        List<String> results = new ArrayList<>(methods.size());
+        for (List<Map<String, String>> chunk : chunks) {
+            long chunkStart = System.currentTimeMillis();
+            List<String> chunkDesc = generateChunkDescriptions(chunk, glossary, bodyCap);
+            if (chunkDesc == null) {
+                // 阶梯耗尽 → 逐条（保留最终兜底，成本已在阶梯内收敛）
+                chunkDesc = fallbackToSingle(chunk);
+                logPerf(chunk.size(), chunkStart, "fallback-single");
             }
-            return results;
+            results.addAll(chunkDesc);
         }
+        return results;
+    }
 
-        // token 预检 → 按输出 token 估算（每方法 ~30 输出 tokens）
-        int outputTokensNeeded = count * OUTPUT_TOKENS_PER_DESC;
-        int batchMax = config.getBatchMaxTokens() > 0
-                ? config.getBatchMaxTokens()
-                : Math.max(config.getMaxTokens(), 2048);  // 批量默认至少 2048
-        int maxTokenBudget = (int) (batchMax * 0.7);
-        if (outputTokensNeeded > maxTokenBudget && count > 5) {
-            int safeCount = Math.max(5, maxTokenBudget * count / outputTokensNeeded);
-            log.info("[BATCH-LLM] token 预检超限 (need={}, budget={}), batch size {} → {}",
-                    outputTokensNeeded, maxTokenBudget, count, safeCount);
-            List<String> results = new ArrayList<>(methods.stream()
-                    .limit(safeCount)
-                    .map(m -> generateDescriptionWithBody(
-                            m.get("className"), m.get("methodName"),
-                            m.get("signature"), m.get("methodBody")))
-                    .toList());
-            // 递归处理剩余
-            results.addAll(generateDescriptionsBatch(methods.subList(safeCount, count), glossary));
-            return results;
-        }
-
-        String prompt = buildBatchPrompt(methods, glossary);
+    /**
+     * 单块降级阶梯：① json_object → ② prompt-only → ③ 对半拆分（≥2×MIN_SPLIT_ITEMS 才拆）。
+     * 全部失败返回 null（调用方逐条降级）。对齐成功后做重复率检测（P2.7）。
+     */
+    private List<String> generateChunkDescriptions(List<Map<String, String>> chunk,
+                                                   String glossary, int bodyCap) {
+        String prompt = buildBatchPrompt(chunk, glossary, bodyCap);
         String strategy = config.getJsonOutputStrategy();
-        long batchStart = System.currentTimeMillis();
+        double dupThreshold = config.getBatchDupThreshold();
 
-        // 尝试①: json_object 模式
         if (!"prompt-only".equals(strategy)) {
             try {
                 String response = generateBatchText(prompt, true);
-                // 先做容错清洗再解析：模型夹带解释/markdown 时仍尽量救回 JSON，而不是直接放弃 jsonMode
-                List<String> results = extractDescriptions(cleanJsonResponse(response), count);
-                if (results != null) {
-                    logPerf(count, batchStart, "batch(json)");
+                List<String> results = extractDescriptions(cleanJsonResponse(response), chunk.size());
+                if (results != null && !hasExcessiveDuplication(results, dupThreshold)) {
+                    logPerf(chunk.size(), System.currentTimeMillis(), "batch(json)");
                     return results;
                 }
-                JSON_PARSE_FAILS.incrementAndGet();
-                log.warn("[BATCH-LLM] json_mode 解析失败(jsonParseFailCount={}), resp前500字={}",
-                        JSON_PARSE_FAILS.get(), truncate(response, 500));
+                if (results != null) {
+                    log.warn("[BATCH-LLM] 描述重复率超阈值({}), 降级 prompt-only", dupThreshold);
+                } else {
+                    JSON_PARSE_FAILS.incrementAndGet();
+                    log.warn("[BATCH-LLM] json_mode 解析失败(jsonParseFailCount={}), resp前500字={}",
+                            JSON_PARSE_FAILS.get(), truncate(response, 500));
+                }
             } catch (Exception e) {
                 log.warn("[BATCH-LLM] json_mode 调用失败: {}", e.getMessage());
             }
         }
 
-        // 尝试②: prompt-only 模式（不设 response_format，纯 prompt 工程）
         try {
             String response = generateBatchText(prompt, false);
-            // prompt-only 可能输出 markdown fence / 夹带解释 → 同样走容错清洗（兼容裸数组 和 {"descriptions": [...]}）
-            List<String> results = extractDescriptions(cleanJsonResponse(response), count);
-            if (results != null) {
-                logPerf(count, batchStart, "batch(prompt-only)");
+            List<String> results = extractDescriptions(cleanJsonResponse(response), chunk.size());
+            if (results != null && !hasExcessiveDuplication(results, dupThreshold)) {
+                logPerf(chunk.size(), System.currentTimeMillis(), "batch(prompt-only)");
                 return results;
             }
-            JSON_PARSE_FAILS.incrementAndGet();
-            log.warn("[BATCH-LLM] prompt-only 解析失败(jsonParseFailCount={}), resp前500字={}",
-                    JSON_PARSE_FAILS.get(), truncate(response, 500));
+            if (results != null) {
+                log.warn("[BATCH-LLM] prompt-only 描述重复率超阈值({})", dupThreshold);
+            } else {
+                JSON_PARSE_FAILS.incrementAndGet();
+                log.warn("[BATCH-LLM] prompt-only 解析失败(jsonParseFailCount={}), resp前500字={}",
+                        JSON_PARSE_FAILS.get(), truncate(response, 500));
+            }
         } catch (Exception e) {
             log.warn("[BATCH-LLM] prompt-only 调用失败: {}", e.getMessage());
         }
 
-        // 降级单条
-        long singleStart = System.currentTimeMillis();
-        List<String> singleResults = fallbackToSingle(methods);
-        logPerf(count, batchStart, String.format("fallback-single(%d calls, %dms)", count,
-                System.currentTimeMillis() - singleStart));
-        return singleResults;
+        if (chunk.size() >= MIN_SPLIT_ITEMS * 2) {
+            int mid = chunk.size() / 2;
+            log.info("[BATCH-LLM] 块对齐失败, 对半拆分: {} → {} + {}",
+                    chunk.size(), mid, chunk.size() - mid);
+            List<String> left = generateChunkDescriptions(chunk.subList(0, mid), glossary, bodyCap);
+            List<String> right = generateChunkDescriptions(chunk.subList(mid, chunk.size()), glossary, bodyCap);
+            if (left != null && right != null) {
+                List<String> merged = new ArrayList<>(chunk.size());
+                merged.addAll(left);
+                merged.addAll(right);
+                return merged;
+            }
+        }
+        return null;
     }
 
     private List<String> fallbackToSingle(List<Map<String, String>> methods) {
@@ -726,7 +899,8 @@ public class UnifiedTextService {
 
     private String generateBatchText(String prompt, boolean useJsonMode) {
         int maxRetries = config.getMaxRetries();
-        long baseDelay = config.getRetryBaseDelayMs();
+        // 批量流量用独立（更长）的退避基数：上游免费档实测 5s 级退避完全无效（2026-12-17）
+        long baseDelay = config.getBatchRetryBaseDelayMs();
 
         for (int attempt = 0; attempt <= maxRetries; attempt++) {
             try {
@@ -840,10 +1014,17 @@ public class UnifiedTextService {
     }
 
     /**
-     * 构建批量 prompt 模板。
+     * 构建批量 prompt 模板（方法体默认截断 2000 字符，与单条路径一致）。
      * 编号格式 [0] [1] ... + 强约束禁止错位 + 1 个示例。
      */
     static String buildBatchPrompt(List<Map<String, String>> methods, String glossary) {
+        return buildBatchPrompt(methods, glossary, 2000);
+    }
+
+    /**
+     * 构建批量 prompt 模板（可指定方法体截断上限，0/负数表示不截断）。
+     */
+    static String buildBatchPrompt(List<Map<String, String>> methods, String glossary, int bodyCap) {
         StringBuilder sb = new StringBuilder(2048);
         sb.append("你是专业的代码语义解析专家。请为以下方法列表中的每个方法生成一句中文描述（50字以内）。\n\n");
         sb.append("## 规则\n");
@@ -862,6 +1043,9 @@ public class UnifiedTextService {
             sb.append("    签名：").append(m.getOrDefault("signature", "")).append("\n");
             sb.append("    注释：").append(m.getOrDefault("comment", "无")).append("\n");
             String body = m.getOrDefault("methodBody", "无");
+            if (bodyCap > 0 && body.length() > bodyCap) {
+                body = body.substring(0, bodyCap) + "\n// ... (截断)";
+            }
             sb.append("    方法体：\n    ").append(body.replace("\n", "\n    ")).append("\n");
         }
 

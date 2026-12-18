@@ -178,6 +178,40 @@ class CrossServiceMatcherTest {
     }
 
     @Test
+    @DisplayName("对得上但提供方全是自己项目：selfProvided 标记、不出边（本仓内自调用不落 UNRESOLVED）")
+    void selfProvidedWhenOnlyOwnEntriesMatch() {
+        // 契约：自己声明 @FeignClient 且自己的 Controller 实现它
+        var ownContract = rpc(ORDER, "order-service", "order.self", "com.demo.order.feign.StockClient.deduct(java.lang.String)", "", "");
+        var o1 = CrossServiceMatcher.matchWithOutcome(List.of(outbound(ORDER, "o", "FEIGN",
+                "com.demo.order.feign.StockClient", "deduct", "java.lang.String", "", "", "order-service", null, null, null)),
+                List.of(ownContract), services());
+        assertTrue(o1.matches().isEmpty(), "自己的提供方不算跨服务");
+        assertTrue(o1.selfProvided()[0], "契约对得上但提供方全是自己 → SELF");
+
+        // 路径：服务名 + 动词 + 路径只命中自己项目的 HTTP 入口
+        var ownHttp = http(ORDER, "order-service", "order.get", "GET", "/orders/{}");
+        var o2 = CrossServiceMatcher.matchWithOutcome(List.of(outbound(ORDER, "o", "HTTP", null, "getForObject", null, "",
+                "", "order-service", "GET", "/orders/{}", null)), List.of(ownHttp), services());
+        assertTrue(o2.matches().isEmpty());
+        assertTrue(o2.selfProvided()[0], "路径只命中自己 → SELF");
+
+        // MQ：topic 只命中自己项目的消费方
+        var ownMq = new CrossServiceMatcher.Endpoint(ORDER, "order-service", "MQ_CONSUMER", ORDER + ":MQ:self", "order.onOwn",
+                null, null, null, "", "", "order-events");
+        var o3 = CrossServiceMatcher.matchWithOutcome(List.of(outbound(ORDER, "o", "MQ", null, "send", null, "", "",
+                null, null, null, "order-events")), List.of(ownMq), services());
+        assertTrue(o3.matches().isEmpty());
+        assertTrue(o3.selfProvided()[0], "topic 只命中自己 → SELF");
+
+        // 什么都没对上（真正的未解析）不是 SELF
+        var o4 = CrossServiceMatcher.matchWithOutcome(List.of(outbound(ORDER, "o", "FEIGN",
+                "com.demo.order.feign.StockClient", "deduct", "java.lang.String", "", "", "user-service", null, null, null)),
+                List.of(), services());
+        assertTrue(o4.matches().isEmpty());
+        assertTrue(!o4.selfProvided()[0], "没有候选就不是自调用，仍落 UNRESOLVED");
+    }
+
+    @Test
     @DisplayName("Feign 共享 API：接收者是 Feign 客户端、契约类型上溯到父接口后与提供方 Controller 实现的接口精确对上")
     void feignSharedApiExact() {
         // 提供方 user-service 的 Controller 实现 com.demo.api.UserApi；它的 HTTP 入口同时登记了契约签名

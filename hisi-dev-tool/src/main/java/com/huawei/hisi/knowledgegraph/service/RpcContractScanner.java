@@ -110,10 +110,20 @@ public class RpcContractScanner {
         public final Map<String, String> feignMethodOwner = new HashMap<>();
         /** Feign 接口全限定名 → 父接口全限定名 */
         public final Map<String, String> feignParents = new HashMap<>();
+        /** 本项目源码里声明的类：全限定名 → 声明。不在这里的类型来自依赖（jar 或别的项目），判断「外部 Feign 客户端」用 */
+        final Map<String, ClassOrInterfaceDeclaration> localDeclarations = new HashMap<>();
+        /** 本项目的编译单元（按身份比较）：声明所在的单元不在其中，就说明它来自别的项目 */
+        private final Set<CompilationUnit> localUnits = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+        /** 接收者类型是不是外部 Feign 客户端的探测结果（全限定名 → 是否）；不是的也记住，避免每个调用点都去查一遍图谱 */
+        final Map<String, Boolean> externalFeignProbe = new HashMap<>();
 
         void index(RpcFacts.RpcContract c) {
             contracts.add(c);
             bySignature.put(c.getRpcSignature(), c);
+        }
+
+        boolean isLocalUnit(CompilationUnit cu) {
+            return cu == null || localUnits.contains(cu);
         }
     }
 
@@ -121,8 +131,10 @@ public class RpcContractScanner {
 
     public void collectContracts(CompilationUnit cu, String projectPath, String filePath, ContractIndex index) {
         index.units.add(cu);
+        index.localUnits.add(cu);
         cu.findAll(ClassOrInterfaceDeclaration.class).forEach(clazz -> {
             String fqn = qualifiedName(cu, clazz);
+            index.localDeclarations.put(fqn, clazz);
             ContractIndex.GLOBAL_DECLARATIONS.put(fqn, clazz);
             ContractIndex.GLOBAL_UNITS.put(fqn, cu);
 
@@ -159,27 +171,70 @@ public class RpcContractScanner {
      */
     public void collectInheritedFeignContracts(CompilationUnit cu, String projectPath, String filePath, ContractIndex index) {
         for (String feign : List.copyOf(index.feignDeclarations.keySet())) {
-            ClassOrInterfaceDeclaration decl = index.feignDeclarations.get(feign);
-            // 全部文件均已登记进 GLOBAL_DECLARATIONS 后重新解析一次服务名，避免扫描顺序导致常量类晚于 Feign 接口出现
-            AnnotationExpr feignAnn = annotation(decl, "FeignClient");
-            if (feignAnn != null) {
-                String resolved = resolveFeignServiceName(feignAnn);
-                if (resolved != null && !resolved.isBlank()) {
-                    index.feignServiceName.put(feign, resolved);
-                }
-            }
-            // 本接口声明的方法
-            decl.getMethods().forEach(m -> index.feignMethodOwner.put(feign + "." + m.getNameAsString(), feign));
-            // 父接口链上声明的方法：契约类型是父接口
-            for (ClassOrInterfaceType parent : decl.getExtendedTypes()) {
-                String parentFqn = qualifiedType(cu, parent);
-                if (parentFqn == null) continue;
-                index.feignParents.put(feign, parentFqn);
-                for (MethodDeclaration m : feignMethods(parentFqn, index)) {
-                    index.feignMethodOwner.putIfAbsent(feign + "." + m.getNameAsString(), parentFqn);
-                }
+            // 全部文件均已登记进 GLOBAL_DECLARATIONS 之后重新解析一次服务名，避免扫描顺序导致常量类晚于 Feign 接口出现
+            indexFeignInterface(feign, index.feignDeclarations.get(feign), index);
+        }
+    }
+
+    /**
+     * 把一个 {@code @FeignClient} 接口登记进契约索引（本项目的与来自别的项目的共用）：
+     * 协议、目标服务名、接口声明，以及「Feign 接口.方法名 → 声明该方法的接口」（方法在父接口上时是父接口）——
+     * 出站调用 {@code userClient.getUser(id)} 的契约类型要上溯到声明该方法的接口 {@code com.demo.api.UserApi}，
+     * 与提供方 Controller 实现的接口按同一个全限定名对上。父接口的源码不在本项目时按定位器去别的项目里读。
+     */
+    private void indexFeignInterface(String feign, ClassOrInterfaceDeclaration decl, ContractIndex index) {
+        index.interfaceProtocol.put(feign, PROTO_FEIGN);
+        index.feignDeclarations.put(feign, decl);
+        AnnotationExpr feignAnn = annotation(decl, "FeignClient");
+        if (feignAnn != null) {
+            String resolved = resolveFeignServiceName(feignAnn);
+            if (resolved != null && !resolved.isBlank()) {
+                index.feignServiceName.put(feign, resolved);
             }
         }
+        CompilationUnit cu = decl.findCompilationUnit().orElse(null);
+        if (cu == null) return;
+        // 本接口声明的方法
+        decl.getMethods().forEach(m -> index.feignMethodOwner.put(feign + "." + m.getNameAsString(), feign));
+        // 父接口链上声明的方法：契约类型是父接口
+        for (ClassOrInterfaceType parent : decl.getExtendedTypes()) {
+            String parentFqn = typeFqn(cu, parent, index);
+            if (parentFqn == null) continue;
+            index.feignParents.put(feign, parentFqn);
+            for (MethodDeclaration m : feignMethods(parentFqn, index)) {
+                index.feignMethodOwner.putIfAbsent(feign + "." + m.getNameAsString(), parentFqn);
+            }
+        }
+    }
+
+    /**
+     * 接收者的声明类型不在本项目里（依赖 jar 里的 Feign 客户端——共享 client 模式的标准做法）时，确认它是不是
+     * {@code @FeignClient} 接口：声明在提供方/契约仓里，图谱里记着它的源文件，按定位器读出来，是就登记进索引并返回 FEIGN。
+     * 不是（或读不到源文件）返回 null，结果按类型缓存——一个项目里同一种客户端有成百上千个调用点。
+     *
+     * <p>此前这种调用点在 {@link #classify} 里被静默丢弃：契约索引里只有本项目声明的 Feign 接口，
+     * jar 里的客户端对不上任何协议，真实的跨服务调用一条边都没有。
+     */
+    private String externalFeignProtocol(String scopeType, ContractIndex index) {
+        Boolean probed = index.externalFeignProbe.get(scopeType);
+        if (probed != null) return probed ? PROTO_FEIGN : null;
+        boolean feign = false;
+        // 本项目声明的类型在 collectContracts 里登记过：是 Feign 就已经在索引里；JDK 类型不可能是项目的 Feign 客户端
+        if (!index.localDeclarations.containsKey(scopeType) && !isJdkType(scopeType)) {
+            ClassOrInterfaceDeclaration decl = ContractIndex.GLOBAL_DECLARATIONS.containsKey(scopeType)
+                    ? ContractIndex.GLOBAL_DECLARATIONS.get(scopeType) : loadExternalDeclaration(scopeType);
+            if (decl != null && decl.isInterface() && annotation(decl, "FeignClient") != null) {
+                indexFeignInterface(scopeType, decl, index);
+                log.info("[XService] 外部 Feign 客户端 {} 已按别的项目里的源文件登记（来自依赖 jar）", scopeType);
+                feign = true;
+            }
+        }
+        index.externalFeignProbe.put(scopeType, feign);
+        return feign ? PROTO_FEIGN : null;
+    }
+
+    private static boolean isJdkType(String fqn) {
+        return fqn.startsWith("java.") || fqn.startsWith("javax.") || fqn.startsWith("jakarta.") || fqn.startsWith("sun.");
     }
 
     /**
@@ -311,6 +366,9 @@ public class RpcContractScanner {
     }
 
     private ClassOrInterfaceDeclaration findDeclarationByFqn(String fqn, ContractIndex index) {
+        ClassOrInterfaceDeclaration local = index.localDeclarations.get(fqn);
+        if (local != null) return local;
+        // 兼容没走 collectContracts、直接把编译单元加进 units 的用法
         for (CompilationUnit cu : index.units) {
             for (ClassOrInterfaceDeclaration c : cu.findAll(ClassOrInterfaceDeclaration.class)) {
                 if (qualifiedName(cu, c).equals(fqn)) return c;
@@ -568,6 +626,10 @@ public class RpcContractScanner {
 
         // 2) 接收者声明类型命中契约接口：Feign / Dubbo / gRPC
         String proto = scopeType == null ? null : index.interfaceProtocol.get(scopeType);
+        // 索引里没有：可能是依赖 jar 里的 Feign 客户端（声明在别的项目里），读它的源文件确认后再判
+        if (proto == null && scopeType != null) {
+            proto = externalFeignProtocol(scopeType, index);
+        }
         if (proto != null) {
             // Feign：契约类型上溯到「声明该方法的接口」——Feign 客户端继承共享 API 时就是父接口，
             // 与提供方 Controller 实现的接口是同一个全限定名，匹配才能精确
@@ -897,7 +959,7 @@ public class RpcContractScanner {
             if (!m.getNameAsString().equals(call.getNameAsString())) continue;
             CompilationUnit cu = m.findCompilationUnit().orElse(null);
             if (cu == null) return "";
-            return String.join(",", paramTypes(cu, m));
+            return String.join(",", paramTypes(cu, m, index));
         }
         return "";
     }
@@ -911,6 +973,50 @@ public class RpcContractScanner {
             // java.lang 下的常见类型没有 import
             return JAVA_LANG_TYPES.contains(raw) ? "java.lang." + raw : raw;
         }).toList();
+    }
+
+    /**
+     * 同 {@link #paramTypes(CompilationUnit, MethodDeclaration)}，但声明来自别的项目时（共享 API、Feign 客户端所在的仓）
+     * 同包类型由外部定位器确认后再补全限定名（见 {@link #typeFqn}），与提供方登记出来的签名逐字相等。
+     */
+    private List<String> paramTypes(CompilationUnit cu, MethodDeclaration m, ContractIndex index) {
+        return m.getParameters().stream().map(p -> {
+            String q = typeFqn(cu, p.getType(), index);
+            if (q != null) return q;
+            String raw = p.getType().asString();
+            return JAVA_LANG_TYPES.contains(raw) ? "java.lang." + raw : raw;
+        }).toList();
+    }
+
+    /**
+     * 类型在它所在文件里的全限定名：先按 import / java.lang / 同包还原（{@link #qualifiedType}）。
+     * 声明来自别的项目时，没写 import 的同包类型没法用本项目的求解器确认，改由外部定位器确认类真实存在后再补全限定名——
+     * 提供方（API 在它自己项目里，求解器确认得到）登记出来的签名是全限定的，消费侧也还原成全限定才对得上。
+     * 确认不了的保留原值：类型变量这类两边都解不出，保留简单名反而一致。
+     */
+    private String typeFqn(CompilationUnit cu, com.github.javaparser.ast.type.Type type, ContractIndex index) {
+        String resolved = qualifiedType(cu, type);
+        if (index.isLocalUnit(cu) || !(type instanceof ClassOrInterfaceType cit)) return resolved;
+        String pkg = cu.getPackageDeclaration().map(pd -> pd.getNameAsString()).orElse("");
+        if (pkg.isEmpty()) return resolved;
+        if (resolved == null) {
+            // 没写 import 的简单类型名：要么同包的类，要么类型变量
+            if (cit.getScope().isPresent()) return null;
+            String fqn = pkg + "." + cit.getNameAsString();
+            return externalDeclarationExists(fqn) ? fqn : null;
+        }
+        // 嵌套类型的外层类没解析出来（Outer.Inner 的 Outer 是同包的类）：补上包名再确认
+        int dot = resolved.indexOf('.');
+        if (dot > 0 && Character.isUpperCase(resolved.charAt(0))) {
+            String fqn = pkg + "." + resolved;
+            return externalDeclarationExists(fqn) ? fqn : resolved;
+        }
+        return resolved;
+    }
+
+    /** 别的项目里有没有这个类的源文件：先查本进程的注册表，没有再按定位器查图谱（查不到的建图期间会记住）。 */
+    private boolean externalDeclarationExists(String fqn) {
+        return ContractIndex.GLOBAL_DECLARATIONS.containsKey(fqn) || loadExternalDeclaration(fqn) != null;
     }
 
     private static final Set<String> JAVA_LANG_TYPES = Set.of("String", "Long", "Integer", "Boolean", "Double", "Float",

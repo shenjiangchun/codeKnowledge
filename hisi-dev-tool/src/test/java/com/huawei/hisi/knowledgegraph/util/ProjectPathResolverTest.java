@@ -41,4 +41,34 @@ class ProjectPathResolverTest {
         List<String> result = ProjectPathResolver.resolve("a", List.of("a", "b", "a"));
         assertThat(result).containsExactly("a", "b");
     }
+
+    @Test
+    void expand_bareNameBecomesFullPath() {
+        java.util.Map<String, String> byLocal = java.util.Map.of("hiapm", "D:/codeknowledge/remote-repos/hiapm");
+        assertThat(ProjectPathResolver.expandOne("hiapm", byLocal, java.util.Set.of("D:/codeknowledge/remote-repos/hiapm")))
+                .isEqualTo("D:/codeknowledge/remote-repos/hiapm");
+    }
+
+    @Test
+    void expand_fullPathPassesThrough() {
+        assertThat(ProjectPathResolver.expandOne("D:/codeknowledge/remote-repos/hiapm",
+                java.util.Map.of("hiapm", "D:/codeknowledge/remote-repos/hiapm"),
+                java.util.Set.of("D:/codeknowledge/remote-repos/hiapm")))
+                .isEqualTo("D:/codeknowledge/remote-repos/hiapm");
+    }
+
+    @Test
+    void expand_relativePathEndingWithBareNameBecomesFullPath() {
+        assertThat(ProjectPathResolver.expandOne("./remote-repos/hiapm",
+                java.util.Map.of("hiapm", "D:/codeknowledge/remote-repos/hiapm"),
+                java.util.Set.of("D:/codeknowledge/remote-repos/hiapm")))
+                .isEqualTo("D:/codeknowledge/remote-repos/hiapm");
+    }
+
+    @Test
+    void expand_unknownPathStaysNormalized() {
+        assertThat(ProjectPathResolver.expandOne("C:\\local\\project",
+                java.util.Map.of(), java.util.Set.of()))
+                .isEqualTo("C:/local/project");
+    }
 }

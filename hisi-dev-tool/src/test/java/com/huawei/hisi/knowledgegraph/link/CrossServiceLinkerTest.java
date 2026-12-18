@@ -156,6 +156,24 @@ class CrossServiceLinkerTest {
     }
 
     @Test
+    @DisplayName("本仓内自调用（契约对得上但提供方是自己）不落占位边，计入 self，不污染 UNRESOLVED 统计")
+    void selfProvidedCallWritesNoPlaceholder() {
+        endpoints(List.of(endpoint(ORDER, "order-service", "order.self", "FEIGN_CLIENT", null, null,
+                "com.demo.order.feign.StockClient.deduct(java.lang.String)")));
+        outbounds(List.of(outbound(CALLER, "FEIGN", "com.demo.order.feign.StockClient", "deduct", "java.lang.String",
+                "order-service", null, null, "30")));
+        existing(List.of(CALLER));
+
+        CrossServiceLinker.Result r = linker.relink(null);
+
+        assertEquals(0, r.matched());
+        assertEquals(0, r.unresolved(), "自调用不是未解析的跨服务依赖，不该落 UNRESOLVED 占位边");
+        assertEquals(1, r.selfCalls());
+        assertTrue(unresolvedRows.isEmpty());
+        verify(repo, never()).createUnresolvedRemoteCalls(anyList());
+    }
+
+    @Test
     @DisplayName("映射声明在接口上的 HTTP 入口（共享 API 模块）不当成提供方：同路径形状不会把它推定成目标")
     void interfaceDeclaredEntriesAreNotProviders() {
         // shared-api 模块里的 UserApi 接口：GET /users/{}（无服务身份），与调用方的路径形状相同

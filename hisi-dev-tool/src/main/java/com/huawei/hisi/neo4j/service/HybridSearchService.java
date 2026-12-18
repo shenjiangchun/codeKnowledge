@@ -187,7 +187,8 @@ public class HybridSearchService {
     private SearchResult classSearch(String query, List<String> projectPaths, int limit) {
         long startTime = System.currentTimeMillis();
         try {
-            float[] queryEmbedding = embeddingService.generateEmbedding(query);
+            // 走缓存（P2.9：旧实现绕过 QueryEmbeddingCache，重复查询重复付费）
+            float[] queryEmbedding = getOrGenerateEmbedding(query);
             List<Double> embeddingList = new ArrayList<>();
             for (float v : queryEmbedding) embeddingList.add((double) v);
 

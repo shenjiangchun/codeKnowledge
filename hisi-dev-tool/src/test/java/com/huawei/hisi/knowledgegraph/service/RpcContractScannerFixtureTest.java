@@ -322,6 +322,48 @@ class RpcContractScannerFixtureTest {
         assertTrue(discovery.getEvidence().startsWith("discovery:getInstances(svc-b)"), discovery.getEvidence());
     }
 
+    @Test
+    @DisplayName("依赖 jar 里的 Feign 客户端（声明在别的仓）：消费方扫描时按定位器读源文件识别为 FEIGN，契约类型上溯到父接口 UserApi")
+    void externalJarFeignClientRecognized() throws IOException {
+        // 消费方项目里只有自己的源码：求解器不含 shared-client/user-api，TeamClient 解析不出——模拟依赖 jar 不在符号求解器里
+        CombinedTypeSolver solver = new CombinedTypeSolver();
+        solver.add(new ReflectionTypeSolver());
+        solver.add(new JavaParserTypeSolver(DEMO.resolve("client-consumer/src/main/java")));
+        RpcContractScanner scanner = new RpcContractScanner();
+        // 生产环境的定位器：声明在别的项目里，从图谱查 filePath 后现场解析（这里直接给夹具里的源文件）
+        scanner.bind(solver, NODE_ID, "client-consumer", fqn -> sourceOf(DEMO, fqn));
+        RpcContractScanner.ContractIndex index = new RpcContractScanner.ContractIndex();
+        // 别的测试方法可能把 TeamClient 登记进进程级注册表：清掉，让本条用例走定位器路径
+        RpcContractScanner.ContractIndex.GLOBAL_DECLARATIONS.remove("com.demo.client.TeamClient");
+        RpcContractScanner.ContractIndex.GLOBAL_UNITS.remove("com.demo.client.TeamClient");
+
+        Path consumerFile = DEMO.resolve("client-consumer/src/main/java/com/demo/consumer/TeamController.java");
+        CompilationUnit cu = com.github.javaparser.StaticJavaParser.parse(consumerFile);
+        scanner.collectContracts(cu, "client-consumer", "TeamController.java", index);
+        scanner.collectInheritedFeignContracts(cu, "client-consumer", "TeamController.java", index);
+        List<RpcFacts.OutboundCall> calls = scanner.scanOutbound(cu, "client-consumer", NODE_ID, index);
+
+        assertEquals(1, calls.size(), "jar 里的 Feign 客户端调用也要识别：" + describe(calls));
+        RpcFacts.OutboundCall call = calls.get(0);
+        assertEquals("FEIGN", call.getProtocol());
+        assertEquals("com.demo.api.UserApi", call.getTargetInterface(), "契约类型上溯到声明方法的父接口，与提供方 Controller 实现的接口同名");
+        assertEquals("user-service", call.getTargetServiceName());
+        assertEquals("GET", call.getHttpMethod());
+        assertEquals("/users/{}", call.getPath(), "路径 = 父接口 @RequestMapping(/users) + @GetMapping(/{id})");
+        assertEquals("java.lang.Long", call.getParamTypes(), "外部声明里的参数类型也要还原成全限定名");
+    }
+
+    /** 定位别的仓里的源文件（模拟 CrossServiceFactService.locateExternalSource 按图谱找 filePath）。 */
+    private static Path sourceOf(Path demo, String fqn) {
+        Path rel = Path.of(fqn.replace('.', '/') + ".java");
+        for (String p : List.of("shared-api", "shared-client", "user-service", "pay-service", "order-service",
+                "grpc-server", "grpc-client", "eureka-server", "eureka-svc-a", "eureka-svc-b")) {
+            Path candidate = demo.resolve(p).resolve("src/main/java").resolve(rel);
+            if (Files.isRegularFile(candidate)) return candidate;
+        }
+        return null;
+    }
+
     private static String describeEntries(List<com.huawei.hisi.neo4j.model.EntryPointNode> entries) {
         return entries.stream().map(e -> e.getEntryId() + " => " + e.getEntryKey()).toList().toString();
     }

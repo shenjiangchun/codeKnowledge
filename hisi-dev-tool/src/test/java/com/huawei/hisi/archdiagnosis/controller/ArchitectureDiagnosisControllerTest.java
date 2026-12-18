@@ -5,6 +5,8 @@ import com.huawei.hisi.archdiagnosis.model.ArchDiagnosisSnapshot;
 import com.huawei.hisi.archdiagnosis.repository.ArchDiagnosisSnapshotRepository;
 import com.huawei.hisi.archdiagnosis.service.ArchDiagnosisReportService;
 import com.huawei.hisi.archdiagnosis.service.ArchReportMarkdownExporter;
+import com.huawei.hisi.project.remote.model.RemoteProject;
+import com.huawei.hisi.project.remote.service.RemoteProjectService;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -36,10 +38,13 @@ class ArchitectureDiagnosisControllerTest {
     private ArchReportMarkdownExporter markdownExporter;
     @Mock
     private VerticalDomainNamer verticalDomainNamer;
+    @Mock
+    private RemoteProjectService remoteProjectService;
 
     private ArchitectureDiagnosisController controller() {
         return new ArchitectureDiagnosisController(
-                reportService, snapshotRepository, markdownExporter, verticalDomainNamer, new ObjectMapper());
+                reportService, snapshotRepository, markdownExporter, verticalDomainNamer, new ObjectMapper(),
+                remoteProjectService);
     }
 
     @Test
@@ -108,5 +113,29 @@ class ArchitectureDiagnosisControllerTest {
 
         assertThat(resp.isSuccess()).isFalse();
         assertThat(resp.getCode()).isEqualTo(404);
+    }
+
+    @Test
+    @DisplayName("诊断入口路径口径：remote_project 的裸名/相对路径扩成 clone 全路径，与 Neo4j projectPath 一致")
+    void getReport_expandsBareNamesToFullPaths() {
+        when(remoteProjectService.list()).thenReturn(List.of(
+                RemoteProject.builder().name("activity-management-service")
+                        .localPath("activity-management-service")
+                        .fullPath("D:/codeknowledge/remote-repos/activity-management-service").build(),
+                RemoteProject.builder().name("hiapm")
+                        .localPath("hiapm")
+                        .fullPath("D:/codeknowledge/remote-repos/hiapm").build()));
+        when(reportService.generate(anyList(), anyString(), org.mockito.ArgumentMatchers.anyBoolean()))
+                .thenReturn(Map.of("healthScore", 90));
+        var controller = controller();
+
+        controller.getReport(List.of("activity-management-service", "D:/codeknowledge/remote-repos/hiapm"), "java", true);
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<String>> paths = ArgumentCaptor.forClass(List.class);
+        verify(reportService).generate(paths.capture(), anyString(), org.mockito.ArgumentMatchers.anyBoolean());
+        assertThat(paths.getValue()).containsExactly(
+                "D:/codeknowledge/remote-repos/activity-management-service",
+                "D:/codeknowledge/remote-repos/hiapm");
     }
 }

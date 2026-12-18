@@ -121,7 +121,7 @@ class PiAgentLlmClientTest {
     }
 
     @Test
-    @DisplayName("配置 piagent.one-shot.thinking-level=low 时，从第一次调用起就走 low 档清单，不试 off")
+    @DisplayName("配置 one-shot-thinking-level=low 时，从第一次调用起就走 low 档清单，不试 off")
     void lowLevelConfiguredSkipsTheOffAttemptEntirely() {
         properties.setOneShotThinkingLevel("low");
         when(pi.run(eq(FlowToolManifest.ONE_SHOT_THINKING), anyString(), any(), isNull(), anyString(), anyString(), isNull(), any()))

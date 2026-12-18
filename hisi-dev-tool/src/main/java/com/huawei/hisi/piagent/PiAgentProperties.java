@@ -50,9 +50,14 @@ public class PiAgentProperties {
      * 一次性结构化调用（one-shot）的思考档位：{@code off}（默认，最快；本地模型接受）或 {@code low}。
      *
      * <p>远端网关的模型「始终思考」时，{@code off} 必被拒（400/1210，只接受 low/high/max 档）。
-     * 远端在 {@code application-local.yml} 里配 {@code piagent.one-shot.thinking-level: low} 即可
+     * 远端在 {@code application-local.yml} 里配 {@code piagent.one-shot-thinking-level: low} 即可
      * 从第一次调用起就不撞 1210（不配时仍有运行时自愈：首次被拒后进程内记住、改用 low，
      * 但每次重启后的第一次调用会多一条 WARN）。
+     *
+     * <p><b>键名是连字符形式</b>（{@code one-shot-thinking-level}，对应字段 {@code oneShotThinkingLevel} 的
+     * relaxed binding）。点分形式 {@code piagent.one-shot.thinking-level} 会被 Spring 当「不存在字段」静默忽略
+     * （ignoreUnknownFields 默认开，不报错也不生效）——真机按错误键配置后仍然每次重启撞一次 1210。
+     * 绑定回归用例见 {@code PiAgentPropertiesBindingTest}。
      */
     private String oneShotThinkingLevel = "off";
 
