@@ -74,6 +74,7 @@ public interface Neo4jEntryPointNodeRepository extends Neo4jRepository<EntryPoin
     @Query("""
         MATCH (entry:EntryPoint)
         WHERE entry.projectPath IN $projectPaths AND entry.entryKey = $entryKey
+          AND (entry.methodNodeId IS NULL OR NOT EXISTS { MATCH (m:Method {nodeId: entry.methodNodeId}) WHERE m.archived = true })
         RETURN entry
         """)
     List<EntryPointNode> findByProjectPathsAndEntryKey(@Param("projectPaths") List<String> projectPaths, @Param("entryKey") String entryKey);
@@ -132,6 +133,7 @@ public interface Neo4jEntryPointNodeRepository extends Neo4jRepository<EntryPoin
     @Query("""
         MATCH (entry:EntryPoint)
         WHERE entry.projectPath IN $projectPaths
+          AND (entry.methodNodeId IS NULL OR NOT EXISTS { MATCH (m:Method {nodeId: entry.methodNodeId}) WHERE m.archived = true })
         RETURN count(entry)
         """)
     long countByProjectPaths(@org.springframework.data.repository.query.Param("projectPaths") java.util.List<String> projectPaths);
@@ -264,6 +266,7 @@ public interface Neo4jEntryPointNodeRepository extends Neo4jRepository<EntryPoin
     @Query("""
         MATCH (entry:EntryPoint)
         WHERE entry.projectPath IN $projectPaths
+          AND (entry.methodNodeId IS NULL OR NOT EXISTS { MATCH (m:Method {nodeId: entry.methodNodeId}) WHERE m.archived = true })
         RETURN entry
         """)
     List<EntryPointNode> findByProjectPaths(@Param("projectPaths") List<String> projectPaths);
@@ -274,6 +277,7 @@ public interface Neo4jEntryPointNodeRepository extends Neo4jRepository<EntryPoin
     @Query("""
         MATCH (entry:EntryPoint)
         WHERE entry.projectPath IN $projectPaths AND entry.entryType = $entryType
+          AND (entry.methodNodeId IS NULL OR NOT EXISTS { MATCH (m:Method {nodeId: entry.methodNodeId}) WHERE m.archived = true })
         RETURN entry
         """)
     List<EntryPointNode> findByProjectPathsAndEntryType(@Param("projectPaths") List<String> projectPaths, @Param("entryType") String entryType);
@@ -284,6 +288,10 @@ public interface Neo4jEntryPointNodeRepository extends Neo4jRepository<EntryPoin
     @Query("""
         MATCH (entry:EntryPoint)
         WHERE entry.projectPath IN $projectPaths
+          AND (entry.methodNodeId IS NULL OR NOT EXISTS { MATCH (m:Method {nodeId: entry.methodNodeId}) WHERE m.archived = true })
+          AND (entry.methodNodeId IS NULL OR NOT EXISTS {
+            MATCH (m:Method {nodeId: entry.methodNodeId}) WHERE m.archived = true
+          })
         RETURN entry.entryId AS entryId, entry.entryType AS entryType, entry.entryKey AS entryKey,
                entry.entryInfo AS entryInfo, entry.methodNodeId AS methodNodeId, entry.projectPath AS projectPath,
                entry.briefDescription AS briefDescription, entry.detailedDescription AS detailedDescription,
@@ -303,6 +311,10 @@ public interface Neo4jEntryPointNodeRepository extends Neo4jRepository<EntryPoin
     @Query("""
         MATCH (entry:EntryPoint)
         WHERE entry.projectPath IN $projectPaths AND entry.entryType = $entryType
+          AND (entry.methodNodeId IS NULL OR NOT EXISTS { MATCH (m:Method {nodeId: entry.methodNodeId}) WHERE m.archived = true })
+          AND (entry.methodNodeId IS NULL OR NOT EXISTS {
+            MATCH (m:Method {nodeId: entry.methodNodeId}) WHERE m.archived = true
+          })
         RETURN entry.entryId AS entryId, entry.entryType AS entryType, entry.entryKey AS entryKey,
                entry.entryInfo AS entryInfo, entry.methodNodeId AS methodNodeId, entry.projectPath AS projectPath,
                entry.briefDescription AS briefDescription, entry.detailedDescription AS detailedDescription,
@@ -323,6 +335,7 @@ public interface Neo4jEntryPointNodeRepository extends Neo4jRepository<EntryPoin
     @Query("""
         MATCH (entry:EntryPoint)
         WHERE entry.projectPath IN $projectPaths AND entry.entryType = $entryType
+          AND (entry.methodNodeId IS NULL OR NOT EXISTS { MATCH (m:Method {nodeId: entry.methodNodeId}) WHERE m.archived = true })
         RETURN count(entry)
         """)
     long countByProjectPathsAndEntryType(
@@ -336,6 +349,7 @@ public interface Neo4jEntryPointNodeRepository extends Neo4jRepository<EntryPoin
     @Query("""
         MATCH (entry:EntryPoint)
         WHERE entry.projectPath IN $projectPaths
+          AND (entry.methodNodeId IS NULL OR NOT EXISTS { MATCH (m:Method {nodeId: entry.methodNodeId}) WHERE m.archived = true })
           AND ($entryType IS NULL OR $entryType = '' OR entry.entryType = $entryType)
           AND ($keyword IS NULL OR $keyword = ''
                OR toLower(coalesce(entry.entryKey, '')) CONTAINS toLower($keyword)
@@ -365,6 +379,7 @@ public interface Neo4jEntryPointNodeRepository extends Neo4jRepository<EntryPoin
     @Query("""
         MATCH (entry:EntryPoint)
         WHERE entry.projectPath IN $projectPaths
+          AND (entry.methodNodeId IS NULL OR NOT EXISTS { MATCH (m:Method {nodeId: entry.methodNodeId}) WHERE m.archived = true })
           AND ($entryType IS NULL OR $entryType = '' OR entry.entryType = $entryType)
           AND ($keyword IS NULL OR $keyword = ''
                OR toLower(coalesce(entry.entryKey, '')) CONTAINS toLower($keyword)
@@ -384,6 +399,7 @@ public interface Neo4jEntryPointNodeRepository extends Neo4jRepository<EntryPoin
     @Query("""
         MATCH (entry:EntryPoint)
         WHERE entry.projectPath IN $projectPaths
+          AND (entry.methodNodeId IS NULL OR NOT EXISTS { MATCH (m:Method {nodeId: entry.methodNodeId}) WHERE m.archived = true })
         RETURN DISTINCT entry.entryType
         ORDER BY entry.entryType
         """)

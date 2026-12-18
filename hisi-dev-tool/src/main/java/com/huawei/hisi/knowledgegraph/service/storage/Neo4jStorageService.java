@@ -246,8 +246,9 @@ public class Neo4jStorageService implements KnowledgeGraphStorageService {
             log.info("[Neo4j][Reuse] 未命中 {} 个方法节点（向量重算）", missNodes.size());
         }
 
-        // 孤儿清理：删除「不在本轮 nodeId 集合内」的历史 Method 节点。
-        // 空列表（源码清空/解析失败到 0 方法）→ 全删；非空 → 差集删孤儿。
+        // 孤儿清理（决策三 A，2026-12-18）：从「DETACH DELETE」改为「归档」——删业务边、打 archived 标记、
+        // 保留节点与向量；方法回归时 mergeAllReuseHit 命中清标记复活，不用重新生成向量。
+        // 空列表（源码清空/解析失败到 0 方法）→ 全删；非空 → 差集归档。
         if (projectPath != null) {
             if (deduplicatedNodes.isEmpty()) {
                 methodNodeRepository.deleteByProjectPath(projectPath);
@@ -256,7 +257,9 @@ public class Neo4jStorageService implements KnowledgeGraphStorageService {
                 List<String> currentNodeIds = deduplicatedNodes.stream()
                         .map(MethodNode::getNodeId)
                         .toList();
-                methodNodeRepository.deleteOrphansByProjectPathAndNotInNodeIds(projectPath, currentNodeIds);
+                long archived = methodNodeRepository.archiveOrphansByProjectPathAndNotInNodeIds(
+                        projectPath, currentNodeIds, System.currentTimeMillis() / 1000);
+                log.info("[Neo4j][Reuse] 归档孤儿方法 {} 个（保留向量，读取侧过滤）", archived);
             }
         }
         log.info("[Neo4j][Reuse] 保存方法节点完成: 命中 {} / 未命中 {} / 去重前 {}",

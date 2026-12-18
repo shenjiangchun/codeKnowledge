@@ -1298,6 +1298,7 @@ public interface Neo4jMethodNodeRepository extends Neo4jRepository<MethodNode, S
         CALL db.index.vector.queryNodes('method_description_vector_index', $topK, $embedding)
         YIELD node AS m, score
         WHERE m.projectPath = $projectPath AND score >= $threshold
+          AND (m.archived IS NULL OR m.archived = false)
         RETURN m
         ORDER BY score DESC
         """)
@@ -1316,6 +1317,7 @@ public interface Neo4jMethodNodeRepository extends Neo4jRepository<MethodNode, S
         CALL db.index.vector.queryNodes('method_description_vector_index', $topK, $embedding)
         YIELD node AS m, score
         WHERE m.projectPath = $projectPath AND score >= $threshold
+          AND (m.archived IS NULL OR m.archived = false)
         RETURN m.nodeId as nodeId, m.className as className, m.methodName as methodName,
                m.signature as signature, m.filePath as filePath, m.startLine as startLine,
                m.endLine as endLine, m.complexity as complexity, m.thrownExceptions as thrownExceptions,
@@ -1339,6 +1341,7 @@ public interface Neo4jMethodNodeRepository extends Neo4jRepository<MethodNode, S
         CALL db.index.vector.queryNodes('method_code_vector_index', $topK, $embedding)
         YIELD node AS m, score
         WHERE m.projectPath = $projectPath AND score >= $threshold
+          AND (m.archived IS NULL OR m.archived = false)
         RETURN m
         ORDER BY score DESC
         """)
@@ -1357,6 +1360,7 @@ public interface Neo4jMethodNodeRepository extends Neo4jRepository<MethodNode, S
         CALL db.index.vector.queryNodes('method_code_vector_index', $topK, $embedding)
         YIELD node AS m, score
         WHERE m.projectPath = $projectPath AND score >= $threshold
+          AND (m.archived IS NULL OR m.archived = false)
         RETURN m.nodeId as nodeId, m.className as className, m.methodName as methodName,
                m.signature as signature, m.filePath as filePath, m.startLine as startLine,
                m.endLine as endLine, m.complexity as complexity, m.thrownExceptions as thrownExceptions,
@@ -2246,13 +2250,15 @@ public interface Neo4jMethodNodeRepository extends Neo4jRepository<MethodNode, S
             m.caughtExceptions = n.caughtExceptions,
             m.language = n.language,
             m.packageName = n.packageName,
-            m.codeHash = n.codeHash
+            m.codeHash = n.codeHash,
+            m.archived = false
         """)
     void mergeAllReuseHit(@Param("nodes") List<Map<String, Object>> nodes);
 
     /**
      * 删除项目下「不在给定 nodeId 集合内」的历史 Method 节点（孤儿清理）。
      * 用于全量-复用构建末尾：源码已删除或逻辑已变更（nodeId 变化）的节点，其向量已失效，当场删除。
+     * 决策三 A（2026-12-18）后由 {@link #archiveOrphansByProjectPathAndNotInNodeIds} 替代：归档保留向量。
      */
     @Query("""
         MATCH (m:Method {projectPath: $projectPath})
@@ -2262,4 +2268,25 @@ public interface Neo4jMethodNodeRepository extends Neo4jRepository<MethodNode, S
     void deleteOrphansByProjectPathAndNotInNodeIds(
         @Param("projectPath") String projectPath,
         @Param("nodeIds") List<String> nodeIds);
+
+    /**
+     * 归档孤儿（决策三 A，2026-12-18 用户拍板）：源码已删除/逻辑已变（nodeId 变化）的方法节点
+     * 不再删除——删掉业务边、打 archived 标记，**保留节点与向量/描述**。方法回归时
+     * {@link #mergeAllReuseHit} 命中会清掉 archived 标记（复活），不用重新生成向量。
+     * 读取侧统一过滤 archived（幽灵节点对入口/调用链/语义搜索不可见）。
+     */
+    @Query("""
+        MATCH (m:Method {projectPath: $projectPath})
+        WHERE NOT m.nodeId IN $nodeIds AND m.archived IS NULL
+        WITH m
+        OPTIONAL MATCH (m)-[r]-()
+        DELETE r
+        WITH m
+        SET m.archived = true, m.archivedAt = $archivedAt
+        RETURN count(m)
+        """)
+    long archiveOrphansByProjectPathAndNotInNodeIds(
+        @Param("projectPath") String projectPath,
+        @Param("nodeIds") List<String> nodeIds,
+        @Param("archivedAt") long archivedAt);
 }
