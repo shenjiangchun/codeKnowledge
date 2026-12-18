@@ -21,6 +21,8 @@ export interface OnboardingInput {
   ownAgentCount: number
   /** 我能用的智能体数（自己的 + 项目内 / 全团队可见的） */
   usableAgentCount: number
+  /** 我创建/负责的 issue 里交给过智能体的个数（第 4 步按本人操作点亮，不再看项目全局） */
+  myDispatchedCount: number
   /** 成员电脑上接入的运行时数量 */
   memberRuntimeCount: number
   /** 当前项目的 Issue 总数 */

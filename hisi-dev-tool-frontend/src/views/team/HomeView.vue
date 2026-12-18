@@ -144,6 +144,8 @@ const onboardingInput = computed<OnboardingInput>(() => {
     approvedMemberCount: approved.length,
     ownAgentCount: agents.value.filter(a => a.owner === me).length,
     usableAgentCount: agents.value.length,
+    myDispatchedCount: tasks.value.filter(t => t.issueId != null)
+      .filter(t => issues.value.some(i => String(i.id) === String(t.issueId) && isMyIssue(i, me))).length,
     memberRuntimeCount: runtimes.value.filter(r => r.location !== 'platform').length,
     issueCount: issues.value.length,
     myIssueCount: issues.value.filter(i => isMyIssue(i, me)).length,
