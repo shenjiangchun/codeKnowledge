@@ -28,6 +28,9 @@ import static org.mockito.Mockito.when;
  */
 class SquadControllerMembersTest {
 
+    private JdbcTemplate jdbc;
+    private UserRepository userRepository;
+
     private SquadController controller;
 
     @BeforeEach
@@ -53,6 +56,8 @@ class SquadControllerMembersTest {
             jdbc.execute(ddl);
         }
         UserRepository userRepository = new UserRepository(jdbc);
+        this.jdbc = jdbc;
+        this.userRepository = userRepository;
         userRepository.save("alice", "x", "MEMBER");   // 1
         userRepository.save("bob", "x", "MEMBER");     // 2
         SquadRepository squadRepository = new SquadRepository(jdbc);
@@ -88,6 +93,28 @@ class SquadControllerMembersTest {
         assertEquals("bob", members.get(1).get("username"));
         assertEquals("用户99", members.get(2).get("username"));
         assertEquals(3, ((List<?>) row.get("memberIds")).size());
+        assertEquals("", members.get(0).get("displayName"), "没填姓名时给空串（页面退回显示用户名）");
+        assertEquals("", row.get("leadDisplayName"));
+    }
+
+    @Test
+    @DisplayName("填了姓名的成员/负责人：列表里带出 displayName / leadDisplayName（2026-12-15）")
+    @SuppressWarnings("unchecked")
+    void listCarriesDisplayNames() {
+        // 这张精简表原本没有姓名列（真实库由启动时的初始化器补列）
+        jdbc.execute("ALTER TABLE sys_user ADD COLUMN display_name TEXT");
+        jdbc.execute("ALTER TABLE sys_user ADD COLUMN updated_at INTEGER");
+        userRepository.setDisplayName(1L, "赵雷");
+        MockHttpServletRequest request = new MockHttpServletRequest();
+        request.setAttribute(SecurityContext.ATTR_NAME, new SecurityContext("alice", "MEMBER"));
+
+        Map<String, Object> row = controller.list(request, "p1").getData().get(0);
+        assertEquals("赵雷", row.get("leadDisplayName"));
+        List<Map<String, Object>> members = (List<Map<String, Object>>) row.get("members");
+        assertEquals("赵雷", members.get(0).get("displayName"));
+        assertEquals("alice", members.get(0).get("username"), "username 仍然是账号名，页面靠它判断「是不是我」");
+        assertEquals("", members.get(1).get("displayName"));
+        assertEquals("", members.get(2).get("displayName"), "查不到用户的成员不出姓名");
     }
 
     @Test

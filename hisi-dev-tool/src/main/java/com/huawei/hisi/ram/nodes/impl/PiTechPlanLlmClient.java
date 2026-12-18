@@ -38,8 +38,18 @@ public class PiTechPlanLlmClient extends ClaudeTechPlanLlmClient implements Tech
                                         Map<String, Object> implementOutput,
                                         String intent,
                                         String projectPath) {
+        return generate(impactOutput, implementOutput, intent, projectPath, Map.of());
+    }
+
+    /** 带节点输入（F6）：驳回意见进提示词，模型的逐条回应由基类 normalize 保留。 */
+    @Override
+    public Map<String, Object> generate(Map<String, Object> impactOutput,
+                                        Map<String, Object> implementOutput,
+                                        String intent,
+                                        String projectPath,
+                                        Map<String, Object> nodeInput) {
         log.info("[RAM][PiTechPlanLlmClient] generate intent={} projectPath={}", intent, projectPath);
-        String userPrompt = buildUserPrompt(impactOutput, implementOutput, intent);
+        String userPrompt = buildUserPrompt(impactOutput, implementOutput, intent, nodeInput);
         try {
             ReActSession.Result result = session.run(
                     AgentRegistry.agent("ram-techplan").orElseThrow(),

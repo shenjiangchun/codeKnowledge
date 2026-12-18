@@ -21,6 +21,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -201,19 +202,151 @@ class LogKgEvidenceNodeV2Test {
 
         Map<String, Object> output = node.execute(input);
 
-        // 最深层异常排在最前，第一帧是抛出点；其后是本次调用的上游；再往外是外层异常的帧
+        // 最深层异常排在最前，第一帧是抛出点（项目类）；其后是本次调用的上游；再往外是外层异常的帧
         assertEquals("com.svc.order.OrderService.deduct", output.get(LogKgEvidenceNodeV2.KEY_THROW_SITE));
         assertEquals(List.of("com.svc.order.OrderFacade.create", "com.svc.web.OrderController.submit"),
+                output.get(LogKgEvidenceNodeV2.KEY_STACK_CALLERS));
+        // 项目内离栈顶最近的一帧另有角色，不再和抛出点混在一起
+        assertEquals("com.svc.order.OrderFacade.create", output.get(LogKgEvidenceNodeV2.KEY_PROJECT_CALLER));
+        EvidencePack pack = (EvidencePack) output.get(LogKgEvidenceNodeV2.KEY_EVIDENCE_PACK);
+        List<String> summaries = pack.list().stream()
+                .filter(a -> "frame".equals(a.kind())).map(EvidenceAnchor::summary).toList();
+        assertEquals(3, summaries.size());
+        assertTrue(summaries.get(0).endsWith("[抛出点·项目类]"));
+        assertTrue(summaries.get(1).endsWith("[项目内最近调用方]"));
+        assertTrue(summaries.get(2).endsWith("[外层异常调用方]"));
+        // ParseNode 已判定为框架帧的不会混进来
+        assertFalse(summaries.stream().anyMatch(s -> s.contains("Filter")));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void frameworkThrowSiteIsKeptAndTheNearestProjectFrameBecomesTheCaller() {
+        // 2026-12-14 真机实测的那类堆栈：异常是 Spring 在 handler mapping 里抛的，ParseNode 把框架帧全滤掉了，
+        // 以前就把离栈顶最近的项目帧（过滤器）当成了抛出点
+        Map<String, Object> input = new LinkedHashMap<>();
+        input.put("projectPath", PATH);
+        input.put("message", "[UnhandledException] POST /api/orders/submit | exType=org.springframework.web.HttpRequestMethodNotSupportedException");
+        input.put("stackTrace", String.join("\n",
+                "org.springframework.web.HttpRequestMethodNotSupportedException: Request method 'POST' is not supported",
+                "\tat org.springframework.web.servlet.mvc.method.RequestMappingInfoHandlerMapping.handleNoMatch(RequestMappingInfoHandlerMapping.java:267)",
+                "\tat org.springframework.web.servlet.DispatcherServlet.doDispatch(DispatcherServlet.java:1065)",
+                "\tat com.svc.web.OrderController.submit(OrderController.java:40)",
+                "\tat com.svc.Filter.doFilter(Filter.java:9)",
+                "\tat java.base/java.lang.Thread.run(Thread.java:833)"));
+        // 不传项目包前缀时 ParseNode 把非框架帧全放进 keyFrames
+        input.put("keyFrames", List.of(frame("com.svc.web.OrderController", "submit", "40"),
+                frame("com.svc.Filter", "doFilter", "9")));
+
+        Map<String, Object> output = node.execute(input);
+
+        // 抛出点 = 异常栈真正的栈顶帧，哪怕是框架类
+        assertEquals("org.springframework.web.servlet.mvc.method.RequestMappingInfoHandlerMapping.handleNoMatch",
+                output.get(LogKgEvidenceNodeV2.KEY_THROW_SITE));
+        assertEquals("com.svc.web.OrderController.submit", output.get(LogKgEvidenceNodeV2.KEY_PROJECT_CALLER));
+        assertEquals(List.of("com.svc.web.OrderController.submit", "com.svc.Filter.doFilter"),
                 output.get(LogKgEvidenceNodeV2.KEY_STACK_CALLERS));
         EvidencePack pack = (EvidencePack) output.get(LogKgEvidenceNodeV2.KEY_EVIDENCE_PACK);
         List<String> summaries = pack.list().stream()
                 .filter(a -> "frame".equals(a.kind())).map(EvidenceAnchor::summary).toList();
         assertEquals(3, summaries.size());
-        assertTrue(summaries.get(0).endsWith("[抛出点]"));
-        assertTrue(summaries.get(1).endsWith("[调用方]"));
-        assertTrue(summaries.get(2).endsWith("[外层异常调用方]"));
-        // ParseNode 已判定为框架帧的不会混进来
-        assertFalse(summaries.stream().anyMatch(s -> s.contains("Filter")));
+        assertTrue(summaries.get(0).contains("handleNoMatch() 第 267 行"), summaries.get(0));
+        assertTrue(summaries.get(0).endsWith("[抛出点·框架类]"));
+        assertTrue(summaries.get(1).endsWith("[项目内最近调用方]"));
+        assertTrue(summaries.get(2).endsWith("[调用方]"));
+        // 夹在抛出点和项目帧之间的框架帧不登记；框架帧也不去图谱里找
+        assertFalse(summaries.stream().anyMatch(s -> s.contains("DispatcherServlet")));
+        verify(kg, never()).representativeMethod(contains("springframework"), anyList(), anyInt());
+        verify(kg, never()).hybridSearch(contains("handleNoMatch"), anyList(), anyInt());
+        // 栈顶原文留给「规则未能确定根因」的报告用
+        List<String> top = (List<String>) output.get(LogKgEvidenceNodeV2.KEY_STACK_TOP);
+        assertEquals("org.springframework.web.servlet.mvc.method.RequestMappingInfoHandlerMapping.handleNoMatch(RequestMappingInfoHandlerMapping.java:267)",
+                top.get(0));
+    }
+
+    @Test
+    void requestLineIsResolvedToTheControllerMethodInTheGraph() {
+        String nodeId = PATH + ":com.svc.web.OrderController.submit.9f";
+        // 图谱里这个地址只有 GET 入口，和日志里的 POST 对不上
+        when(kg.entryPoints(List.of(PATH), "HTTP")).thenReturn(List.of(
+                new Entry(nodeId, "com.svc.web.OrderController", "submit", "HTTP", PATH, "order-svc",
+                        "GET /api/orders/submit", "GET", "/api/orders/submit"),
+                new Entry(PATH + ":com.svc.web.OrderController.getItem.3a", "com.svc.web.OrderController", "getItem", "HTTP",
+                        PATH, "order-svc", null, "GET", "/api/orders/{}/items")));
+        Map<String, Object> input = new LinkedHashMap<>();
+        input.put("projectPath", PATH);
+        input.put("message", "2026-12-14 19:00:36.371 ERROR c.h.h.config.GlobalExceptionHandler - [UnhandledException] POST /api/orders/submit?x=1 | message=Request method 'POST' is not supported");
+        input.put("stackTrace", LogRealFixtures.LOG0_STACK);
+        input.put("keyFrames", List.of());
+
+        Map<String, Object> output = node.execute(input);
+
+        @SuppressWarnings("unchecked")
+        Map<String, Object> controller = (Map<String, Object>) output.get(LogKgEvidenceNodeV2.KEY_REQUEST_CONTROLLER);
+        assertEquals("com.svc.web.OrderController", controller.get("className"));
+        assertEquals("submit", controller.get("methodName"));
+        // 对不上请求方法时仍然取同地址的入口：它声明的 GET 正是结论里要写的事实
+        assertEquals("GET", controller.get("httpMethod"));
+        EvidencePack pack = (EvidencePack) output.get(LogKgEvidenceNodeV2.KEY_EVIDENCE_PACK);
+        EvidenceAnchor entry = pack.list().stream().filter(a -> "entry".equals(a.kind())).findFirst().orElseThrow();
+        assertTrue(entry.summary().contains("POST /api/orders/submit"), entry.summary());
+        assertTrue(entry.summary().contains("com.svc.web.OrderController.submit（该地址声明的请求方法：GET）"), entry.summary());
+        assertEquals(nodeId, entry.nodeId());
+    }
+
+    @Test
+    void requestLineWithoutGraphEntryLeavesTheControllerUnresolved() {
+        when(kg.entryPoints(List.of(PATH), "HTTP")).thenReturn(List.of(
+                new Entry("n1", "com.svc.web.Other", "list", "HTTP", PATH, "svc", null, "GET", "/api/others")));
+        Map<String, Object> input = new LinkedHashMap<>();
+        input.put("projectPath", PATH);
+        input.put("message", "[UnhandledException] POST /api/orders/submit");
+        input.put("stackTrace", "java.lang.RuntimeException: x\n\tat com.svc.A.b(A.java:1)");
+        input.put("keyFrames", List.of(frame("com.svc.A", "b", "1")));
+
+        Map<String, Object> output = node.execute(input);
+
+        assertFalse(output.containsKey(LogKgEvidenceNodeV2.KEY_REQUEST_CONTROLLER));
+        EvidencePack pack = (EvidencePack) output.get(LogKgEvidenceNodeV2.KEY_EVIDENCE_PACK);
+        assertFalse(pack.list().stream().anyMatch(a -> "entry".equals(a.kind())));
+    }
+
+    @Test
+    void matchesRequestPathAgainstUrlTemplateSegmentBySegment() {
+        assertTrue(LogKgEvidenceNodeV2.urlMatches("/api/team/projects/{}/issues/{}", "/api/team/projects/1c87/issues/views"));
+        assertTrue(LogKgEvidenceNodeV2.urlMatches("/api/projects/scan-git-repos", "/api/projects/scan-git-repos"));
+        // 正则形式的变量段也按通配处理；段数不同、字面段不同都对不上
+        assertTrue(LogKgEvidenceNodeV2.urlMatches("/api/orders/{id:[0-9]+}", "/api/orders/12"));
+        assertFalse(LogKgEvidenceNodeV2.urlMatches("/api/orders/{}", "/api/orders/12/items"));
+        assertFalse(LogKgEvidenceNodeV2.urlMatches("/api/orders/{}", "/api/goods/12"));
+        assertFalse(LogKgEvidenceNodeV2.urlMatches(null, "/x"));
+        assertFalse(LogKgEvidenceNodeV2.urlMatches("/x", null));
+
+        assertTrue(LogKgEvidenceNodeV2.supportsMethod("GET", "GET"));
+        assertTrue(LogKgEvidenceNodeV2.supportsMethod("GET,POST", "post"));
+        assertTrue(LogKgEvidenceNodeV2.supportsMethod("ANY", "DELETE"));
+        assertFalse(LogKgEvidenceNodeV2.supportsMethod("GET", "POST"));
+        assertFalse(LogKgEvidenceNodeV2.supportsMethod(null, "POST"));
+    }
+
+    @Test
+    void parsesFramesWithoutLineNumberOrWithModulePrefix() {
+        List<LogKgEvidenceNodeV2.FrameRef> frames = LogKgEvidenceNodeV2.orderFrames(
+                "java.lang.IllegalStateException: x\n"
+                        + "\tat com.svc.Main.inner(Main.java:12)\n"
+                        + "\tat java.base/java.lang.Thread.run(Thread.java:833)\n"
+                        + "\tat com.svc.Native.bridge(Unknown Source)\n"
+                        + "\tat com.svc.Native.enter(Native Method)",
+                Set.of("com.svc.Main#inner:12", "com.svc.Native#bridge:null"));
+
+        assertEquals(List.of("com.svc.Main.inner", "com.svc.Native.bridge"),
+                frames.stream().map(LogKgEvidenceNodeV2.FrameRef::methodRef).toList());
+        assertEquals("833", LogKgEvidenceNodeV2.orderFrames("java.lang.RuntimeException: x\n\tat java.base/java.lang.Thread.run(Thread.java:833)", Set.of())
+                .get(0).lineNumber());
+        // 没有行号的帧不会打出「第 null 行（null）」
+        String summary = LogKgEvidenceNodeV2.frameSummary(frames.get(1));
+        assertTrue(summary.contains("com.svc.Native.bridge()（Unknown Source）"), summary);
+        assertFalse(summary.contains("null"));
     }
 
     @Test

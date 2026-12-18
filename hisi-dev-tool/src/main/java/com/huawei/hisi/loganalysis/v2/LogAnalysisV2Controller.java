@@ -137,4 +137,24 @@ public class LogAnalysisV2Controller {
     public ApiResponse<DetailedAnalysisReport> getReport(@PathVariable("id") Long reportId) {
         return legacyController.getReport(reportId);
     }
+
+    /**
+     * 导出报告为 Markdown（v2 报告的可读版：证据与验证结果渲染成表格，不打印对象 toString）
+     * GET /api/v2/log/report/{id}/export/md
+     *
+     * <p>v2 的报告带有证据与验证结果两段结构化数据。2026-12-15 起旧的导出接口（{@code /api/log/report/{id}/export/md}）
+     * 和 ZIP 批量导出（都在 {@code ReportExportService} 里）也走同一个渲染器，两个地址导出的内容一致。
+     */
+    @GetMapping("/report/{id}/export/md")
+    public org.springframework.http.ResponseEntity<String> exportReportMd(@PathVariable("id") Long reportId) {
+        LogAnalysisReportEntity report = repository.findById(reportId);
+        if (report == null) {
+            return org.springframework.http.ResponseEntity.status(org.springframework.http.HttpStatus.NOT_FOUND)
+                    .body("报告不存在: " + reportId);
+        }
+        return org.springframework.http.ResponseEntity.ok()
+                .header("Content-Type", "text/markdown; charset=utf-8")
+                .header("Content-Disposition", "attachment; filename=\"report-" + reportId + ".md\"")
+                .body(LogReportMarkdownV2.render(report));
+    }
 }

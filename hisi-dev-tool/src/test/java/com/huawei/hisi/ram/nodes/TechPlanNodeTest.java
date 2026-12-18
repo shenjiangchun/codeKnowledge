@@ -38,7 +38,7 @@ class TechPlanNodeTest {
     @Test
     @DisplayName("produces valid output when llm returns structured result")
     void execute_producesValidOutput() {
-        when(llmClient.generate(any(), any(), anyString(), anyString())).thenReturn(Map.of(
+        when(llmClient.generate(any(), any(), anyString(), anyString(), any())).thenReturn(Map.of(
                 "target_methods_detail", List.of(Map.of(
                         "method", "Service#method",
                         "file", "Service.java",

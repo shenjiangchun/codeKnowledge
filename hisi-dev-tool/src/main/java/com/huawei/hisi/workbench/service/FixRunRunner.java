@@ -62,6 +62,7 @@ public class FixRunRunner {
     private volatile Consumer<Long> onConfirmParked = id -> { };
 
     private final ExecutorService pool;
+    private final WorkbenchStatusMirror statusMirror;
 
     public FixRunRunner(WorkbenchRepository workbenchRepository,
                         WorkbenchFixRunRepository runRepository,
@@ -71,6 +72,7 @@ public class FixRunRunner {
                         WorkbenchEventSink events,
                         List<StageHandler> stageHandlers,
                         ObjectMapper objectMapper,
+                        WorkbenchStatusMirror statusMirror,
                         @Value("${workbench.fix.max-iterations:3}") int maxIterations,
                         @Value("${workbench.fix.max-concurrent-runs:2}") int maxConcurrentRuns) {
         this.workbenchRepository = workbenchRepository;
@@ -80,6 +82,7 @@ public class FixRunRunner {
         this.cancelRegistry = cancelRegistry;
         this.events = events;
         this.objectMapper = objectMapper;
+        this.statusMirror = statusMirror;
         // 线程池大小随执行槽位数走：方案确认不再占线程，池里跑的都是真正在执行的运行
         this.pool = Executors.newFixedThreadPool(maxConcurrentRuns, r -> {
             Thread thread = new Thread(r, "fix-run");
@@ -327,6 +330,8 @@ public class FixRunRunner {
             item.setCurrentRunId(runId);
         }
         workbenchRepository.updateStatus(item.getId(), status, item.getCurrentRunId());
+        // 2026-12-17 归一：待办状态变化回写源 issue
+        statusMirror.onItemStatusChanged(itemKey, status);
     }
 
     private void finish(WorkbenchFixRun run, String status, String errorMessage) {

@@ -32,6 +32,11 @@ public class NotificationService {
     public static final String TYPE_MENTION = "MENTION";
     /** v7.0 M5.6：席位达上限提醒（通知 root）。 */
     public static final String TYPE_SEAT_WARNING = "SEAT_WARNING";
+    /** 2026-12-15：成员申请建团队项目（通知管理员）；审批结果通知申请人。 */
+    public static final String TYPE_PROJECT_REQUEST = "PROJECT_REQUEST";
+    /** 申请加入项目被批准 / 被拒绝（2026-12-16 角色复测发现申请闭环零反馈） */
+    public static final String TYPE_JOIN_APPROVED = "JOIN_APPROVED";
+    public static final String TYPE_JOIN_REJECTED = "JOIN_REJECTED";
 
     private final JdbcTemplate jdbc;
     private final UserRepository userRepository;
@@ -69,6 +74,11 @@ public class NotificationService {
 
     public void notify(Long userId, String type, Long issueId, Long taskId, String body, String projectId) {
         if (userId == null) {
+            return;
+        }
+        // 同一个人、同一类、同一 issue、同一句话，一分钟内只留一条
+        // （双击提交、同一条评论里 @ 了两次、既是项目负责人又是管理员——收件箱里以前会出现两行一样的）
+        if (isRecentDuplicate(userId, type, issueId, body)) {
             return;
         }
         KeyHolder keyHolder = new GeneratedKeyHolder();
@@ -118,17 +128,33 @@ public class NotificationService {
         }
     }
 
-    /** 项目负责人 + 全局管理员（待我决策/运行失败等面向裁决者的通知）。 */
+    private boolean isRecentDuplicate(Long userId, String type, Long issueId, String body) {
+        try {
+            Long count = jdbc.queryForObject("""
+                    SELECT COUNT(*) FROM team_notification
+                    WHERE user_id = ? AND type = ? AND issue_id IS ? AND body = ? AND created_at >= ?
+                    """, Long.class, userId, type, issueId, body, System.currentTimeMillis() / 1000 - DUPLICATE_WINDOW_SECONDS);
+            return count != null && count > 0;
+        } catch (Exception e) {
+            // 查不了就不去重：宁可多一条，也不漏通知
+            return false;
+        }
+    }
+
+    private static final long DUPLICATE_WINDOW_SECONDS = 60;
+
+    /** 项目负责人 + 全局管理员（待我决策/运行失败等面向裁决者的通知）；同一个人只通知一次。 */
     public void notifyDecisionMakers(String projectId, String type, Long issueId, Long taskId, String body) {
+        java.util.Set<Long> notified = new java.util.LinkedHashSet<>();
         if (projectId != null) {
             for (var member : projectRepository.listMembers(projectId)) {
-                if (ProjectRepository.ROLE_LEAD.equals(member.role())) {
+                if (ProjectRepository.ROLE_LEAD.equals(member.role()) && notified.add(member.userId())) {
                     notify(member.userId(), type, issueId, taskId, body, projectId);
                 }
             }
         }
         for (User admin : userRepository.findAll()) {
-            if ("ADMIN".equals(admin.role())) {
+            if ("ADMIN".equals(admin.role()) && notified.add(admin.id())) {
                 notify(admin.id(), type, issueId, taskId, body, projectId);
             }
         }

@@ -81,20 +81,23 @@ public class WakeupService {
         }
     }
 
-    /** 评论钩子（事件驱动）：评论规则 + agent 自己的评论不唤醒自己 + 人工门格式不叠加。 */
+    /** 智能体（运行时）在 issue 上发评论用的作者名；它自己的评论不唤醒自己。 */
+    public static final String RUNTIME_AUTHOR = "runtime";
+
+    /**
+     * 评论钩子（事件驱动）：评论规则 + agent 自己的评论不唤醒自己 + 人工门格式不叠加。
+     * 「是不是 agent 自己发的」按作者是不是运行时判断（2026-12-15 修正：以前比的是 agent 属主，
+     * 属主本人作为负责人评论时规则反而不生效）。
+     */
     public void onComment(Long issueId, String author, String body) {
+        if (RUNTIME_AUTHOR.equals(author)) {
+            return;
+        }
         for (WakeupRepository.Wakeup rule : wakeupRepository.listActiveByKind(issueId, KIND_COMMENT)) {
             Map<String, Object> condition = parse(rule.condition());
             String onlyUser = condition.get("username") == null ? null : String.valueOf(condition.get("username"));
             if (onlyUser != null && !onlyUser.equals(author)) {
                 continue; // 限某人的评论
-            }
-            // agent 自己的评论不唤醒自己
-            if (rule.agentId() != null && author != null) {
-                AgentRepository.Agent agent = agentRepository.findById(rule.agentId()).orElse(null);
-                if (agent != null && author.equals(agent.owner())) {
-                    continue;
-                }
             }
             // 人工门回复（确认/驳回/追问）触发新 run，不与唤醒叠加
             if (body != null && (body.startsWith("确认") || body.startsWith("驳回") || body.startsWith("追问"))) {
@@ -102,6 +105,41 @@ public class WakeupService {
             }
             fire(rule, "comment:" + author);
         }
+    }
+
+    /**
+     * 「现在就交给智能体」：不等规则触发，直接给这个智能体排一个任务（排队 → 运行时认领）。
+     * 同一个 issue 上这个智能体已经有排队或运行中的任务时不重复排，返回 null。
+     */
+    public RuntimeRepository.TaskRow dispatch(Long issueId, Long agentId) {
+        if (issueId == null || agentId == null) {
+            return null;
+        }
+        boolean busy = runtimeRepository.listAllTasks().stream().anyMatch(t ->
+                agentId.equals(t.agentId()) && issueId.equals(t.issueId())
+                        && (RuntimeRepository.STATUS_QUEUED.equals(t.status())
+                                || RuntimeRepository.STATUS_DISPATCHED.equals(t.status())
+                                || RuntimeRepository.STATUS_RUNNING.equals(t.status())));
+        if (busy) {
+            return null;
+        }
+        RuntimeRepository.TaskRow task = runtimeRepository.createTask(agentId, issueId, null);
+        log.info("[Wakeup] 手动派发 issue={} agent={} task={}", issueId, agentId, task.id());
+        return task;
+    }
+
+    /** 这个调用人能不能把这个智能体派到任务上：管理员，或者这个智能体对 TA 可见（自己的 / 全团队共享 / 同项目）。 */
+    public boolean canDispatch(Long agentId, String username, Long userId, boolean admin) {
+        if (agentId == null) {
+            return false;
+        }
+        if (admin) {
+            return agentRepository.findById(agentId).isPresent();
+        }
+        if (username == null) {
+            return false;
+        }
+        return agentRepository.listVisibleTo(username, userId).stream().anyMatch(a -> agentId.equals(a.id()));
     }
 
     /** 状态变化钩子：字段变化规则 + 其它 issue 状态规则；done 后全部关闭。 */

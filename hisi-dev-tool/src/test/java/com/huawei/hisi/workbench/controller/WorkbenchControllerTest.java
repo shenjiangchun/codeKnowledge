@@ -9,6 +9,7 @@ import com.huawei.hisi.workbench.repository.WorkbenchFixRunRepository;
 import com.huawei.hisi.workbench.repository.WorkbenchRepository;
 import com.huawei.hisi.workbench.service.DebtItemSyncService;
 import com.huawei.hisi.workbench.service.FixRunService;
+import com.huawei.hisi.workbench.service.WorkbenchStatusMirror;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -35,6 +36,7 @@ class WorkbenchControllerTest {
     private WorkbenchFixRunRepository runRepository;
     private DebtItemSyncService syncService;
     private FixRunService fixRunService;
+    private WorkbenchStatusMirror statusMirror;
     private WorkbenchController controller;
 
     @BeforeEach
@@ -43,8 +45,9 @@ class WorkbenchControllerTest {
         runRepository = mock(WorkbenchFixRunRepository.class);
         syncService = mock(DebtItemSyncService.class);
         fixRunService = mock(FixRunService.class);
+        statusMirror = mock(WorkbenchStatusMirror.class);
         controller = new WorkbenchController(repository, runRepository, mock(AgentEventRepository.class),
-                syncService, fixRunService, new ObjectMapper());
+                syncService, fixRunService, new ObjectMapper(), statusMirror);
     }
 
     private WorkbenchItem item(String key, String status, String severity, String project) {
@@ -72,13 +75,14 @@ class WorkbenchControllerTest {
         assertTrue(response.isSuccess());
         Map<String, Object> summary = response.getData();
         assertEquals(6, ((Number) summary.get("total")).intValue());
-        assertEquals(3, ((Number) summary.get("open")).intValue());
+        // 2026-12-16 口径对齐：修复失败 ≠ 清零，FAILED 计入 open（与技术债看板同口径）
+        assertEquals(4, ((Number) summary.get("open")).intValue());
         // 在途修复 = RUNNING + WAITING（方案确认门阶段也算在途），waiting 是其中的子集
         assertEquals(2, ((Number) summary.get("running")).intValue());
         assertEquals(1, ((Number) summary.get("waiting")).intValue());
         assertEquals(1, ((Number) summary.get("done")).intValue());
-        // 严重度只统计未清零的
-        assertEquals(1, ((Number) summary.get("p0")).intValue());
+        // 严重度只统计未清零的（含修复失败的 FAILED）
+        assertEquals(2, ((Number) summary.get("p0")).intValue());
         assertEquals(1, ((Number) summary.get("p1")).intValue());
         assertEquals(1, ((Number) summary.get("p2")).intValue());
         // cleared7d：updatedAt 是 2023-11 的时间戳，不在近 7 天，应为 0
@@ -122,6 +126,8 @@ class WorkbenchControllerTest {
         // 状态必须走专门的状态更新：upsertItem 的冲突分支不写 status
         verify(repository).updateStatus(existing.getId(), WorkbenchItem.STATUS_IGNORED, existing.getCurrentRunId());
         verify(repository, never()).upsertItem(any());
+        // 2026-12-17 归一：手动忽略同样回写源 issue
+        verify(statusMirror).onItemStatusChanged("k1", WorkbenchItem.STATUS_IGNORED);
     }
 
     @Test

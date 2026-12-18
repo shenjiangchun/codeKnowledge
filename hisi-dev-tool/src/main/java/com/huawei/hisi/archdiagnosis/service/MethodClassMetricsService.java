@@ -154,7 +154,8 @@ public class MethodClassMetricsService {
             var nodeRecs = session.run(
                 "MATCH (m:Method) WHERE m.projectPath IN $paths\n" +
                 "  AND NOT m.className =~ '.*(Test|Tests)$'\n" +
-                "RETURN m.className AS className, coalesce(m.packageName, '') AS packageName",
+                // F4：不再 coalesce 成空串——返回图库里的真实值，缺的由 GraphItemRefresher 从全限定类名补
+                "RETURN m.className AS className, m.packageName AS packageName",
                 Map.of("paths", paths));
             while (nodeRecs.hasNext()) {
                 var r = nodeRecs.next();

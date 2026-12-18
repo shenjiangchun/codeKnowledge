@@ -1,6 +1,7 @@
 package com.huawei.hisi.workbench.service.stage;
 
 import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.huawei.hisi.apm.model.TargetProcessInfo;
 import com.huawei.hisi.apm.service.TargetProcessManager;
@@ -125,9 +126,9 @@ public class E2eStage implements StageHandler {
         Map<String, Object> spec = ctx.artifact("spec");
         List<Map<String, Object>> apiCases = TestsStage.testCases(spec, "api");
         List<Map<String, Object>> e2eCases = TestsStage.testCases(spec, "e2e");
-        // 项目里没有 @SpringBootApplication 启动类时，「启动服务做接口验证」物理上无法执行：
-        // 与配置里关掉 start-service 等同，这一阶段只验证构建。不是失败——Spec 提示词同样告知过模型
-        // 「没有启动类、不要依赖容器」，Spec 不写 api/e2e 用例是符合约定的。
+        // 2026-12-17 用户拍板：启动方式不再由「有没有 @SpringBootApplication」硬规则决定（见下方智能体启动）；
+        // 但「项目有没有可启动的服务」仍影响 Spec/E2E 两阶段对 api 用例的要求口径——没有启动类的项目与关闭
+        // start-service 等同，只验证构建，不要求 Spec 写 api/e2e 用例（与 SpecStage 同一判定，两边不矛盾）
         boolean projectStartable = CommandRunner.hasSpringBootApplication(worktree);
         if (!projectStartable) {
             serviceE2e = false;
@@ -215,15 +216,30 @@ public class E2eStage implements StageHandler {
         AtomicReference<String> statusRef = new AtomicReference<>("LAUNCHING");
         boolean allPassed = false;
         String failure = "服务启动失败";
+        boolean agentLaunched = false;
+        int agentPort = 0;
         try {
-            String startFailure = startService(worktree, sessionId, infoRef, statusRef, ctx);
-            if (startFailure != null) {
-                steps.add("启动：失败");
-                return retryAfter(ctx, output, steps, startFailure);
+            // 启动方式不再依赖「有没有 @SpringBootApplication」硬规则（多模块/非 Spring 项目会误判，2026-12-17 实测）：
+            // 先让智能体按 skill 提示词自己决定启动方式并报告端口，失败再回落确定性启动，再失败才如实说明起不来
+            AgentLaunch agent = agentLaunch(worktree, sessionId, ctx);
+            String startFailure;
+            int port;
+            if (agent != null) {
+                agentLaunched = true;
+                agentPort = agent.port();
+                port = agentPort;
+                steps.add("启动（智能体）：" + agent.how());
+                ctx.log("智能体已启动服务，端口 " + port + "（" + agent.how() + "）");
+            } else {
+                startFailure = startService(worktree, sessionId, infoRef, statusRef, ctx);
+                if (startFailure != null) {
+                    steps.add("启动：失败");
+                    return retryAfter(ctx, output, steps, startFailure);
+                }
+                port = infoRef.get().getTargetPort();
+                steps.add("启动：端口 " + port);
+                ctx.log("服务已启动，端口 " + port);
             }
-            int port = infoRef.get().getTargetPort();
-            steps.add("启动：端口 " + port);
-            ctx.log("服务已启动，端口 " + port);
 
             String health = healthCheck(port);
             if (health == null) {
@@ -259,6 +275,9 @@ public class E2eStage implements StageHandler {
             failure = describeFailures(apiResults, frontendOk);
         } finally {
             processManager.shutdown(sessionId);
+            if (agentLaunched && agentPort > 0) {
+                killByPort(agentPort);
+            }
             steps.add("停止服务");
         }
 
@@ -629,6 +648,110 @@ public class E2eStage implements StageHandler {
     private static final String HARNESS_MAIN = "wb.WbE2eApplication";
 
     /** 准备并启动服务。返回 null 表示已就绪；否则是失败原因，带上服务输出尾部。 */
+    // ──────────────────────────── 智能体启动服务 ────────────────────────────
+
+    /** 智能体启动服务的结果：端口 + 一句话说明。 */
+    record AgentLaunch(int port, String how) {}
+
+    /** 让智能体确定启动方式并启动被测服务；任何一步失败返回 null，由确定性启动回落。 */
+    private AgentLaunch agentLaunch(Path worktree, String sessionId, StageContext ctx) {
+        if (piClient == null) {
+            return null;
+        }
+        ctx.log("让智能体确定启动方式并启动被测服务");
+        try {
+            PiFlowClient.PiResult result = piClient.run(FlowToolManifest.WORKBENCH_DEV,
+                    sessionId + "-start", worktree, null, START_SERVICE_SYSTEM_PROMPT,
+                    "请启动这个项目（working directory 就是项目根）。把启动命令后台运行、把日志重定向到文件，"
+                            + "等端口就绪后，只输出一个 JSON 对象（不要代码围栏、不要其它文字）："
+                            + "{\"port\": <端口号>, \"how\": \"<一句话说明启动方式>\", \"logFile\": \"<日志文件路径>\"}",
+                    e -> { }, ctx::cancelled);
+            if (result == null || result.timedOut() || isBlank(result.finalText())) {
+                ctx.log("智能体没有给出启动方案，回落确定性启动");
+                return null;
+            }
+            JsonNode node = objectMapper.readTree(stripFences(result.finalText()));
+            int port = node.path("port").asInt(0);
+            if (port < 1 || port > 65535) {
+                ctx.log("智能体给出的端口无效，回落确定性启动");
+                return null;
+            }
+            String how = node.path("how").asText("智能体启动");
+            ctx.log("智能体启动方式：" + how + "，端口 " + port);
+            return new AgentLaunch(port, how);
+        } catch (Exception e) {
+            ctx.log("智能体启动服务失败（" + e.getMessage() + "），回落确定性启动");
+            return null;
+        }
+    }
+
+    /** 停掉智能体拉起的服务：按端口杀（Windows netstat+taskkill / 其它 fuser）。 */
+    private void killByPort(int port) {
+        try {
+            boolean windows = System.getProperty("os.name", "").toLowerCase().contains("win");
+            if (windows) {
+                CommandRunner.Result find = runner.run(Path.of(System.getProperty("user.home")),
+                        List.of("netstat", "-ano"), null, 30, TimeUnit.SECONDS, null, null);
+                for (String line : find.output().split("\\R")) {
+                    if (line.contains(":" + port + " ") && line.contains("LISTENING")) {
+                        String[] parts = line.trim().split("\\s+");
+                        String pid = parts[parts.length - 1];
+                        runner.run(Path.of(System.getProperty("user.home")),
+                                List.of("taskkill", "/F", "/PID", pid), null, 30, TimeUnit.SECONDS, null, null);
+                        ctxLog("已停止智能体拉起的服务（端口 " + port + "）");
+                        return;
+                    }
+                }
+            } else {
+                CommandRunner.Result killed = runner.run(Path.of("/tmp"),
+                        List.of("fuser", "-k", port + "/tcp"), null, 30, TimeUnit.SECONDS, null, null);
+                if (killed.ok()) {
+                    ctxLog("已停止智能体拉起的服务（端口 " + port + "）");
+                }
+            }
+        } catch (Exception e) {
+            log.warn("[E2eStage] 按端口停止服务失败 port={}: {}", port, e.getMessage());
+        }
+    }
+
+    private void ctxLog(String message) {
+        log.info("[E2eStage] {}", message);
+    }
+
+    /** 去掉模型输出里可能带上的 Markdown 代码围栏，再交给 JSON 解析。 */
+    private static String stripFences(String text) {
+        String trimmed = text.strip();
+        if (trimmed.startsWith("```")) {
+            int firstNewline = trimmed.indexOf('\n');
+            if (firstNewline >= 0) {
+                trimmed = trimmed.substring(firstNewline + 1);
+            }
+            if (trimmed.endsWith("```")) {
+                trimmed = trimmed.substring(0, trimmed.length() - 3);
+            }
+        }
+        return trimmed.strip();
+    }
+
+    private static boolean isBlank(String text) {
+        return text == null || text.isBlank();
+    }
+
+    /** 智能体启动服务的 skill 提示词：启动方式项目自定，平台只要求端口就绪 + 单 JSON 回执。 */
+    static final String START_SERVICE_SYSTEM_PROMPT = """
+            你是负责把被测服务拉起来的启动专家。工作目录就是项目根。
+            要求：
+            - 先搞清楚项目的启动方式：读 pom.xml（注意多模块布局——启动模块可能在某一个子模块里）、
+              build.gradle、package.json、manage.py、README 里的启动说明；不要假设一定有 @SpringBootApplication。
+            - 选一条能后台运行的启动命令（例如 mvn spring-boot:run -pl <模块>、java -jar <jar>、
+              npm run dev、python manage.py runserver），把输出重定向到日志文件（例如 e2e-start.log）。
+            - 启动后轮询端口（netstat / 日志里的端口行 / 健康端点），确认服务真的在监听。
+            - 不要执行 git 写操作；不要改任何源码文件；不要安装依赖，除非启动必需。
+            - 最后一条消息只输出一个 JSON 对象（不要代码围栏、不要其它文字）：
+              {"port": <监听端口>, "how": "<一句话说明启动方式>", "logFile": "<日志文件路径>"}
+            如果实在起不来（缺依赖、缺外部服务等），输出 {"port": 0, "how": "<起不来的原因>"}。
+            """;
+
     private String startService(Path worktree, String sessionId,
                                 AtomicReference<TargetProcessInfo> infoRef,
                                 AtomicReference<String> statusRef, StageContext ctx) {
@@ -753,7 +876,8 @@ public class E2eStage implements StageHandler {
         return null;
     }
 
-    static Path isolatedHome(Path worktree) throws IOException {
+    /** 测试/服务 JVM 用的独立 user.home（构建产物目录下，不进版本库）。团队链路的回归也用它。 */
+    public static Path isolatedHome(Path worktree) throws IOException {
         Path home = worktree.toAbsolutePath().resolve("target/wb-e2e/home");
         Files.createDirectories(home);
         return home;

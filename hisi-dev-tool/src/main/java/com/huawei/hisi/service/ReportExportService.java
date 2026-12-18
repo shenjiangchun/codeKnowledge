@@ -1,6 +1,8 @@
 package com.huawei.hisi.service;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.huawei.hisi.loganalysis.v2.LogReportMarkdownV2;
 import com.huawei.hisi.ram.model.AgentEvent;
 import com.huawei.hisi.ram.model.AgentSession;
 import com.huawei.hisi.ram.model.EventType;
@@ -41,6 +43,8 @@ public class ReportExportService {
     private static final DateTimeFormatter TIME_FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
     /** 合入分析报告「事件历史」里每条事件 payload 的最大预览长度 */
     private static final int MAX_EVENT_PAYLOAD_PREVIEW = 300;
+    /** 合入分析报告里「已过滤的过期入口」最多举几个例子 */
+    private static final int MAX_STALE_EXAMPLES = 8;
 
     /**
      * 将日志分析报告导出为 Markdown 格式
@@ -54,72 +58,8 @@ public class ReportExportService {
         if (report == null) {
             throw new IllegalArgumentException("报告不存在: " + reportId);
         }
-
-        StringBuilder sb = new StringBuilder();
-        sb.append("# 日志分析报告 #").append(reportId).append("\n\n");
-
-        // 基本信息
-        sb.append("## 基本信息\n\n");
-        sb.append("| 字段 | 值 |\n");
-        sb.append("|------|----|\n");
-        sb.append("| 报告编号 | ").append(report.getReportNo() != null ? report.getReportNo() : reportId).append(" |\n");
-        sb.append("| 状态 | ").append(report.getStatus() != null ? report.getStatus() : "-").append(" |\n");
-        sb.append("| 创建时间 | ").append(report.getCreatedAt() != null ? report.getCreatedAt().format(TIME_FMT) : "-").append(" |\n");
-        sb.append("| 更新时间 | ").append(report.getUpdatedAt() != null ? report.getUpdatedAt().format(TIME_FMT) : "-").append(" |\n\n");
-
-        // 错误摘要
-        sb.append("## 错误摘要\n\n");
-        if (report.getLogSummary() != null && !report.getLogSummary().isBlank()) {
-            sb.append(report.getLogSummary()).append("\n\n");
-        } else {
-            sb.append("暂无\n\n");
-        }
-
-        // 根因分析
-        sb.append("## 根本原因\n\n");
-        String rootCause = extractRootCause(report);
-        if (rootCause != null && !rootCause.isBlank()) {
-            sb.append(rootCause).append("\n\n");
-        } else {
-            sb.append("暂无\n\n");
-        }
-
-        // 修复建议
-        sb.append("## 修复建议\n\n");
-        String fixSuggestions = extractFixSuggestions(report);
-        if (fixSuggestions != null && !fixSuggestions.isBlank()) {
-            sb.append(fixSuggestions).append("\n\n");
-        } else {
-            sb.append("暂无\n\n");
-        }
-
-        // 错误堆栈
-        String stackTrace = report.getFilteredStackTrace() != null && !report.getFilteredStackTrace().isBlank()
-            ? report.getFilteredStackTrace()
-            : report.getLogStackTrace();
-        if (stackTrace != null && !stackTrace.isBlank()) {
-            sb.append("## 错误堆栈\n\n");
-            sb.append("```\n").append(stackTrace).append("\n```\n\n");
-        }
-
-        // 相关代码
-        List<Map<String, Object>> codeSnippets = report.getCodeSnippets();
-        if (codeSnippets != null && !codeSnippets.isEmpty()) {
-            sb.append("## 相关代码\n\n");
-            for (Map<String, Object> code : codeSnippets) {
-                String className = (String) code.get("className");
-                String methodName = (String) code.get("methodName");
-                String codeSnippet = (String) code.get("codeSnippet");
-
-                sb.append("### ").append(className != null ? className : "Unknown");
-                sb.append(".").append(methodName != null ? methodName : "unknown").append("\n\n");
-                if (codeSnippet != null && !codeSnippet.isBlank()) {
-                    sb.append("```java\n").append(codeSnippet).append("\n```\n\n");
-                }
-            }
-        }
-
-        return sb.toString();
+        // 2026-12-15：单份导出和 ZIP 批量导出都用可读版（证据、验证结果按字段渲染，不再把对象 toString 原样打出来）
+        return LogReportMarkdownV2.render(report);
     }
 
     /**
@@ -288,8 +228,12 @@ public class ReportExportService {
                 // 报告节点：提取最终报告
                 formatReportOutput(sb, output);
                 break;
+            case "diff_extract":
+                // 合入分析-差异：改动规模、合并冲突结论、按改动类型列文件（补丁正文不进报告）
+                formatMergeDiffOutput(sb, output);
+                break;
             case "impact_analysis":
-                // 合入分析-影响面：受影响入口按服务全部列出（不省略），跨服务的标出来
+                // 合入分析-影响面：冲突结论、数据新鲜度、被移除的接口先说，再列受影响入口（按服务全部列出，不省略，跨服务的标出来）
                 formatMergeImpactOutput(sb, output);
                 break;
             case "test_scope":
@@ -302,10 +246,13 @@ public class ReportExportService {
         }
     }
 
-    /** 合入分析-影响面。受影响入口可能有几百个，这里一个都不省略：报告要能直接当回归清单用。 */
+    /**
+     * 合入分析-影响面。受影响入口可能有几百个，这里一个都不省略：报告要能直接当回归清单用。
+     * 冲突结论、数据新鲜度、被移除的接口都是后端算好的事实，排在入口清单前面；旧会话的结果里没有这些字段，对应的行不出。
+     */
     @SuppressWarnings("unchecked")
     private void formatMergeImpactOutput(StringBuilder sb, Map<String, Object> output) {
-        Map<String, Object> impact = (Map<String, Object>) output.get("impactResult");
+        Map<String, Object> impact = mergeResult(output, "impactResult", "riskLevel", "affectedEntryPoints");
         if (impact == null) {
             sb.append("暂无影响面结果\n\n");
             return;
@@ -315,11 +262,40 @@ public class ReportExportService {
         if (summary != null) {
             sb.append("**业务影响:**\n").append(summary).append("\n\n");
         }
-        List<Map<String, Object>> entries = (List<Map<String, Object>>) impact.get("affectedEntryPoints");
+        // 影响面结果里带着 diff 那一次的冲突结论（驳回后重跑影响面时也是那一份）
+        if (impact.containsKey("mergeConflict")) {
+            appendMergeConflict(sb, impact.get("mergeConflict"));
+        }
+        String freshness = str(impact.get("freshnessSummary"), null);
+        if (freshness != null) {
+            sb.append("**数据新鲜度:** ").append(freshness).append("\n\n");
+        }
+        int stale = toInt(impact.get("staleEntryPointsFiltered"));
+        if (stale > 0) {
+            sb.append("**已过滤的过期入口:** ").append(stale).append(" 个（所属的类在当前源码里已经不存在，没有为它们生成回归用例");
+            if (impact.get("staleEntryPointExamples") instanceof List<?> examples && !examples.isEmpty()) {
+                sb.append("；举例：").append(examples.stream().limit(MAX_STALE_EXAMPLES)
+                        .map(String::valueOf).collect(java.util.stream.Collectors.joining("、")));
+            }
+            sb.append("）\n\n");
+        }
+        List<Map<String, Object>> entries = asMaps(impact.get("affectedEntryPoints"));
         if (entries == null || entries.isEmpty()) {
             sb.append("**受影响入口点:** 无\n\n");
-            return;
+        } else {
+            appendMergeEntries(sb, impact, entries);
         }
+        appendMergeRemovedEntries(sb, impact);
+        Object edges = impact.get("callChainEdges");
+        if (edges instanceof List<?> edgeList && !edgeList.isEmpty()) {
+            long crossEdges = edgeList.stream().filter(e -> e instanceof Map<?, ?> m && "CROSS_SERVICE".equals(m.get("callType"))).count();
+            sb.append("**调用链上游:** 会调到变更类的方法共 ").append(edgeList.size()).append(" 个")
+                    .append(crossEdges > 0 ? "，其中 " + crossEdges + " 个来自别的微服务" : "").append("\n\n");
+        }
+    }
+
+    /** 受影响入口清单：按服务分组，全部列出。 */
+    private static void appendMergeEntries(StringBuilder sb, Map<String, Object> impact, List<Map<String, Object>> entries) {
         int cross = toInt(impact.get("crossServiceEntryCount"));
         sb.append("**受影响入口点（共 ").append(entries.size()).append(" 个")
                 .append(cross > 0 ? "，其中 " + cross + " 个来自别的微服务" : "").append("）:**\n\n");
@@ -330,25 +306,165 @@ public class ReportExportService {
         for (Map.Entry<String, List<Map<String, Object>>> svc : byService.entrySet()) {
             sb.append("- 服务 **").append(svc.getKey()).append("**（").append(svc.getValue().size()).append(" 个）\n");
             for (Map<String, Object> e : svc.getValue()) {
-                sb.append("  - [").append(str(e.get("entryType"), "-")).append("] ")
-                        .append(str(e.get("className"), "-")).append('.').append(str(e.get("methodName"), "-"));
-                String url = str(e.get("urlPattern"), null);
-                if (url != null) {
-                    sb.append(" `").append(str(e.get("httpMethod"), "")).append(' ').append(url).append('`');
-                }
-                if (Boolean.TRUE.equals(e.get("crossService"))) {
-                    sb.append(" （跨服务）");
-                }
-                sb.append('\n');
+                appendMergeEntry(sb, e, "  ");
             }
         }
         sb.append('\n');
-        Object edges = impact.get("callChainEdges");
-        if (edges instanceof List<?> edgeList && !edgeList.isEmpty()) {
-            long crossEdges = edgeList.stream().filter(e -> e instanceof Map<?, ?> m && "CROSS_SERVICE".equals(m.get("callType"))).count();
-            sb.append("**调用链上游:** 会调到变更类的方法共 ").append(edgeList.size()).append(" 个")
-                    .append(crossEdges > 0 ? "，其中 " + crossEdges + " 个来自别的微服务" : "").append("\n\n");
+    }
+
+    /** 将被移除的接口：所属的类被这次合并删掉了，合并后不复存在，不需要为它们做回归。 */
+    private static void appendMergeRemovedEntries(StringBuilder sb, Map<String, Object> impact) {
+        if (!(impact.get("removedEntryPoints") instanceof List<?> removed) || removed.isEmpty()) {
+            return;
         }
+        sb.append("**将被移除的接口（共 ").append(removed.size()).append(" 个）:** ")
+                .append(str(impact.get("removedEntryNote"), "这些接口所属的类被这次合并删除，或者类还在但入口方法被这次合并删除，合并后不复存在，不需要为它们做回归"))
+                .append("\n");
+        for (Object o : removed) {
+            if (o instanceof Map<?, ?> m) {
+                appendMergeEntry(sb, (Map<String, Object>) m, "- ");
+            }
+        }
+        sb.append('\n');
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void appendMergeEntry(StringBuilder sb, Map<String, Object> e, String indent) {
+        sb.append(indent).append("- [").append(str(e.get("entryType"), "-")).append("] ")
+                .append(str(e.get("className"), "-")).append('.').append(str(e.get("methodName"), "-"));
+        String url = str(e.get("urlPattern"), null);
+        if (url != null) {
+            sb.append(" `").append(str(e.get("httpMethod"), "")).append(' ').append(url).append('`');
+        } else {
+            String key = str(e.get("entryKey"), null);
+            if (key != null) {
+                sb.append(" `").append(key).append('`');
+            }
+        }
+        if (Boolean.TRUE.equals(e.get("crossService"))) {
+            sb.append(" （跨服务）");
+        }
+        sb.append('\n');
+    }
+
+    /**
+     * 合并冲突结论那一行：无冲突 / 有 N 个文件冲突（列文件）/ 无法判定（写明原因）。
+     * 旧会话的结果里没有这个字段，如实写「这次分析没有做冲突判定」。
+     */
+    @SuppressWarnings("unchecked")
+    private static void appendMergeConflict(StringBuilder sb, Object conflictObj) {
+        sb.append("**合并冲突:** ");
+        if (!(conflictObj instanceof Map<?, ?> m)) {
+            sb.append("这次分析没有做冲突判定\n\n");
+            return;
+        }
+        Map<String, Object> c = (Map<String, Object>) m;
+        String status = str(c.get("status"), "");
+        if ("CONFLICT".equals(status)) {
+            sb.append("有 ").append(toInt(c.get("conflictCount"))).append(" 个文件冲突\n");
+            if (c.get("conflictFiles") instanceof List<?> files) {
+                for (Object f : files) {
+                    sb.append("  - `").append(String.valueOf(f)).append("`\n");
+                }
+            }
+            sb.append('\n');
+        } else if ("NONE".equals(status)) {
+            sb.append("无冲突\n\n");
+        } else {
+            String reason = str(c.get("reason"), null);
+            sb.append("无法判定").append(reason != null ? "：" + reason : "").append("\n\n");
+        }
+    }
+
+    /**
+     * 合入分析-差异。报告要能直接当回归清单用，所以列的是「改了哪些文件」；
+     * 补丁正文几百 KB 且页面上能看，不进报告。
+     */
+    @SuppressWarnings("unchecked")
+    private static void formatMergeDiffOutput(StringBuilder sb, Map<String, Object> output) {
+        Map<String, Object> diff = mergeResult(output, "diffResult", "totalFiles", "files");
+        if (diff == null) {
+            sb.append("暂无差异结果\n\n");
+            return;
+        }
+        List<Map<String, Object>> files = asMaps(diff.get("files"));
+        if (files == null) {
+            files = List.of();
+        }
+        int totalFiles = toInt(diff.get("totalFiles"));
+        sb.append("**改动规模:** ").append(totalFiles > 0 ? totalFiles : files.size()).append(" 个文件，+")
+                .append(toInt(diff.get("totalAdditions"))).append(" / -").append(toInt(diff.get("totalDeletions"))).append('\n');
+        String source = str(diff.get("sourceBranch"), null);
+        String target = str(diff.get("targetBranch"), null);
+        if (source != null || target != null) {
+            sb.append("**分支:** ").append(source == null ? "-" : source).append(" → ").append(target == null ? "-" : target).append('\n');
+        }
+        String mergeBase = str(diff.get("mergeBase"), null);
+        if (mergeBase != null) {
+            sb.append("**对比基线（共同祖先）:** `").append(mergeBase).append("`\n");
+        }
+        sb.append('\n');
+        appendMergeConflict(sb, diff.get("mergeConflict"));
+
+        if (files.isEmpty()) {
+            sb.append("**改动文件:** 无\n\n");
+            return;
+        }
+        sb.append("**改动文件:**\n");
+        Map<String, List<Map<String, Object>>> byType = new java.util.LinkedHashMap<>();
+        for (Map<String, Object> f : files) {
+            byType.computeIfAbsent(str(f.get("changeType"), "MODIFY"), k -> new java.util.ArrayList<>()).add(f);
+        }
+        for (Map.Entry<String, List<Map<String, Object>>> type : byType.entrySet()) {
+            sb.append("- ").append(changeTypeLabel(type.getKey())).append("（").append(type.getValue().size()).append(" 个）\n");
+            for (Map<String, Object> f : type.getValue()) {
+                sb.append("  - `").append(str(f.get("filePath"), "-")).append("`（+").append(toInt(f.get("additions")))
+                        .append(" / -").append(toInt(f.get("deletions"))).append("）\n");
+            }
+        }
+        sb.append('\n');
+    }
+
+    private static String changeTypeLabel(String type) {
+        return switch (type) {
+            case "ADD" -> "新增";
+            case "DELETE" -> "删除";
+            case "RENAME" -> "重命名";
+            case "MODIFY" -> "修改";
+            default -> type;
+        };
+    }
+
+    /**
+     * 取节点结果。DagExecutor 的 output 是累积表，结果挂在 {@code <key>} 下；
+     * 旧格式（节点重跑前留下的事件）里 output 本身就是结果，按 {@code ownKeys} 认出来。
+     */
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> mergeResult(Map<String, Object> output, String key, String... ownKeys) {
+        if (output.get(key) instanceof Map<?, ?> nested) {
+            return (Map<String, Object>) nested;
+        }
+        for (String ownKey : ownKeys) {
+            if (output.containsKey(ownKey)) {
+                return output;
+            }
+        }
+        return null;
+    }
+
+    /** 结果里的清单字段：是 List 才当清单用（旧格式的事件里可能只写了个数），不是就当没有。 */
+    @SuppressWarnings("unchecked")
+    private static List<Map<String, Object>> asMaps(Object value) {
+        if (!(value instanceof List<?> list)) {
+            return null;
+        }
+        List<Map<String, Object>> out = new java.util.ArrayList<>();
+        for (Object o : list) {
+            if (o instanceof Map<?, ?> m) {
+                out.add((Map<String, Object>) m);
+            }
+        }
+        return out;
     }
 
     /** 合入分析-测试范围。先给覆盖对账，再逐组列出用例；兜底生成的组标「冒烟兜底」。 */
@@ -427,13 +543,61 @@ public class ReportExportService {
                 sb.append('\n');
             }
         }
-        if (scope.get("regressionSuggestions") instanceof List<?> suggestions && !suggestions.isEmpty()) {
+        appendMergeSuggestions(sb, scope);
+    }
+
+    /**
+     * 回归建议：模型按主题归并成功时按主题列（写明归并前后的条数），清单里不属于任何主题的条目
+     * （比如平台的兜底说明）归到「其他」；没做归并的旧结果按平铺清单列。
+     */
+    @SuppressWarnings("unchecked")
+    private static void appendMergeSuggestions(StringBuilder sb, Map<String, Object> scope) {
+        if (!(scope.get("regressionSuggestions") instanceof List<?> suggestions) || suggestions.isEmpty()) {
+            return;
+        }
+        if (!(scope.get("suggestionTopics") instanceof List<?> topics) || topics.isEmpty()
+                || !Boolean.TRUE.equals(scope.get("suggestionsConsolidated"))) {
             sb.append("**回归建议:**\n");
+            String note = str(scope.get("suggestionConsolidationNote"), null);
+            if (note != null) {
+                // 想做归并但没做成（或没做）：导出件里也写明，读者才知道为什么可能还有重复的说法
+                sb.append("（").append(note).append("）\n");
+            }
             for (Object s : suggestions) {
                 sb.append("- ").append(String.valueOf(s)).append('\n');
             }
             sb.append('\n');
+            return;
         }
+        String note = str(scope.get("suggestionConsolidationNote"), null);
+        sb.append("**回归建议（").append(note != null ? note : "已按主题归并").append("）:**\n");
+        java.util.Set<String> grouped = new java.util.HashSet<>();
+        for (Object t : topics) {
+            if (!(t instanceof Map<?, ?> m) || !(m.get("suggestions") instanceof List<?> items) || items.isEmpty()) {
+                continue;
+            }
+            List<String> shown = new java.util.ArrayList<>();
+            for (Object s : items) {
+                if (s == null || String.valueOf(s).trim().isEmpty()) continue;
+                String text = String.valueOf(s);
+                if (grouped.add(text)) {
+                    shown.add(text);
+                }
+            }
+            if (shown.isEmpty()) continue;
+            sb.append("- **").append(str(m.get("topic"), "其他")).append("**（").append(shown.size()).append(" 条）\n");
+            for (String s : shown) {
+                sb.append("  - ").append(s).append('\n');
+            }
+        }
+        List<String> rest = suggestions.stream().map(String::valueOf).filter(s -> !grouped.contains(s)).toList();
+        if (!rest.isEmpty()) {
+            sb.append("- **其他**（").append(rest.size()).append(" 条）\n");
+            for (String s : rest) {
+                sb.append("  - ").append(s).append('\n');
+            }
+        }
+        sb.append('\n');
     }
 
     private static String str(Object value, String fallback) {
@@ -596,75 +760,6 @@ public class ReportExportService {
     }
 
     /**
-     * 提取根因分析内容
-     */
-    private String extractRootCause(LogAnalysisReportEntity report) {
-        // 优先使用 text 字段
-        if (report.getRootCauseText() != null && !report.getRootCauseText().isBlank()) {
-            return report.getRootCauseText();
-        }
-        // 否则从 Map 中提取
-        Map<String, Object> rootCauseMap = report.getRootCause();
-        if (rootCauseMap != null && !rootCauseMap.isEmpty()) {
-            return formatMapAsMarkdown(rootCauseMap);
-        }
-        return null;
-    }
-
-    /**
-     * 提取修复建议内容
-     */
-    private String extractFixSuggestions(LogAnalysisReportEntity report) {
-        // 优先使用 text 字段
-        if (report.getFixSuggestionText() != null && !report.getFixSuggestionText().isBlank()) {
-            return report.getFixSuggestionText();
-        }
-        // 否则从 List 中提取
-        List<Map<String, Object>> fixSuggestions = report.getFixSuggestions();
-        if (fixSuggestions != null && !fixSuggestions.isEmpty()) {
-            StringBuilder sb = new StringBuilder();
-            for (int i = 0; i < fixSuggestions.size(); i++) {
-                Map<String, Object> suggestion = fixSuggestions.get(i);
-                sb.append((i + 1)).append(". ");
-                if (suggestion.containsKey("suggestion")) {
-                    sb.append(suggestion.get("suggestion"));
-                } else {
-                    sb.append(formatMapAsMarkdown(suggestion));
-                }
-                sb.append("\n");
-            }
-            return sb.toString();
-        }
-        return null;
-    }
-
-    /**
-     * 将 Map 格式化为 Markdown 文本
-     */
-    @SuppressWarnings("unchecked")
-    private String formatMapAsMarkdown(Map<String, Object> map) {
-        StringBuilder sb = new StringBuilder();
-        for (Map.Entry<String, Object> entry : map.entrySet()) {
-            sb.append("- **").append(entry.getKey()).append("**: ");
-            Object value = entry.getValue();
-            if (value instanceof Map) {
-                sb.append("\n");
-                for (Map.Entry<String, Object> subEntry : ((Map<String, Object>) value).entrySet()) {
-                    sb.append("  - ").append(subEntry.getKey()).append(": ").append(subEntry.getValue()).append("\n");
-                }
-            } else if (value instanceof List) {
-                sb.append("\n");
-                for (Object item : (List<?>) value) {
-                    sb.append("  - ").append(item).append("\n");
-                }
-            } else {
-                sb.append(value != null ? value : "-").append("\n");
-            }
-        }
-        return sb.toString();
-    }
-
-    /**
      * 批量导出日志分析报告为 ZIP 文件
      *
      * @param startTime 开始时间
@@ -749,6 +844,7 @@ public class ReportExportService {
      * @return Markdown 格式的报告内容
      * @throws IllegalArgumentException 如果会话不存在
      */
+    @SuppressWarnings("unchecked")
     public String exportMergeReportAsMd(String sessionId) {
         Optional<AgentSession> sessionOpt = agentSessionRepository.findByUuid(sessionId);
         if (sessionOpt.isEmpty()) {
@@ -784,16 +880,51 @@ public class ReportExportService {
             sb.append("暂无\n\n");
         }
 
-        // 事件历史 - 列出所有事件类型与 payload 摘要。
-        // 合入分析的 CHECKPOINT output 是整份结果 JSON（几百个入口时几百 KB），完整内容在下面「分析过程」里按节点格式化，这里只留摘要
+        // 先把检查点解析出来：「结论摘要」取最后一份影响面结果里的报告开头，「分析过程」按节点格式化
+        List<Map<String, Object>> checkpoints = new java.util.ArrayList<>();
+        int unparsable = 0;
+        for (AgentEvent event : events) {
+            if (event.getType() == EventType.CHECKPOINT && event.getPayload() != null) {
+                try {
+                    checkpoints.add(objectMapper.readValue(event.getPayload(), Map.class));
+                } catch (Exception e) {
+                    unparsable++;
+                    log.warn("解析 CHECKPOINT payload 失败: {}", e.getMessage());
+                }
+            }
+        }
+        List<String> reportHeader = null;
+        for (Map<String, Object> checkpoint : checkpoints) {
+            if (!"impact_analysis".equals(checkpoint.get("nodeName")) || !(checkpoint.get("output") instanceof Map<?, ?> out)
+                    || !(out.get("impactResult") instanceof Map<?, ?> impact)) {
+                continue;
+            }
+            if (impact.get("reportHeader") instanceof List<?> lines && !lines.isEmpty()) {
+                reportHeader = lines.stream().map(String::valueOf).toList();
+            }
+        }
+
+        // 结论摘要：数据新鲜度、合并冲突结论、将被移除的接口、已过滤的过期入口。都是后端算好的事实，不依赖模型
+        sb.append("## 结论摘要\n\n");
+        if (reportHeader == null) {
+            sb.append("暂无（分析还没有跑到影响面，或者这份结果是旧版本分析的）\n\n");
+        } else {
+            for (String line : reportHeader) {
+                sb.append("- ").append(line).append('\n');
+            }
+            sb.append('\n');
+        }
+
+        // 事件历史：列出所有事件。非检查点事件带 payload 摘要（进度消息本来就是给人看的）；
+        // 检查点的 payload 是整份结果 JSON（几百个入口时几百 KB），完整内容在下面「分析过程」里按节点格式化，这里只写节点名
         sb.append("## 事件历史\n\n");
         for (AgentEvent event : events) {
             sb.append("- **").append(event.getType()).append("**");
             String payload = event.getPayload();
-            if (payload != null && !payload.isBlank()) {
-                sb.append(": `").append(payload.length() > MAX_EVENT_PAYLOAD_PREVIEW
-                        ? payload.substring(0, MAX_EVENT_PAYLOAD_PREVIEW) + "…（已截断，完整结果见下方「分析过程」）" : payload)
-                        .append("`");
+            if (event.getType() == EventType.CHECKPOINT) {
+                sb.append("（节点 ").append(checkpointNodeName(objectMapper, payload)).append("，结果见下方「分析过程」）");
+            } else if (payload != null && !payload.isBlank()) {
+                appendEventPreview(sb, objectMapper, payload);
             }
             sb.append("\n");
         }
@@ -801,25 +932,16 @@ public class ReportExportService {
 
         // 节点结果汇总（提取 CHECKPOINT 事件）
         sb.append("## 分析过程\n\n");
-        boolean hasCheckpoint = false;
-        for (AgentEvent event : events) {
-            if (event.getType() == EventType.CHECKPOINT && event.getPayload() != null) {
-                hasCheckpoint = true;
-                try {
-                    Map<String, Object> checkpoint = objectMapper.readValue(event.getPayload(), Map.class);
-                    String nodeName = (String) checkpoint.get("nodeName");
-                    if (nodeName == null) nodeName = "unknown";
-
-                    sb.append("### ").append(nodeName).append("\n\n");
-                    extractAndFormatNodeOutput(sb, checkpoint, nodeName);
-                } catch (Exception e) {
-                    log.warn("解析 CHECKPOINT payload 失败: {}", e.getMessage());
-                    sb.append("（解析失败）\n\n");
-                }
-            }
+        for (Map<String, Object> checkpoint : checkpoints) {
+            String nodeName = checkpoint.get("nodeName") == null ? "unknown" : String.valueOf(checkpoint.get("nodeName"));
+            sb.append("### ").append(nodeName).append("\n\n");
+            extractAndFormatNodeOutput(sb, checkpoint, nodeName);
         }
-        if (!hasCheckpoint) {
+        if (checkpoints.isEmpty()) {
             sb.append("暂无分析结果\n\n");
+        }
+        if (unparsable > 0) {
+            sb.append("有 ").append(unparsable).append(" 条检查点解析失败，对应节点的结果没有写进这份报告\n\n");
         }
 
         // 澄清问答汇总
@@ -857,5 +979,39 @@ public class ReportExportService {
         }
 
         return sb.toString();
+    }
+
+    /** 事件历史里检查点那一行只写节点名：payload 是整份结果 JSON，不往报告里倒。 */
+    private static String checkpointNodeName(ObjectMapper objectMapper, String payload) {
+        try {
+            String nodeName = objectMapper.readTree(payload).path("nodeName").asText("");
+            return nodeName.isEmpty() ? "-" : nodeName;
+        } catch (Exception e) {
+            return "-";
+        }
+    }
+
+    /**
+     * 事件历史里非检查点事件的那一行：payload 是能解析的小 JSON 时按人话写（进度事件带 message 就写 message，
+     * 只有节点名的就写节点名）；解析不了的才退回原来的截断预览，不把整段 JSON 倒进报告。
+     */
+    private static void appendEventPreview(StringBuilder sb, ObjectMapper objectMapper, String payload) {
+        try {
+            JsonNode node = objectMapper.readTree(payload);
+            String message = node.path("message").asText("");
+            if (!message.isBlank()) {
+                sb.append("：").append(message);
+                return;
+            }
+            String nodeName = node.path("nodeName").asText("");
+            if (!nodeName.isBlank()) {
+                sb.append("（节点 ").append(nodeName).append("）");
+                return;
+            }
+        } catch (Exception ignored) {
+            // 不是 JSON：按原文预览
+        }
+        sb.append(": `").append(payload.length() > MAX_EVENT_PAYLOAD_PREVIEW
+                ? payload.substring(0, MAX_EVENT_PAYLOAD_PREVIEW) + "…（已截断）" : payload).append("`");
     }
 }

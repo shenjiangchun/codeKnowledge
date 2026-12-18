@@ -20,7 +20,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * 项目协作文档（v7.0 M5.4）：项目成员可读写（revision 防覆盖 409）；@#N 引用 issue（详情解析）。
+ * 项目协作文档（v7.0 M5.4）：项目成员可读可建；编辑、删除仅作者与管理员（revision 防覆盖 409）；@#N 引用 issue（详情解析）。
  */
 @RestController
 @RequestMapping("/api/team/projects/{projectId}/docs")
@@ -130,6 +130,11 @@ public class DocController {
         if (found.isEmpty() || !projectId.equals(found.get().projectId())) {
             return ApiResponse.<DocRepository.Doc>builder().code(404).message("文档不存在").build();
         }
+        // 2026-12-15：默认是阅读视图，只有作者和管理员能改（以前任何成员都能改、能删）
+        if (!canModify(found.get(), ctx)) {
+            return ApiResponse.<DocRepository.Doc>builder().code(403)
+                    .message("只有文档作者和管理员可以编辑").build();
+        }
         int revision = body.get("revision") instanceof Number n ? n.intValue() : found.get().revision();
         String title = body.get("title") == null ? found.get().title() : String.valueOf(body.get("title"));
         String content = body.get("content") == null ? found.get().content() : String.valueOf(body.get("content"));
@@ -151,10 +156,20 @@ public class DocController {
         if (!isMember(projectId, ctx)) {
             return ApiResponse.<Void>builder().code(403).message("仅项目成员可删除文档").build();
         }
-        boolean removed = docRepository.findById(id)
-                .filter(d -> projectId.equals(d.projectId()))
-                .map(d -> docRepository.delete(id)).orElse(false);
+        Optional<DocRepository.Doc> found = docRepository.findById(id).filter(d -> projectId.equals(d.projectId()));
+        if (found.isEmpty()) {
+            return ApiResponse.<Void>builder().code(404).message("文档不存在").build();
+        }
+        if (!canModify(found.get(), ctx)) {
+            return ApiResponse.<Void>builder().code(403).message("只有文档作者和管理员可以删除").build();
+        }
+        boolean removed = docRepository.delete(id);
         return removed ? ApiResponse.success(null)
                 : ApiResponse.<Void>builder().code(404).message("文档不存在").build();
+    }
+
+    /** 文档只有作者和管理员能改、能删；其他成员只读。 */
+    private boolean canModify(DocRepository.Doc doc, SecurityContext ctx) {
+        return ctx != null && (ctx.isAdmin() || ctx.username() != null && ctx.username().equals(doc.author()));
     }
 }

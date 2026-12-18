@@ -3,6 +3,7 @@ package com.huawei.hisi.service;
 import com.huawei.hisi.model.TeamIssue;
 import com.huawei.hisi.repository.IssueRepository;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.context.annotation.Lazy;
 import org.springframework.stereotype.Service;
 
 import java.util.Optional;
@@ -10,6 +11,7 @@ import java.util.Optional;
 /**
  * issue 状态流转的完整副作用（v7.0 M2.8 提取，供 IssueController 与 agent 工具共用）：
  * revision 防覆盖 + 时间线 + done 时依赖收齐/子任务收齐 + 唤醒规则（字段变化/done 关闭）。
+ * 2026-12-17：debt 类型的 issue 状态变化同步回写技术债待办（待办与 issue 状态归一）。
  */
 @Slf4j
 @Service
@@ -17,10 +19,14 @@ public class IssueTransitionService {
 
     private final IssueRepository issueRepository;
     private final WakeupService wakeupService;
+    /** @Lazy：镜像服务依赖本服务（待办→issue 方向），直接注入会成环。 */
+    private final com.huawei.hisi.workbench.service.WorkbenchStatusMirror statusMirror;
 
-    public IssueTransitionService(IssueRepository issueRepository, WakeupService wakeupService) {
+    public IssueTransitionService(IssueRepository issueRepository, WakeupService wakeupService,
+                                  @Lazy com.huawei.hisi.workbench.service.WorkbenchStatusMirror statusMirror) {
         this.issueRepository = issueRepository;
         this.wakeupService = wakeupService;
+        this.statusMirror = statusMirror;
     }
 
     /**
@@ -53,6 +59,10 @@ public class IssueTransitionService {
         }
         // v7.0 M2.5：字段变化 / 其它 issue 状态 / done 后关闭唤醒规则
         wakeupService.onStatusChanged(issueId, status);
+        // 2026-12-17 归一：debt issue（技术债待办的映射来源）状态变化回写待办
+        if ("debt".equals(issue.type())) {
+            statusMirror.onIssueStatusChanged(issueId, status);
+        }
         return true;
     }
 

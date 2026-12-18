@@ -106,8 +106,11 @@ public class EvidenceStage implements StageHandler {
                 ctx.log("未在本地找到 " + className + " 的源码文件");
             }
         }
-        // 架构类待办没有单一入口类：给出项目全部接口映射（截断），供 Spec 挑选回归用的 api 用例
-        if (className == null && WorkbenchItem.SOURCE_ARCH_AI.equals(item.getSource())) {
+        // 架构类待办没有单一入口类：给出项目全部接口映射（截断），供 Spec 挑选回归用的 api 用例。
+        // 2026-12-17 真机：arch_rule 来源（控制器直接依赖仓库/超大类等规则发现）同样没有类#方法位置——
+        // 此前只给 arch_ai 补接口清单，arch_rule 的 Spec 合法地只写 unit 用例，E2E 却按双空判失败（互相矛盾）
+        if (className == null && (WorkbenchItem.SOURCE_ARCH_AI.equals(item.getSource())
+                || WorkbenchItem.SOURCE_ARCH_RULE.equals(item.getSource()))) {
             List<String> all = HttpMappingScanner.scan(Path.of(item.getProjectPath()));
             if (!all.isEmpty()) {
                 output.put("httpMappings", new ArrayList<>(all.subList(0, Math.min(all.size(), 40))));

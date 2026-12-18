@@ -2,21 +2,25 @@ package com.huawei.hisi.controller;
 
 import com.huawei.hisi.config.SecurityContext;
 import com.huawei.hisi.model.ApiResponse;
+import com.huawei.hisi.repository.AgentRepository;
 import com.huawei.hisi.repository.IssueRepository;
 import com.huawei.hisi.repository.ProjectRepository;
 import com.huawei.hisi.repository.RuntimeRepository;
 import com.huawei.hisi.repository.UserRepository;
+import com.huawei.hisi.runtime.HiSiPlatformWorker;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 /**
- * 团队任务转录（v7.0 会话页补齐）：成员视角读任务消息流。
- * 权限：管理员全员；任务绑定 issue 时该项目 APPROVED 成员可读；无 issue 的任务仅管理员。
+ * 团队任务（v7.0 会话页补齐；2026-12-15 补上列表的阶段与进度、取消、重试）。
+ * 权限：管理员全员；任务绑定 issue 时该项目 APPROVED 成员可读可取消；无 issue 的任务仅管理员。
  */
 @RestController
 @RequestMapping("/api/team/tasks")
@@ -27,6 +31,10 @@ public class TeamTaskController {
     private final IssueRepository issueRepository;
     private final ProjectRepository projectRepository;
     private final UserRepository userRepository;
+    private final AgentRepository agentRepository;
+    /** 平台同时跑的任务数上限（和 HiSiPlatformWorker 用同一个配置）：算「排队原因」时用。 */
+    @Value("${hisi-runtime.max-parallel:2}")
+    private int maxParallel = 2;
 
     @GetMapping("/{taskId}/messages")
     public ApiResponse<Map<String, Object>> messages(HttpServletRequest request, @PathVariable Long taskId) {
@@ -38,72 +46,239 @@ public class TeamTaskController {
         if (task == null) {
             return ApiResponse.<Map<String, Object>>builder().code(404).message("任务不存在").build();
         }
-        boolean admin = ctx.isAdmin();
-        boolean allowed = admin;
-        if (!admin && task.issueId() != null) {
-            allowed = issueRepository.findById(task.issueId())
-                    .flatMap(issue -> {
-                        Long userId = userRepository.findByUsername(ctx.username())
-                                .map(UserRepository.UserWithPassword::id).orElse(null);
-                        if (userId == null) {
-                            return java.util.Optional.of(false);
-                        }
-                        return java.util.Optional.of(projectRepository.findMember(issue.projectId(), userId)
-                                .map(m -> ProjectRepository.STATUS_APPROVED.equals(m.status()))
-                                .orElse(false));
-                    }).orElse(false);
-        }
-        if (!allowed) {
+        if (!visible(ctx, userIdOf(ctx), task)) {
             return ApiResponse.<Map<String, Object>>builder().code(403).message("无权查看该任务转录").build();
         }
-        Map<String, Object> taskInfo = new LinkedHashMap<>();
-        taskInfo.put("taskId", task.id());
-        taskInfo.put("status", task.status());
-        taskInfo.put("agentId", task.agentId());
-        taskInfo.put("runtimeId", task.runtimeId());
-        taskInfo.put("issueId", task.issueId());
-        taskInfo.put("failureReason", task.failureReason() == null ? "" : task.failureReason());
-        taskInfo.put("createdAt", task.createdAt());
-        taskInfo.put("updatedAt", task.updatedAt());
+        Map<String, Object> taskInfo = new LinkedHashMap<>(row(task));
         return ApiResponse.success(Map.of(
                 "task", taskInfo,
                 "messages", runtimeRepository.listMessages(taskId)));
     }
 
-    /** 任务列表（会话页用）：本人相关 = 任务绑定 issue 属于我加入的项目，或管理员全员。 */
+    /**
+     * 任务列表（会话页、issue 抽屉用）：本人相关 = 任务绑定 issue 属于我加入的项目，或管理员全员。
+     * 每行带阶段与进度（取自任务转录里最后一条阶段消息）。
+     */
     @GetMapping
     public ApiResponse<List<Map<String, Object>>> list(HttpServletRequest request,
-                                                      @RequestParam(required = false) String status) {
+                                                      @RequestParam(required = false) String status,
+                                                      @RequestParam(required = false) Long issueId) {
         SecurityContext ctx = (SecurityContext) request.getAttribute(SecurityContext.ATTR_NAME);
         if (ctx == null || ctx.username() == null) {
             return ApiResponse.<List<Map<String, Object>>>builder().code(401).message("请先登录").build();
         }
-        Long userId = userRepository.findByUsername(ctx.username())
-                .map(UserRepository.UserWithPassword::id).orElse(null);
+        Long userId = userIdOf(ctx);
         List<Map<String, Object>> rows = new java.util.ArrayList<>();
-        for (RuntimeRepository.TaskRow task : runtimeRepository.listAllTasks()) {
+        // 算「排队原因」要看全部任务（这个智能体还有几个在跑、平台是不是满了）：取一次，不逐行查
+        List<RuntimeRepository.TaskRow> allTasks = runtimeRepository.listAllTasks();
+        for (RuntimeRepository.TaskRow task : allTasks) {
             if (status != null && !status.isBlank() && !status.equals(task.status())) {
                 continue;
             }
-            boolean visible = ctx.isAdmin();
-            if (!visible && task.issueId() != null) {
-                visible = issueRepository.findById(task.issueId())
-                        .map(issue -> userId != null && projectRepository.findMember(issue.projectId(), userId)
-                                .map(m -> ProjectRepository.STATUS_APPROVED.equals(m.status()))
-                                .orElse(false))
-                        .orElse(false);
-            }
-            if (!visible) {
+            if (issueId != null && !issueId.equals(task.issueId())) {
                 continue;
             }
-            Map<String, Object> row = new LinkedHashMap<>();
-            row.put("taskId", task.id());
-            row.put("status", task.status());
-            row.put("agentId", task.agentId());
-            row.put("issueId", task.issueId());
-            row.put("createdAt", task.createdAt());
-            rows.add(row);
+            if (!visible(ctx, userId, task)) {
+                continue;
+            }
+            rows.add(row(task, allTasks));
         }
         return ApiResponse.success(rows);
+    }
+
+    /** 取消：排队中的直接取消；已认领或运行中的置取消请求位，运行时发现后收尾。已经结束的不能取消。 */
+    @PostMapping("/{taskId}/cancel")
+    public ApiResponse<Map<String, Object>> cancel(HttpServletRequest request, @PathVariable Long taskId) {
+        SecurityContext ctx = (SecurityContext) request.getAttribute(SecurityContext.ATTR_NAME);
+        if (ctx == null || ctx.username() == null) {
+            return ApiResponse.<Map<String, Object>>builder().code(401).message("请先登录").build();
+        }
+        RuntimeRepository.TaskRow task = runtimeRepository.findTaskById(taskId).orElse(null);
+        if (task == null) {
+            return ApiResponse.<Map<String, Object>>builder().code(404).message("任务不存在").build();
+        }
+        if (!visible(ctx, userIdOf(ctx), task)) {
+            return ApiResponse.<Map<String, Object>>builder().code(403).message("无权取消该任务").build();
+        }
+        if (RuntimeRepository.STATUS_SUCCEEDED.equals(task.status()) || RuntimeRepository.STATUS_FAILED.equals(task.status())
+                || RuntimeRepository.STATUS_CANCELLED.equals(task.status())) {
+            return ApiResponse.<Map<String, Object>>builder().code(409).message("任务已经结束，不能取消").build();
+        }
+        if (RuntimeRepository.STATUS_QUEUED.equals(task.status())) {
+            runtimeRepository.setStatus(taskId, RuntimeRepository.STATUS_CANCELLED, "取消：还没开始就取消了");
+        } else {
+            runtimeRepository.requestCancel(taskId);
+        }
+        return ApiResponse.success(row(runtimeRepository.findTaskById(taskId).orElse(task)));
+    }
+
+    /** 重试：失败或已取消的任务重新排一个（智能体、issue 不变，prior 指向原任务）；同一个智能体在这个 issue 上忙着的就不重复排。 */
+    @PostMapping("/{taskId}/retry")
+    public ApiResponse<Map<String, Object>> retry(HttpServletRequest request, @PathVariable Long taskId) {
+        SecurityContext ctx = (SecurityContext) request.getAttribute(SecurityContext.ATTR_NAME);
+        if (ctx == null || ctx.username() == null) {
+            return ApiResponse.<Map<String, Object>>builder().code(401).message("请先登录").build();
+        }
+        RuntimeRepository.TaskRow task = runtimeRepository.findTaskById(taskId).orElse(null);
+        if (task == null) {
+            return ApiResponse.<Map<String, Object>>builder().code(404).message("任务不存在").build();
+        }
+        if (!visible(ctx, userIdOf(ctx), task)) {
+            return ApiResponse.<Map<String, Object>>builder().code(403).message("无权重试该任务").build();
+        }
+        if (!RuntimeRepository.STATUS_FAILED.equals(task.status()) && !RuntimeRepository.STATUS_CANCELLED.equals(task.status())) {
+            return ApiResponse.<Map<String, Object>>builder().code(409).message("只有失败或已取消的任务可以重试").build();
+        }
+        if (task.agentId() == null) {
+            return ApiResponse.<Map<String, Object>>builder().code(409).message("这个任务没有绑定智能体，无法重试").build();
+        }
+        boolean busy = runtimeRepository.listAllTasks().stream().anyMatch(t ->
+                task.agentId().equals(t.agentId()) && task.issueId() != null && task.issueId().equals(t.issueId())
+                        && (RuntimeRepository.STATUS_QUEUED.equals(t.status())
+                                || RuntimeRepository.STATUS_DISPATCHED.equals(t.status())
+                                || RuntimeRepository.STATUS_RUNNING.equals(t.status())));
+        if (busy) {
+            return ApiResponse.<Map<String, Object>>builder().code(409).message("这个智能体在这个 issue 上已经有排队或运行中的任务").build();
+        }
+        return ApiResponse.success(row(runtimeRepository.createTask(task.agentId(), task.issueId(), task.id())));
+    }
+
+    // ──────────────────────────── 行与阶段 ────────────────────────────
+
+    private Map<String, Object> row(RuntimeRepository.TaskRow task) {
+        return row(task, null);
+    }
+
+    /**
+     * 任务行。除状态、阶段、进度外，带智能体名、执行位置名和排队原因（2026-12-15：页面上原来只能显示「智能体 #id」，
+     * 排队原因靠前端猜）。
+     *
+     * @param allTasks 这次请求里已经取过的任务清单（算排队原因要用）；没有就现取。
+     */
+    private Map<String, Object> row(RuntimeRepository.TaskRow task, List<RuntimeRepository.TaskRow> allTasks) {
+        Map<String, Object> row = new LinkedHashMap<>();
+        row.put("taskId", task.id());
+        row.put("status", task.status());
+        row.put("agentId", task.agentId());
+        row.put("issueId", task.issueId());
+        row.put("runtimeId", task.runtimeId());
+        AgentRepository.Agent agent = task.agentId() == null ? null : agentRepository.findById(task.agentId()).orElse(null);
+        // 执行位置名：已认领的看认领它的运行时；还没人认领（排队中）的看智能体绑定的运行时
+        Long runtimeId = task.runtimeId() != null ? task.runtimeId() : agent == null ? null : agent.runtimeId();
+        row.put("agentName", agent == null ? null : agent.name());
+        row.put("runtimeName", runtimeNameOf(runtimeId));
+        row.put("queueReason", RuntimeRepository.STATUS_QUEUED.equals(task.status())
+                ? queueReason(agent, runtimeId, allTasks == null ? runtimeRepository.listAllTasks() : allTasks) : "");
+        row.putAll(stageOf(runtimeRepository.listMessages(task.id())));
+        if (RuntimeRepository.STATUS_FAILED.equals(task.status())) {
+            row.put("stage", "failed");
+            row.put("stageLabel", "失败");
+        } else if (RuntimeRepository.STATUS_CANCELLED.equals(task.status())) {
+            row.put("stage", "cancelled");
+            row.put("stageLabel", "已取消");
+        }
+        row.put("failureReason", task.failureReason() == null ? "" : task.failureReason());
+        row.put("cancelRequested", task.cancelRequested());
+        row.put("createdAt", task.createdAt());
+        row.put("startedAt", task.startedAt());
+        row.put("updatedAt", task.updatedAt());
+        return row;
+    }
+
+    private record Stage(String key, String label, int percent) {
+    }
+
+    /** 引擎在每个阶段开始或结束时写一条同名消息；progress 是过程说明，不代表阶段。 */
+    private static final Map<String, Stage> STAGES = Map.ofEntries(
+            Map.entry("evidence", new Stage("evidence", "取证", 10)),
+            Map.entry("plan", new Stage("plan", "出方案", 25)),
+            Map.entry("gate", new Stage("gate", "等待决策", 35)),
+            Map.entry("answer", new Stage("answer", "答复追问", 35)),
+            Map.entry("spec", new Stage("spec", "写规格", 45)),
+            Map.entry("tasks", new Stage("tasks", "拆任务", 55)),
+            Map.entry("dev", new Stage("dev", "开发", 70)),
+            Map.entry("dev_retry", new Stage("dev", "开发（带反馈重试）", 65)),
+            Map.entry("dev_blocked", new Stage("dev", "开发做不了", 65)),
+            Map.entry("test", new Stage("test", "回归", 85)),
+            Map.entry("test_retry", new Stage("test", "回归未过，回开发", 85)),
+            Map.entry("test_blocked", new Stage("test", "回归做不了", 85)),
+            Map.entry("deliver", new Stage("deliver", "交付", 100)),
+            Map.entry("deliver_blocked", new Stage("deliver", "没有交付", 100)),
+            Map.entry("cancelled", new Stage("cancelled", "已取消", 100)));
+
+    /** 阶段与进度：转录里最后一条阶段消息；一条都没有就是还没开始。 */
+    static Map<String, Object> stageOf(List<RuntimeRepository.MessageRow> messages) {
+        for (int i = messages.size() - 1; i >= 0; i--) {
+            Stage stage = STAGES.get(String.valueOf(messages.get(i).type()));
+            if (stage != null) {
+                return Map.of("stage", stage.key(), "stageLabel", stage.label(), "progress", stage.percent());
+            }
+        }
+        return Map.of("stage", "queued", "stageLabel", "排队中", "progress", 0);
+    }
+
+    // ──────────────────────────── 智能体、执行位置、排队原因 ────────────────────────────
+
+    private String runtimeNameOf(Long runtimeId) {
+        return runtimeId == null ? "" : runtimeRepository.findRuntimeById(runtimeId)
+                .map(RuntimeRepository.RuntimeRow::name).orElse("");
+    }
+
+    /**
+     * 排队原因：按平台认领任务的顺序判断（见 HiSiPlatformWorker.tick）——智能体在不在、这个智能体的并发满没满、
+     * 执行位置在不在 / 在不在线、平台手上的活满没满。判断不了的给一句如实的「等执行位置来认领」，不猜。
+     */
+    private String queueReason(AgentRepository.Agent agent, Long runtimeId, List<RuntimeRepository.TaskRow> allTasks) {
+        if (agent == null) {
+            return "智能体已不存在，这个任务不会开始，可以取消";
+        }
+        long busy = allTasks.stream().filter(t -> agent.id().equals(t.agentId())
+                && (RuntimeRepository.STATUS_RUNNING.equals(t.status()) || RuntimeRepository.STATUS_DISPATCHED.equals(t.status()))).count();
+        if (busy >= agent.maxConcurrent()) {
+            return "「" + agent.name() + "」同时最多跑 " + agent.maxConcurrent() + " 个任务，现在都忙着；前面的做完就开始";
+        }
+        if (runtimeId == null) {
+            // 没绑执行位置的智能体由平台内置运行时认领（HiSiPlatformWorker.tick），排队只是等认领，
+            // 不是「没有可用的执行位置」那种故障（2026-12-16 角色复测：这句吓到了用户，且 3 秒后就被认领）
+            return "等平台内置运行时认领：这个智能体没绑定执行位置，平台会直接跑它（想自己跑就给智能体选一个执行位置）";
+        }
+        Optional<RuntimeRepository.RuntimeRow> found = runtimeRepository.findRuntimeById(runtimeId);
+        if (found.isEmpty()) {
+            return "执行位置已被删除：给这个智能体重新选一个执行位置";
+        }
+        RuntimeRepository.RuntimeRow runtime = found.get();
+        if (!"ONLINE".equals(runtime.status())) {
+            return "执行位置「" + runtime.name() + "」离线，它上线后才会开始";
+        }
+        boolean onPlatform = "platform".equals(runtime.location()) || HiSiPlatformWorker.PLATFORM_RUNTIME_NAME.equals(runtime.name());
+        if (onPlatform) {
+            long running = allTasks.stream().filter(t -> RuntimeRepository.STATUS_RUNNING.equals(t.status())).count();
+            if (running >= maxParallel) {
+                return "平台同时在跑的任务已到上限（" + maxParallel + " 个），前面的做完就开始";
+            }
+            return "排队中，马上开始";
+        }
+        return "等执行位置「" + runtime.name() + "」来认领：它在线，正忙时要等它手上的任务做完";
+    }
+
+    // ──────────────────────────── 权限 ────────────────────────────
+
+    private Long userIdOf(SecurityContext ctx) {
+        return userRepository.findByUsername(ctx.username()).map(UserRepository.UserWithPassword::id).orElse(null);
+    }
+
+    /** 管理员看全部；成员看任务绑定 issue 属于自己加入（已通过）的项目；无 issue 的任务仅管理员。 */
+    private boolean visible(SecurityContext ctx, Long userId, RuntimeRepository.TaskRow task) {
+        if (ctx.isAdmin()) {
+            return true;
+        }
+        if (task.issueId() == null || userId == null) {
+            return false;
+        }
+        return issueRepository.findById(task.issueId())
+                .map(issue -> projectRepository.findMember(issue.projectId(), userId)
+                        .map(m -> ProjectRepository.STATUS_APPROVED.equals(m.status()))
+                        .orElse(false))
+                .orElse(false);
     }
 }

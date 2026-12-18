@@ -6,6 +6,7 @@ import com.huawei.hisi.model.ProjectMember;
 import com.huawei.hisi.model.TeamIssue;
 import com.huawei.hisi.repository.IssueRepository;
 import com.huawei.hisi.repository.ProjectRepository;
+import com.huawei.hisi.repository.RuntimeRepository;
 import com.huawei.hisi.repository.UserRepository;
 import com.huawei.hisi.service.AttachmentService;
 import com.huawei.hisi.service.IssueTransitionService;
@@ -152,6 +153,10 @@ public class IssueController {
         TeamIssue issue = issueRepository.create(projectId, "task", title.trim(),
                 str(body.get("description")), priority == null ? "medium" : priority,
                 ctx.username(), assigneeId, parentId);
+        // 建单时在描述里 @ 了人也要通知（之前只有评论里的 @ 才通知）
+        if (issue != null) {
+            notifyMentions(projectId, issue.id(), ctx.username(), issue.description(), "issue 描述", null);
+        }
         return ApiResponse.success(issue);
     }
 
@@ -204,6 +209,9 @@ public class IssueController {
         if (!ok) {
             return ApiResponse.<TeamIssue>builder().code(409).message("内容已被他人修改，请刷新后重试").build();
         }
+        // 描述里新 @ 到的人也通知（原来就有的不重复通知）
+        notifyMentions(projectId, issueId, ctx == null ? null : ctx.username(), str(body.get("description")),
+                "issue 描述", issue.description());
         return ApiResponse.success(issueRepository.findById(issueId).orElse(issue));
     }
 
@@ -544,7 +552,7 @@ public class IssueController {
         return ApiResponse.success(issueRepository.listComments(issueId));
     }
 
-    /** 评论（Markdown 原文 + @提及保留待 1.8 通知解析）：负责人/管理员不限，成员限自己负责的 issue。 */
+    /** 评论（Markdown 原文 + @提及通知）：项目内任何成员都能评论（2026-12-15 放开：之前成员只能在「自己负责」的 issue 下评论）。 */
     @PostMapping("/{issueId}/comments")
     public ApiResponse<IssueRepository.Comment> addComment(HttpServletRequest request,
                                                            @PathVariable String projectId,
@@ -561,42 +569,108 @@ public class IssueController {
         }
         SecurityContext ctx = (SecurityContext) request.getAttribute(SecurityContext.ATTR_NAME);
         Long userId = userIdOf(ctx);
-        if (!isLeadOrAdmin(request, projectId, ctx, userId) && !owns(found.get(), ctx, userId)) {
-            return ApiResponse.<IssueRepository.Comment>builder().code(403)
-                    .message("仅自己负责的 issue 可评论（负责人/管理员不限）").build();
+        if (membershipOf(projectId, userId).isEmpty()) {
+            return ApiResponse.<IssueRepository.Comment>builder().code(403).message("仅项目成员可评论").build();
         }
         String text = str(body.get("body"));
         if (text == null || text.isBlank()) {
             return ApiResponse.<IssueRepository.Comment>builder().code(400).message("评论内容不能为空").build();
         }
-        IssueRepository.Comment comment = issueRepository.addComment(issueId,
-                ctx == null ? null : ctx.username(), text);
+        String author = ctx == null ? null : ctx.username();
+        IssueRepository.Comment comment = issueRepository.addComment(issueId, author, text);
         // v7.0 M2.5：评论唤醒（agent 自己的评论/人工门格式回复不叠加）
-        wakeupService.onComment(issueId, ctx == null ? null : ctx.username(), text);
+        wakeupService.onComment(issueId, author, text);
         // v7.0 M2.9：人工门回复（确认/驳回/追问）→ 续接 HiSi 修复链（不触发唤醒，见 WakeupService 分工）
         runtimeGateService.onGateReply(issueId, text);
-        // v7.0 M1.8：@提及 → 被提及者收件箱（本人提及自己除外）
-        java.util.regex.Matcher matcher = java.util.regex.Pattern.compile("@([a-zA-Z0-9_]{2,32})").matcher(text);
-        String author = ctx == null ? null : ctx.username();
-        while (matcher.find()) {
-            String mentioned = matcher.group(1);
-            if (mentioned.equals(author)) {
-                continue;
-            }
-            userRepository.findByUsername(mentioned).ifPresent(u ->
-                    notificationService.notify(u.id(), NotificationService.TYPE_MENTION,
-                            issueId, null, mentionBody(author, text), projectId));
-        }
+        // v7.0 M1.8：@提及 → 被提及者收件箱（本人提及自己除外；同一个人在同一条评论里只通知一次）
+        notifyMentions(projectId, issueId, author, text, "评论", null);
         return ApiResponse.success(comment);
     }
 
+    /** 「指派给我」：项目成员在没人负责的 issue 上把自己设为负责人；已被别人认领的返回 409。 */
+    @PostMapping("/{issueId}/claim")
+    public ApiResponse<TeamIssue> claim(HttpServletRequest request, @PathVariable String projectId,
+                                        @PathVariable Long issueId) {
+        ApiResponse<Void> gate = gate(request, projectId);
+        if (gate != null) {
+            return ApiResponse.<TeamIssue>builder().code(gate.getCode()).message(gate.getMessage()).build();
+        }
+        Optional<TeamIssue> found = issueRepository.findById(issueId);
+        if (found.isEmpty() || !projectId.equals(found.get().projectId())) {
+            return ApiResponse.<TeamIssue>builder().code(404).message("issue 不存在").build();
+        }
+        SecurityContext ctx = (SecurityContext) request.getAttribute(SecurityContext.ATTR_NAME);
+        Long userId = userIdOf(ctx);
+        if (membershipOf(projectId, userId).isEmpty()) {
+            return ApiResponse.<TeamIssue>builder().code(403).message("仅项目成员可认领").build();
+        }
+        TeamIssue issue = found.get();
+        if (issue.assigneeId() != null && !issue.assigneeId().equals(userId)) {
+            return ApiResponse.<TeamIssue>builder().code(409).message("这个 issue 已经有人负责，不能认领").build();
+        }
+        String author = ctx == null ? null : ctx.username();
+        issueRepository.setAssignee(issueId, author, userId);
+        issueRepository.recordEvent(issueId, author, "claimed", String.valueOf(issue.assigneeId()), String.valueOf(userId));
+        return ApiResponse.success(issueRepository.findById(issueId).orElse(issue));
+    }
+
     /**
-     * @提及通知的正文：带一段评论摘要（v7.0 体验补全）。
+     * 「现在就交给智能体」：项目成员把 issue 直接派给一个自己能用的智能体，不等唤醒规则。
+     * 说明文字作为派发记录留在 issue 上（智能体读评论时能看到）；不走评论接口，免得再触发一轮评论唤醒。
+     */
+    @PostMapping("/{issueId}/dispatch")
+    public ApiResponse<Map<String, Object>> dispatch(HttpServletRequest request, @PathVariable String projectId,
+                                                     @PathVariable Long issueId,
+                                                     @RequestBody Map<String, Object> body) {
+        ApiResponse<Void> gate = gate(request, projectId);
+        if (gate != null) {
+            return ApiResponse.<Map<String, Object>>builder().code(gate.getCode()).message(gate.getMessage()).build();
+        }
+        Optional<TeamIssue> found = issueRepository.findById(issueId);
+        if (found.isEmpty() || !projectId.equals(found.get().projectId())) {
+            return ApiResponse.<Map<String, Object>>builder().code(404).message("issue 不存在").build();
+        }
+        SecurityContext ctx = (SecurityContext) request.getAttribute(SecurityContext.ATTR_NAME);
+        Long userId = userIdOf(ctx);
+        if (membershipOf(projectId, userId).isEmpty()) {
+            return ApiResponse.<Map<String, Object>>builder().code(403).message("仅项目成员可派发给智能体").build();
+        }
+        Long agentId = toLong(body.get("agentId"));
+        if (agentId == null) {
+            return ApiResponse.<Map<String, Object>>builder().code(400).message("请选择智能体").build();
+        }
+        if (!wakeupService.canDispatch(agentId, ctx == null ? null : ctx.username(), userId, ctx != null && ctx.isAdmin())) {
+            return ApiResponse.<Map<String, Object>>builder().code(403).message("这个智能体不能在该项目中使用").build();
+        }
+        RuntimeRepository.TaskRow task = wakeupService.dispatch(issueId, agentId);
+        if (task == null) {
+            return ApiResponse.<Map<String, Object>>builder().code(409)
+                    .message("这个智能体在这个 issue 上已经有排队或运行中的任务").build();
+        }
+        String instruction = str(body.get("instruction"));
+        if (instruction != null && !instruction.isBlank()) {
+            issueRepository.addComment(issueId, ctx == null ? null : ctx.username(), "派发给智能体：" + instruction.trim());
+        }
+        return ApiResponse.success(Map.of("taskId", task.id(), "status", String.valueOf(task.status())));
+    }
+
+    /**
+     * @提及通知的正文：带一段原文摘要（v7.0 体验补全）。
      * 只写「某某提及了你」，对方得点进去才知道说了什么。
      */
     static String mentionBody(String author, String comment) {
-        String oneLine = comment.replaceAll("\\s+", " ").trim();
-        StringBuilder body = new StringBuilder(author).append(" 在评论中 @了你：");
+        return mentionBody(author, "评论", comment);
+    }
+
+    /** {@code where} 是被提及的地方（评论 / issue 描述）。 */
+    static String mentionBody(String author, String where, String text) {
+        String oneLine = text.replaceAll("\\s+", " ").trim();
+        StringBuilder body = new StringBuilder(author).append(" 在");
+        // 「issue 描述」以英文开头，和「在」之间留一个空格；「评论」不留
+        if (!where.isEmpty() && where.charAt(0) < 0x80) {
+            body.append(' ');
+        }
+        body.append(where).append("中 @了你：");
         // 按码点截断，不把代理对（emoji 等）从中间切开
         int end = oneLine.codePointCount(0, oneLine.length()) > MENTION_EXCERPT_CP
                 ? oneLine.offsetByCodePoints(0, MENTION_EXCERPT_CP) : oneLine.length();
@@ -604,6 +678,36 @@ public class IssueController {
     }
 
     private static final int MENTION_EXCERPT_CP = 60;
+    private static final java.util.regex.Pattern MENTION = java.util.regex.Pattern.compile("@([a-zA-Z0-9_]{2,32})");
+
+    /**
+     * @提及 → 被提及者收件箱。同一段文字里同一个人只通知一次，本人提及自己除外；
+     * {@code alreadyNotifiedIn} 里的提及不再通知（编辑描述时只通知新加的）。
+     */
+    private void notifyMentions(String projectId, Long issueId, String author, String text, String where,
+                                String alreadyNotifiedIn) {
+        if (text == null) {
+            return;
+        }
+        java.util.Set<String> mentioned = new java.util.LinkedHashSet<>();
+        java.util.regex.Matcher matcher = MENTION.matcher(text);
+        while (matcher.find()) {
+            mentioned.add(matcher.group(1));
+        }
+        if (alreadyNotifiedIn != null) {
+            java.util.regex.Matcher before = MENTION.matcher(alreadyNotifiedIn);
+            while (before.find()) {
+                mentioned.remove(before.group(1));
+            }
+        }
+        for (String name : mentioned) {
+            if (name.equals(author)) {
+                continue;
+            }
+            userRepository.findByUsername(name).ifPresent(u -> notificationService.notify(u.id(),
+                    NotificationService.TYPE_MENTION, issueId, null, mentionBody(author, where, text), projectId));
+        }
+    }
 
     /** 编辑评论（revision 防覆盖，409）：仅评论作者或负责人/管理员。 */
     @PutMapping("/{issueId}/comments/{commentId}")

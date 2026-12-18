@@ -593,6 +593,11 @@ public class UnifiedTextService {
             thinkingNode.put("type", "disabled");
             requestBody.set("thinking", thinkingNode);
         }
+        // 2026-12-17 真机：deepseek 系模型（网关 deepseek-v4-pro-cc 实测）忽略 thinking:disabled，
+        // 仍输出 reasoning_content 消耗 token 预算；该网关按 reasoning_effort=none 关思考
+        if (model != null && model.toLowerCase().contains("deepseek")) {
+            requestBody.put("reasoning_effort", "none");
+        }
     }
 
     private String truncate(String s, int maxLen) {

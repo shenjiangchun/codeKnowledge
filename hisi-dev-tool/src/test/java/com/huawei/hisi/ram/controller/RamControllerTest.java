@@ -39,6 +39,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeast;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -250,44 +251,108 @@ class RamControllerTest {
     }
 
     @Test
-    @DisplayName("GET /sessions/{sid}/export/md returns markdown content when session exists")
-    void exportSessionAsMd_existingSession_returnsMarkdown() throws Exception {
-        // Arrange
+    @DisplayName("GET /sessions/{sid}/export/md returns 404 when the session row is missing")
+    void exportSessionAsMd_sessionNotFoundInDb_returns404() throws Exception {
         String handle = UUID.randomUUID().toString();
         when(sessionMappingService.resolveBackendId(handle)).thenReturn(42L);
-        String expectedMd = "# RAM Session Test\n\nContent here...";
-        when(reportExportService.exportRamSessionAsMd(handle))
-                .thenReturn(expectedMd);
+        when(sessionRepository.findById(42L)).thenReturn(Optional.empty());
 
-        // Act & Assert
         mockMvc.perform(get("/api/ram/sessions/" + handle + "/export/md"))
-                .andExpect(status().isOk())
-                .andExpect(result -> {
-                    String contentType = result.getResponse().getContentType();
-                    assertThat(contentType).contains("text/markdown");
-                })
-                .andExpect(result -> {
-                    byte[] content = result.getResponse().getContentAsByteArray();
-                    String mdContent = new String(content, java.nio.charset.StandardCharsets.UTF_8);
-                    assertThat(mdContent).contains("# RAM Session Test");
-                });
-
-        // Verify the export service was called
-        verify(reportExportService).exportRamSessionAsMd(handle);
+                .andExpect(status().isNotFound());
     }
 
     @Test
-    @DisplayName("GET /sessions/{sid}/export/md returns 404 when export service throws IllegalArgumentException")
-    void exportSessionAsMd_sessionNotFoundInDb_returns404() throws Exception {
-        // Arrange
+    @DisplayName("GET /sessions/{sid}/export/md 把各节点的结果渲染成可读章节，发起人取会话上的用户")
+    void exportSessionAsMd_rendersReadableSections() throws Exception {
         String handle = UUID.randomUUID().toString();
         when(sessionMappingService.resolveBackendId(handle)).thenReturn(42L);
-        when(reportExportService.exportRamSessionAsMd(handle))
-                .thenThrow(new IllegalArgumentException("会话不存在: " + handle));
+        AgentSession session = AgentSession.builder().id(42L).uuid(handle)
+                .userId("zhangsan").status(SessionStatus.WAITING_HITL).currentNode("clarify").build();
+        when(sessionRepository.findById(42L)).thenReturn(Optional.of(session));
+        when(eventRepository.findBySessionId(42L)).thenReturn(List.of(
+                checkpoint("clarify", "{\"intent\":\"加 riskLevel 过滤\",\"acceptance_criteria\":[\"列表支持 riskLevel 过滤\"]}"),
+                checkpoint("impact", "{\"methods_to_modify\":[{\"className\":\"com.x.SkillService\",\"methodName\":\"list\",\"reason\":\"补过滤条件\"}]}"),
+                checkpoint("implement", "{\"biz_plan\":{\"steps\":[\"修改 SkillService#list\"],\"data_flow\":\"x\"},\"api_changes\":[]}"),
+                checkpoint("verify", "{\"checks\":[{\"name\":\"acceptance_criteria_addressed\",\"passed\":false,\"detail\":\"d\"}],\"pass\":false,\"blockers\":[\"AC not addressed: 列表支持 riskLevel 过滤\"]}"),
+                AgentEvent.builder().sessionId(42L).seq(5L).type(EventType.HITL_REQ)
+                        .payload("{\"nodeName\":\"verify\",\"kind\":\"verify_rework\",\"title\":\"校验未通过，需要返工\",\"blockers\":[\"AC not addressed: 列表支持 riskLevel 过滤\"],\"attempt\":2}")
+                        .build()));
 
-        // Act & Assert
-        mockMvc.perform(get("/api/ram/sessions/" + handle + "/export/md"))
-                .andExpect(status().isNotFound());
+        var result = mockMvc.perform(get("/api/ram/sessions/" + handle + "/export/md"))
+                .andExpect(status().isOk())
+                .andReturn();
+
+        assertThat(result.getResponse().getContentType()).contains("text/markdown");
+        String md = new String(result.getResponse().getContentAsByteArray(), java.nio.charset.StandardCharsets.UTF_8);
+        assertThat(md)
+                .startsWith("# 需求分析报告")
+                .contains("| 发起人 | zhangsan |")
+                .contains("| 当前节点 | 校验（verify） |")
+                .contains("SkillService#list")
+                .contains("**结论：未通过**")
+                .contains("AC not addressed: 列表支持 riskLevel 过滤");
+        // 结果区不再是事件的原始 JSON
+        assertThat(md).doesNotContain("inputsHash").doesNotContain("{\"intent\"");
+        verify(reportExportService, never()).exportRamSessionAsMd(anyString());
+    }
+
+    private static AgentEvent checkpoint(String node, String outputJson) {
+        return AgentEvent.builder().sessionId(42L).seq(1L).type(EventType.CHECKPOINT)
+                .payload("{\"nodeName\":\"" + node + "\",\"inputsHash\":\"h\",\"output\":" + outputJson + "}")
+                .build();
+    }
+
+    @Test
+    @DisplayName("GET /sessions/{sid} 带上推断出的当前节点与人工门摘要（校验门有标题、阻塞项、第几次）")
+    void sessionInfo_returnsCurrentNodeAndVerifyGate() throws Exception {
+        String handle = UUID.randomUUID().toString();
+        when(sessionMappingService.resolveBackendId(handle)).thenReturn(21L);
+        when(sessionRepository.findById(21L)).thenReturn(Optional.of(AgentSession.builder().id(21L)
+                .status(SessionStatus.WAITING_HITL).currentNode("clarify").build()));
+        when(eventRepository.findMaxSeq(21L)).thenReturn(9L);
+        when(eventRepository.findBySessionId(21L)).thenReturn(List.of(
+                checkpoint("verify", "{\"pass\":false}"),
+                AgentEvent.builder().sessionId(21L).seq(9L).type(EventType.HITL_REQ)
+                        .payload("{\"nodeName\":\"verify\",\"kind\":\"verify_rework\",\"title\":\"校验未通过，需要返工\","
+                                + "\"blockers\":[\"AC not addressed: x\"],\"attempt\":2,\"autoReworkDone\":true,\"output\":{\"pass\":false}}")
+                        .build()));
+
+        mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                        .get("/api/ram/sessions/" + handle))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("WAITING_HITL"))
+                .andExpect(jsonPath("$.data.hitlPending").value(true))
+                .andExpect(jsonPath("$.data.hitlNodeName").value("verify"))
+                .andExpect(jsonPath("$.data.currentNode").value("verify"))
+                .andExpect(jsonPath("$.data.hitlGate.kind").value("verify_rework"))
+                .andExpect(jsonPath("$.data.hitlGate.title").value("校验未通过，需要返工"))
+                .andExpect(jsonPath("$.data.hitlGate.blockers[0]").value("AC not addressed: x"))
+                .andExpect(jsonPath("$.data.hitlGate.attempt").value(2))
+                .andExpect(jsonPath("$.data.hitlGate.output").doesNotExist());
+    }
+
+    @Test
+    @DisplayName("POST /sessions 的发起人取登录态里的用户名（前端不传 userId），其次才是请求体")
+    void startSession_recordsTheRealInitiator() throws Exception {
+        when(sessionRepository.save(any(AgentSession.class))).thenReturn(
+                AgentSession.builder().id(43L).build());
+        when(ramMcpServer.invoke(eq("analyze_requirement"), anyMap()))
+                .thenReturn(McpResponse.ok(Map.of("session_id", 43L, "status", "DONE")));
+
+        // 登录态是 zhangsan、请求体不带 userId
+        mockMvc.perform(post("/api/ram/sessions")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"rawInput\":\"add login\"}")
+                        .requestAttr(com.huawei.hisi.config.SecurityContext.ATTR_NAME,
+                                new com.huawei.hisi.config.SecurityContext("zhangsan", "USER")))
+                .andExpect(status().isOk());
+        ArgumentCaptor<AgentSession> saved = ArgumentCaptor.forClass(AgentSession.class);
+        verify(sessionRepository, atLeast(1)).save(saved.capture());
+        assertThat(saved.getAllValues().get(0).getUserId()).isEqualTo("zhangsan");
+
+        // 没有登录态时才退到请求体里的 userId
+        assertThat(RamController.initiatorOf("bob", null)).isEqualTo("bob");
+        assertThat(RamController.initiatorOf(null, null)).isEqualTo("anonymous");
     }
 
 }

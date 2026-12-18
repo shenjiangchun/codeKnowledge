@@ -45,6 +45,12 @@ public class InvitationService {
      */
     public CreateResult createInvite(SecurityContext creator, String username, String role,
                                      String projectId, String initialPassword) {
+        return createInvite(creator, username, role, projectId, initialPassword, null);
+    }
+
+    /** 同上，并登记姓名（2026-12-15：建号时可以填姓名）。 */
+    public CreateResult createInvite(SecurityContext creator, String username, String role,
+                                     String projectId, String initialPassword, String displayName) {
         if (creator == null) {
             throw new IllegalArgumentException("未登录");
         }
@@ -72,12 +78,12 @@ public class InvitationService {
         }
 
         if (initialPassword != null && !initialPassword.isBlank()) {
-            User user = userRepo.save(username, passwordEncoder.encode(initialPassword), role);
+            User user = userRepo.save(username, passwordEncoder.encode(initialPassword), role, displayName);
             return new CreateResult(user, null, 0);
         }
         String token = randomToken();
         long expiresAt = System.currentTimeMillis() / 1000 + INVITE_TTL_SECONDS;
-        User user = userRepo.saveInvited(username, role, sha256(token), expiresAt, projectId);
+        User user = userRepo.saveInvited(username, role, sha256(token), expiresAt, projectId, displayName);
         return new CreateResult(user, token, expiresAt);
     }
 
@@ -105,7 +111,35 @@ public class InvitationService {
         if (invite.projectId() != null) {
             projectRepo.upsertMember(invite.projectId(), invite.id(), "MEMBER");
         }
-        return Optional.of(new User(invite.id(), invite.username(), invite.role(), "ACTIVE", null));
+        return Optional.of(new User(invite.id(), invite.username(), invite.role(), "ACTIVE", null, null));
+    }
+
+    /**
+     * 重发邀请：给待激活账号换一枚新令牌，旧的立即作废。返回带明文令牌的结果（仅此一次可见）；
+     * 不是待激活账号返回空（2026-12-15 之前邀请链接发出去就没法再发）。
+     */
+    public Optional<CreateResult> resendInvite(Long userId) {
+        String token = randomToken();
+        long expiresAt = System.currentTimeMillis() / 1000 + INVITE_TTL_SECONDS;
+        if (!userRepo.reinvite(userId, sha256(token), expiresAt)) {
+            return Optional.empty();
+        }
+        return Optional.of(new CreateResult(userRepo.findById(userId).orElse(null), token, expiresAt));
+    }
+
+    /**
+     * 管理员直接给待激活账号设密码：账号随即激活，原邀请链接作废，邀请绑定的项目成员身份照常生效。
+     * 2026-12-15 之前「重置密码」用在待激活账号上提示成功，但账号还是待激活，对方仍然登录不了。
+     *
+     * @return 是不是走了「激活」这条路（false 表示账号本来就不是待激活状态）
+     */
+    public boolean setPasswordAndActivate(Long userId, String rawPassword) {
+        Optional<String> projectId = userRepo.findInviteProjectId(userId);
+        if (!userRepo.activate(userId, passwordEncoder.encode(rawPassword))) {
+            return false;
+        }
+        projectId.ifPresent(id -> projectRepo.upsertMember(id, userId, "MEMBER"));
+        return true;
     }
 
     static String sha256(String value) {

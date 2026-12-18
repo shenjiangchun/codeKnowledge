@@ -49,9 +49,12 @@ public class RamChatController {
         log.info("[RamChatController] created sessionId={} projectPaths={}",
                 saved.getId(), request.projectPaths());
 
-        // If initialQuestion provided, run first turn
+        // If initialQuestion provided, start the first turn in the background. Running it inline
+        // held the HTTP thread for the whole multi-tool turn (measured ~160 s on a real repo), past
+        // the frontend's 120 s axios timeout: the caller saw "创建分析会话失败" while the session
+        // had in fact been created and later answered. Same shape as POST /{sid}/messages.
         if (request.initialQuestion() != null && !request.initialQuestion().isBlank()) {
-            orchestrator.runTurn(saved.getId(), request.initialQuestion(), request.projectPaths());
+            orchestrator.startTurnAsync(saved.getId(), request.initialQuestion(), request.projectPaths());
         }
 
         return ApiResponse.success(new CreateSessionResponse(

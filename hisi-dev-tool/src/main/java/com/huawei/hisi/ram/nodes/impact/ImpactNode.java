@@ -4,6 +4,7 @@ import com.huawei.hisi.ram.kg.KgMcpClient;
 import com.huawei.hisi.ram.kg.dto.CallTreeNode;
 import com.huawei.hisi.ram.kg.dto.Entry;
 import com.huawei.hisi.ram.kg.dto.Seed;
+import com.huawei.hisi.ram.nodes.RejectionFeedback;
 import com.huawei.hisi.ram.nodes.impact.AffectedEntriesAnnotator.AnnotatedEntries;
 import com.huawei.hisi.ram.nodes.impact.AffectedEntriesAnnotator.AnnotatedEntry;
 import com.huawei.hisi.ram.nodes.impact.MethodTargetResolver.MethodTarget;
@@ -86,6 +87,9 @@ public class ImpactNode implements DagNode {
         List<String> targetModules = stringListInput(input, INPUT_TARGET_MODULES);
         List<String> targetMethods = stringListInput(input, INPUT_TARGET_METHODS);
 
+        // 人工门的驳回意见：有意见时交给筛选与标注，让模型逐条回应
+        String feedback = RejectionFeedback.of(input);
+
         // Resolve project paths
         List<String> resolvedPaths = resolvePaths(projectHints, rawProjectPaths, targetModules);
         String primaryPath = resolvedPaths.get(0);
@@ -103,7 +107,9 @@ public class ImpactNode implements DagNode {
             InvolvedRing involved = involvedRingResolver.resolve(intent, resolvedPaths);
             reasoningSteps.add("hybrid search获得" + involved.seeds().size() + "个候选seed");
 
-            var narrowedSeeds = scopeNarrowingService.narrow(intent, involved.seeds(), primaryPath);
+            var narrowedSeeds = feedback == null
+                    ? scopeNarrowingService.narrow(intent, involved.seeds(), primaryPath)
+                    : scopeNarrowingService.narrow(intent, involved.seeds(), primaryPath, feedback);
             reasoningSteps.add("AI筛选后保留" + narrowedSeeds.size() + "个相关seed");
 
             targets = methodTargetResolver.resolve(List.of(), narrowedSeeds, primaryPath);
@@ -114,6 +120,9 @@ public class ImpactNode implements DagNode {
             throw new IllegalArgumentException(
                     "ImpactNode: 无法确定需要修改的方法 (target_methods和hybrid search均无结果)");
         }
+
+        // ── Step 1.5: 说明为空的目标方法让模型补一句 ──
+        targets = fillReasons(intent, targets, primaryPath, feedback, reasoningSteps);
 
         // ── Step 2: Find upstream root entry points ──
         List<String> targetNodeIds = targets.stream()
@@ -128,8 +137,9 @@ public class ImpactNode implements DagNode {
                 .map(t -> t.className() + "#" + t.methodName())
                 .filter(s -> !s.equals("#"))
                 .collect(Collectors.joining(", "));
-        AnnotatedEntries annotated = affectedEntriesAnnotator.annotate(
-                intent, upstream, targetSummary, primaryPath);
+        AnnotatedEntries annotated = feedback == null
+                ? affectedEntriesAnnotator.annotate(intent, upstream, targetSummary, primaryPath)
+                : affectedEntriesAnnotator.annotate(intent, upstream, targetSummary, primaryPath, feedback);
         reasoningSteps.add("AI标注: " + annotated.direct().size() + "个直接相关, "
                 + annotated.indirect().size() + "个间接相关入口");
 
@@ -183,6 +193,11 @@ public class ImpactNode implements DagNode {
         String reasoning = String.join("\n", reasoningSteps);
         output.put("reasoning", reasoning);
 
+        // 对驳回意见的逐条回应：原样带给下游与导出
+        if (!withCallPath.feedbackResponses().isEmpty()) {
+            output.put(RejectionFeedback.RESPONSES_KEY, withCallPath.feedbackResponses());
+        }
+
         // markdown_report
         output.put("markdown_report", generateMarkdownReport(methodsToModify, withCallPath, risk, validation));
 
@@ -192,6 +207,44 @@ public class ImpactNode implements DagNode {
     }
 
     // ─────────────────────── Helpers ───────────────────────
+
+    /**
+     * 给说明为空的目标方法补一句说明（澄清阶段给出的 target_methods 不带说明）。
+     * 模型不可用、失败或没补出来的保持空白，不影响流程。
+     */
+    private List<MethodTarget> fillReasons(String intent, List<MethodTarget> targets,
+                                           String projectPath, String feedback,
+                                           List<String> reasoningSteps) {
+        List<MethodTarget> pending = targets.stream()
+                .filter(t -> t.reason() == null || t.reason().isBlank())
+                .toList();
+        if (pending.isEmpty()) {
+            return targets;
+        }
+        Map<String, String> filled = null;
+        try {
+            filled = affectedEntriesAnnotator.fillReasons(intent, pending, projectPath, feedback);
+        } catch (Exception ex) {
+            log.warn("[RAM][ImpactNode] 补写方法说明失败，保持空白: {}", ex.getMessage());
+        }
+        if (filled == null || filled.isEmpty()) {
+            reasoningSteps.add(pending.size() + "个目标方法的说明未能补全，保持空白");
+            return targets;
+        }
+        List<MethodTarget> out = new ArrayList<>(targets.size());
+        int completed = 0;
+        for (MethodTarget t : targets) {
+            String reason = filled.get(AffectedEntriesAnnotator.reasonKey(t));
+            if (reason == null || reason.isBlank()) {
+                out.add(t);
+            } else {
+                out.add(new MethodTarget(t.nodeId(), t.className(), t.methodName(), reason));
+                completed++;
+            }
+        }
+        reasoningSteps.add("为" + completed + "个目标方法补写了说明");
+        return out;
+    }
 
     /**
      * Fill empty callPath fields by tracing each entry's callees tree
@@ -206,7 +259,8 @@ public class ImpactNode implements DagNode {
         List<AnnotatedEntry> indirectWithPath = annotated.indirect().stream()
                 .map(ae -> fillCallPath(ae, targetNodeIds, projectPath))
                 .toList();
-        return new AnnotatedEntries(directWithPath, indirectWithPath);
+        // 对驳回意见的回应要原样带到输出里
+        return new AnnotatedEntries(directWithPath, indirectWithPath, annotated.feedbackResponses());
     }
 
     private AnnotatedEntry fillCallPath(AnnotatedEntry ae, Set<String> targetNodeIds, String projectPath) {
@@ -395,6 +449,14 @@ public class ImpactNode implements DagNode {
             md.append("### 验证警告\n\n");
             for (String v : validation.violations()) {
                 md.append("- ").append(v).append("\n");
+            }
+        }
+
+        // 对驳回意见的逐条回应
+        if (!annotated.feedbackResponses().isEmpty()) {
+            md.append("### 对驳回意见的回应\n\n");
+            for (String r : annotated.feedbackResponses()) {
+                md.append("- ").append(r).append("\n");
             }
         }
 

@@ -13,6 +13,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 
 /**
  * 日志分析 v2 的假设生成节点：一次 LLM 调用，给出按置信度排序的根因假设，每条必须引用证据编号。
@@ -46,7 +47,7 @@ public class LogHypothesisNodeV2 implements LogAnalysisDagNode {
 
             只输出一个 JSON 对象，不要输出 markdown 代码块，不要输出任何解释。格式：
             {
-              "patternType": "故障模式：空指针 / 数据库 / 超时 / 并发 / 配置 / 外部依赖 / 类型转换 / 资源泄漏 / 其它",
+              "patternType": "故障模式：空指针 / 数据库 / 超时 / 并发 / 配置 / 外部依赖 / 类型转换 / 资源泄漏 / 请求方法不支持 / 参数类型不匹配 / 缺少请求参数 / 请求体解析失败 / 接口不存在 / 参数校验失败 / 其它",
               "hypotheses": [
                 {
                   "title": "一句话结论",
@@ -174,6 +175,12 @@ public class LogHypothesisNodeV2 implements LogAnalysisDagNode {
             sb.append("- 根因异常：").append(text(parsed.get("rootCauseException"))).append('\n');
             sb.append("- 消息：").append(truncate(text(parsed.get("fullMessage")), 800)).append('\n');
         }
+        // 已知规则先把「这个异常通常意味着什么」告诉模型：2026-12-14 真机实测，模型不认识
+        // HttpRequestMethodNotSupportedException，把过滤链上的一帧当成了根因，又被评审当幻觉否掉
+        LogExceptionRules.match(LogExceptionRules.factsOf(input)).ifPresent(rule -> {
+            sb.append("\n## 已知规则参考（确定性结论，可直接采用；支撑它的事实见下方证据表）\n");
+            sb.append("- ").append(rule.patternType()).append("：").append(rule.conclusion()).append('\n');
+        });
         sb.append("\n## 证据表（编号 | 类型 | 说明）\n");
         sb.append(pack.isEmpty() ? "（无）\n" : pack.render(evidenceMaxChars));
         appendCodeBodies(sb, bodiesOf(input));
@@ -202,9 +209,15 @@ public class LogHypothesisNodeV2 implements LogAnalysisDagNode {
         return input.get(LogKgEvidenceNodeV2.KEY_CODE_BODIES) instanceof List<?> l ? (List<MethodBodyInfo>) l : List.of();
     }
 
-    /** 按异常名与消息里的关键字判定故障模式，规则互斥优先级从上到下。 */
-    @SuppressWarnings("unchecked")
+    /**
+     * 按异常名与消息里的关键字判定故障模式，规则互斥优先级从上到下。
+     * 已知规则（{@link LogExceptionRules}）先判：命中就用规则给的故障模式，和兜底报告里的名称一致。
+     */
     static String inferPatternType(Map<String, Object> parsedError, Object message) {
+        Optional<String> known = LogExceptionRules.patternOf(parsedError, message);
+        if (known.isPresent()) {
+            return known.get();
+        }
         String joined = "";
         if (parsedError != null) {
             joined += " " + text(parsedError.get("rootCauseException")) + " " + text(parsedError.get("errorType"))

@@ -133,6 +133,12 @@ public class WakeupController {
                     .message("time_periodic 的 condition 必须含 intervalSeconds").build();
         }
         Long agentId = toLong(body.get("agentId"));
+        // 「留空 = 默认智能体」的承诺后端没有默认解析，触发时只能生成死任务（2026-12-16 角色复测实锤）：
+        // 规则创建时就要求选一个智能体，不再留空
+        if (agentId == null) {
+            return ApiResponse.<WakeupRepository.Wakeup>builder().code(400)
+                    .message("必须选一个智能体：触发时才知道交给谁执行（本平台没有「默认智能体」）").build();
+        }
         if (agentId != null) {
             Optional<AgentRepository.Agent> agent = agentRepository.findById(agentId);
             if (agent.isEmpty()) {

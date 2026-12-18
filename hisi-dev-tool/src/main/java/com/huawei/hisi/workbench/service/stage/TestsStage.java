@@ -51,7 +51,12 @@ public class TestsStage implements StageHandler {
 
         Map<String, Object> output = new LinkedHashMap<>();
         boolean allPassed;
-        if (CommandRunner.isMavenProject(worktree)) {
+        // 仓库根没有 pom、带 pom 的子模块有好几个的 Maven 多模块布局（本工具自己的仓库就是这样）：
+        // 按这一轮改动的文件落在哪个模块里定构建根，团队链同款修法（2026-12-16 真机 wb-autofix 在这里失败过）
+        boolean mavenProject = CommandRunner.isMavenProject(worktree);
+        Path mavenBuildRoot = mavenProject ? CommandRunner.mavenBuildRoot(worktree)
+                : CommandRunner.mavenBuildRootFor(worktree, DevelopStage.changesIn(worktree));
+        if (mavenProject || mavenBuildRoot != null) {
             List<String> classes = cases.stream()
                     .map(c -> String.valueOf(c.getOrDefault("target", "")))
                     .map(TestsStage::classNameOf)
@@ -68,22 +73,25 @@ public class TestsStage implements StageHandler {
                     missingClasses.add(className);
                 }
             }
-            List<String> command = new ArrayList<>(CommandRunner.mavenCommand(worktree));
+            List<String> command = new ArrayList<>(CommandRunner.mavenCommand(worktree, mavenBuildRoot));
             command.add("-q");
             command.add("test");
             String module = null;
             String described;
             if (!classes.isEmpty() && testFiles.size() == classes.size()) {
-                module = moduleOfAll(worktree, testFiles);
+                module = mavenModuleOf(worktree, mavenBuildRoot, testFiles);
                 if (module != null && !module.isBlank()) {
                     command.add("-pl");
                     command.add(module);
                 }
                 // 跑整个测试类：方法名以 Spec 为准未必和生成的一致，类级通过/失败足够判定
                 command.add("-Dtest=" + String.join(",", simpleNames(classes)));
-                described = "mvn test -Dtest=" + String.join(",", simpleNames(classes)) + (module == null ? "" : " -pl " + module);
+                command.add("-Dsurefire.failIfNoSpecifiedTests=false");
+                described = CommandRunner.mavenCommandText(worktree, mavenBuildRoot) + " -q test -Dtest=" + String.join(",", simpleNames(classes))
+                        + (module == null ? "" : " -pl " + module);
             } else {
-                described = "mvn test（用例的测试类未能全部定位：" + testFiles.size() + "/" + classes.size() + "，跑全量）";
+                described = CommandRunner.mavenCommandText(worktree, mavenBuildRoot) + " -q test（用例的测试类未能全部定位："
+                        + testFiles.size() + "/" + classes.size() + "，跑全量）";
             }
             // surefire fork 出来的测试 JVM 用独立的 user.home：有的项目（比如本工具自己的旧版本）的测试会启动完整的
             // 应用上下文，连的是 ~/.xxx 下开发者的真实库和定时任务；Maven 本身不受影响，仍用真实的 ~/.m2
@@ -97,7 +105,7 @@ public class TestsStage implements StageHandler {
             deleteSurefireReports(worktree);
             CommandRunner.Result result = runner.run(worktree, command, ctx::log, 20, TimeUnit.MINUTES, null, null);
 
-            Map<String, Object> surefire = CommandRunner.surefireSummary(worktree);
+            Map<String, Object> surefire = CommandRunner.surefireSummary(worktree, mavenBuildRoot);
             int tests = ((Number) surefire.getOrDefault("tests", 0)).intValue();
             int failures = ((Number) surefire.getOrDefault("failures", 0)).intValue();
             int errors = ((Number) surefire.getOrDefault("errors", 0)).intValue();
@@ -136,9 +144,15 @@ public class TestsStage implements StageHandler {
             output.put("timedOut", result.timedOut());
             output.put("outputTail", tail(result.output(), 6000));
         } else {
+            List<Path> candidates = CommandRunner.mavenModulesIn(worktree);
+            String why = candidates.size() > 1
+                    ? "仓库根没有 pom.xml，一级子目录里有 " + candidates.size() + " 个 pom（" + candidates.stream()
+                            .map(p -> p.getFileName().toString()).collect(java.util.stream.Collectors.joining("、"))
+                            + "），无法确定在哪一个里回归；请在仓库根放聚合 pom，或把待修代码所在的模块单独作为项目目录"
+                    : "项目语言没有对应的回归执行器";
             ctx.publish("tests", Map.of("passed", false, "reason", "不支持的构建工具"));
-            ctx.log("项目语言没有对应的回归执行器");
-            return StageOutcome.failed("不支持的构建工具，无法执行回归（只有 Maven 与 pytest 有回归执行器）");
+            ctx.log(why);
+            return StageOutcome.failed("不支持的构建工具，无法执行回归（只有 Maven 与 pytest 有回归执行器）：" + why);
         }
 
         output.put("passed", allPassed);
@@ -192,8 +206,8 @@ public class TestsStage implements StageHandler {
         }
     }
 
-    /** 删掉 worktree 里所有 surefire-reports 目录下的文件（只清报告，不动编译产物）。 */
-    static void deleteSurefireReports(Path root) {
+    /** 删掉 worktree 里所有 surefire-reports 目录下的文件（只清报告，不动编译产物）。团队链路的回归也用它。 */
+    public static void deleteSurefireReports(Path root) {
         try (var dirs = java.nio.file.Files.walk(root, 6)) {
             for (Path dir : dirs.filter(p -> "surefire-reports".equals(String.valueOf(p.getFileName())))
                     .filter(java.nio.file.Files::isDirectory).toList()) {
@@ -209,7 +223,33 @@ public class TestsStage implements StageHandler {
         }
     }
 
-    /** 全部测试文件在同一个模块时返回模块相对路径，否则返回 null（在根上跑）。 */
+    /**
+     * 全部测试文件在同一个模块时返回 {@code -pl} 要的模块路径（相对构建根，{@link CommandRunner#mavenBuildRoot}），否则返回 null。
+     * 测试类都在构建根自己这个模块里时不需要 -pl：仓库根没有 pom、pom 只在 hisi-dev-tool/ 这样的子目录里时就是这种情况。
+     */
+    public static String mavenModuleOf(Path worktree, List<Path> testFiles) {
+        return mavenModuleOf(worktree, CommandRunner.mavenBuildRoot(worktree), testFiles);
+    }
+
+    /** 同上，构建根由调用方给（见 {@link CommandRunner#mavenBuildRootFor}）；测试类都在构建根自己这个模块里时不需要 -pl。 */
+    public static String mavenModuleOf(Path worktree, Path buildRoot, List<Path> testFiles) {
+        String module = moduleOfAll(worktree, testFiles);
+        if (module == null) {
+            return null;
+        }
+        if (buildRoot == null || buildRoot.equals(worktree)) {
+            return module;
+        }
+        String buildRootPath = worktree.toAbsolutePath().normalize().relativize(buildRoot.toAbsolutePath().normalize())
+                .toString().replace('\\', '/');
+        if (module.equals(buildRootPath)) {
+            return null;
+        }
+        // -pl 的路径是相对 -f 指定的那个 pom 的：把构建根这一段去掉
+        return module.startsWith(buildRootPath + "/") ? module.substring(buildRootPath.length() + 1) : module;
+    }
+
+    /** 全部测试文件在同一个模块时返回模块相对仓库根的路径，否则返回 null。 */
     private static String moduleOfAll(Path worktree, List<Path> testFiles) {
         String module = null;
         for (Path file : testFiles) {

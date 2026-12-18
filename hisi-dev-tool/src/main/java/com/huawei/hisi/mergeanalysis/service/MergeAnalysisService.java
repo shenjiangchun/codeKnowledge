@@ -7,13 +7,17 @@ import com.huawei.hisi.ram.model.EventType;
 import com.huawei.hisi.ram.model.SessionStatus;
 import com.huawei.hisi.ram.model.SessionType;
 import com.huawei.hisi.agentbase.AgentRegistry;
+import com.huawei.hisi.workflow.ClarifyRequiredException;
 import com.huawei.hisi.workflow.DagExecutor;
+import com.huawei.hisi.workflow.DagNode;
 import com.huawei.hisi.workflow.ExecutionPolicy;
+import com.huawei.hisi.workflow.NodeEventSink;
 import com.huawei.hisi.ram.repository.AgentEventRepository;
 import com.huawei.hisi.ram.repository.AgentSessionRepository;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -103,7 +107,8 @@ public class MergeAnalysisService {
 
             log.info("[MergeAnalysis] Session {} — starting DAG execution", sessionId);
             com.huawei.hisi.workflow.ExecutionResult result =
-                    dagExecutor.run(dagNodes.nodes(), sessionId, input, EXECUTION_POLICY);
+                    dagExecutor.run(withCurrentNode(dagNodes.nodes(), sessionId, sessionRepository), sessionId, input,
+                            EXECUTION_POLICY);
             log.info("[MergeAnalysis] Session {} — completed", sessionId);
             finishWithConfirmGate(sessionId, result);
 
@@ -111,6 +116,65 @@ public class MergeAnalysisService {
             log.error("[MergeAnalysis] Session {} — failed: {}", sessionId, e.getMessage(), e);
             sessionRepository.updateStatus(sessionId, SessionStatus.FAILED);
             throw e;
+        }
+    }
+
+    // ──────────────────────────── 当前节点随阶段更新（P34） ────────────────────────────
+
+    /**
+     * 会话的「当前节点」跟着阶段走（P34）。{@code DagExecutor} 执行到某个节点时不改会话行，
+     * 以前建会话时写死的 {@code diff_extract} 一直不变，页面上一路显示第一步。
+     * 这里把节点包一层：每个节点真正开始执行（缓存命中、被跳过的不算）时，把节点名写进会话行。
+     * 写失败只记日志，不影响分析。
+     */
+    static List<DagNode> withCurrentNode(List<DagNode> nodes, long sessionId, AgentSessionRepository sessionRepository) {
+        if (nodes == null || nodes.isEmpty()) {
+            return nodes;
+        }
+        List<DagNode> wrapped = new ArrayList<>(nodes.size());
+        for (DagNode node : nodes) {
+            wrapped.add(new ProgressNode(node, sessionId, sessionRepository));
+        }
+        return wrapped;
+    }
+
+    /** 透明的节点包装：先登记「当前节点」，再原样交给真正的节点（含过程消息通道）。 */
+    private record ProgressNode(DagNode delegate, long sessionId, AgentSessionRepository sessionRepository) implements DagNode {
+
+        @Override
+        public String name() {
+            return delegate.name();
+        }
+
+        @Override
+        public String agentId() {
+            return delegate.agentId();
+        }
+
+        @Override
+        public Map<String, Object> execute(Map<String, Object> input) throws ClarifyRequiredException {
+            return execute(input, null);
+        }
+
+        @Override
+        public Map<String, Object> execute(Map<String, Object> input, NodeEventSink sink) throws ClarifyRequiredException {
+            markCurrentNode(sessionId, delegate.name(), sessionRepository);
+            return sink == null ? delegate.execute(input) : delegate.execute(input, sink);
+        }
+    }
+
+    /** 把「当前节点」写进会话行；已经是这个节点、会话不在了或写失败时什么都不做。 */
+    static void markCurrentNode(long sessionId, String nodeName, AgentSessionRepository sessionRepository) {
+        try {
+            sessionRepository.findById(sessionId).ifPresent(s -> {
+                if (nodeName.equals(s.getCurrentNode())) {
+                    return;
+                }
+                s.setCurrentNode(nodeName);
+                sessionRepository.update(s);
+            });
+        } catch (RuntimeException e) {
+            log.warn("[MergeAnalysis] Session {} — 更新当前节点为 {} 失败: {}", sessionId, nodeName, e.getMessage());
         }
     }
 
@@ -138,7 +202,8 @@ public class MergeAnalysisService {
 
             log.info("[MergeAnalysis] Session {} — rerunning from node {} with projectPath={}", sessionId, nodeName, projectPath);
             com.huawei.hisi.workflow.ExecutionResult result =
-                    dagExecutor.run(dagNodes.nodes(), sessionId, input, EXECUTION_POLICY);
+                    dagExecutor.run(withCurrentNode(dagNodes.nodes(), sessionId, sessionRepository), sessionId, input,
+                            EXECUTION_POLICY);
             log.info("[MergeAnalysis] Session {} — rerun completed", sessionId);
             finishWithConfirmGate(sessionId, result);
 

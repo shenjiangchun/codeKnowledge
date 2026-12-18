@@ -16,6 +16,7 @@ import org.springframework.mock.web.MockHttpServletRequest;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -49,7 +50,7 @@ class RuntimeAdminControllerTest {
         repository = new RuntimeRepository(jdbc);
         // 注册/轮换/吊销/认证只用仓库；唤醒服务在这条链路上不参与
         protocolService = new RuntimeProtocolService(repository, jdbc, null);
-        controller = new RuntimeAdminController(repository, protocolService);
+        controller = new RuntimeAdminController(repository, protocolService, new com.huawei.hisi.runtime.EchoChainExecutor());
     }
 
     private MockHttpServletRequest request(String username, boolean admin) {
@@ -59,7 +60,7 @@ class RuntimeAdminControllerTest {
     }
 
     @Test
-    @DisplayName("列表：管理员全部、成员只看自己名下；未登录 401")
+    @DisplayName("列表：管理员全部、成员只看自己名下的（外加平台内置）；未登录 401")
     void listIsFilteredByIdentity() {
         protocolService.register("alice", "worker-1", "1.0");
         protocolService.register("bob", "worker-2", "1.0", "remote");
@@ -71,6 +72,31 @@ class RuntimeAdminControllerTest {
         assertEquals(1, aliceList.getData().size());
         assertEquals("worker-1", aliceList.getData().get(0).name());
         assertEquals(401, controller.list(new MockHttpServletRequest()).getCode());
+
+        protocolService.register("root", com.huawei.hisi.runtime.HiSiPlatformWorker.PLATFORM_RUNTIME_NAME, "7.0.0", "platform");
+        List<String> aliceSees = controller.list(request("alice", false)).getData().stream()
+                .map(RuntimeRepository.RuntimeRow::name).toList();
+        assertTrue(aliceSees.contains(com.huawei.hisi.runtime.HiSiPlatformWorker.PLATFORM_RUNTIME_NAME),
+                "平台内置运行时对成员可见：执行位置留空就是它，界面上要能选");
+        assertTrue(aliceSees.contains("worker-1") && !aliceSees.contains("worker-2"), "别人的运行时仍然看不到");
+    }
+
+    @Test
+    @DisplayName("平台能力声明：演示执行器如实标成演示；带工具的执行器标成能交付、需要代码目录")
+    void platformCapabilitiesAreDeclared() {
+        ApiResponse<Map<String, Object>> demo = controller.platformCapabilities(request("alice", false));
+        assertEquals(200, demo.getCode());
+        assertEquals(true, demo.getData().get("simulated"));
+        assertEquals(true, demo.getData().get("canDeliverCode"));
+        assertEquals(false, demo.getData().get("needsProjectCodeDir"));
+        assertEquals(401, controller.platformCapabilities(new MockHttpServletRequest()).getCode());
+
+        RuntimeAdminController tooled = new RuntimeAdminController(repository, protocolService,
+                new com.huawei.hisi.runtime.TooledPiChainExecutor(null, null, java.nio.file.Path.of("target/xcap"), true, false));
+        Map<String, Object> declared = tooled.platformCapabilities(request("alice", false)).getData();
+        assertEquals(false, declared.get("simulated"));
+        assertEquals(true, declared.get("canDeliverCode"));
+        assertEquals(true, declared.get("needsProjectCodeDir"));
     }
 
     @Test

@@ -89,14 +89,21 @@ public class SquadController {
         for (com.huawei.hisi.model.User u : userRepository.findUsernamesByIds(userIds)) {
             names.put(u.id(), u.username());
         }
+        // 姓名（2026-12-15）：有就一并给出，页面优先显示姓名；username 等原字段含义不变
+        Map<String, String> displayNames = userRepository.displayNamesByIds(userIds);
         List<Map<String, Object>> rows = new java.util.ArrayList<>();
         for (Map<String, Object> row : squadRows) {
             Object leadId = row.get("leadId");
             row.put("leadName", leadId == null ? null : names.get(((Number) leadId).longValue()));
+            row.put("leadDisplayName", leadId == null ? ""
+                    : displayNames.getOrDefault(String.valueOf(((Number) leadId).longValue()), ""));
             List<Map<String, Object>> members = new java.util.ArrayList<>();
             for (Object id : (List<?>) row.get("memberIds")) {
-                members.add(Map.of("id", String.valueOf(id),
-                        "username", names.getOrDefault(((Number) id).longValue(), "用户" + id)));
+                Map<String, Object> member = new java.util.LinkedHashMap<>();
+                member.put("id", String.valueOf(id));
+                member.put("username", names.getOrDefault(((Number) id).longValue(), "用户" + id));
+                member.put("displayName", displayNames.getOrDefault(String.valueOf(id), ""));
+                members.add(member);
             }
             row.put("members", members);
             rows.add(row);

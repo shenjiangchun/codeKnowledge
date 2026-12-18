@@ -76,10 +76,40 @@ class PeopleControllerTest {
     void emptyQueryListsActiveDirectory() {
         List<Map<String, Object>> rows = search(true, null, null);
         assertEquals(List.of("alice", "alice2", "bob", "root", "underXscore", "under_score", "carol"), names(rows));
-        assertEquals(4, rows.get(0).size(), "只出 id/username/role/status 四列");
+        assertEquals(5, rows.get(0).size(), "只出 id/username/displayName/role/status 五列");
         assertFalse(rows.get(0).containsKey("password"));
         assertFalse(rows.get(0).containsKey("createdAt"));
         assertFalse(names(rows).contains("dave"), "禁用账号不进通讯录");
+    }
+
+    @Test
+    @DisplayName("姓名（2026-12-15）：搜索也能按姓名匹配；行里带 displayName；/names 批量换姓名，没填的不出现")
+    void displayNameIsSearchedAndResolved() {
+        // 这张精简表原本没有姓名列：没补列时照常工作、姓名为空
+        assertEquals("", search(true, "ali", null).get(0).get("displayName"));
+        jdbc.execute("ALTER TABLE sys_user ADD COLUMN display_name TEXT");
+        assertTrue(userRepository.setDisplayName(2L, "赵雷"));
+        assertTrue(userRepository.setDisplayName(3L, " 钱一 "));
+        assertTrue(userRepository.setDisplayName(1L, "   "), "纯空白等于清空");
+
+        List<Map<String, Object>> rows = search(true, "赵", null);
+        assertEquals(List.of("alice"), names(rows), "按姓名搜得到人（表里用户名是 alice）");
+        assertEquals("赵雷", rows.get(0).get("displayName"));
+        assertEquals(List.of("bob"), names(search(true, "一", null)), "姓名里的字也能搜到");
+        assertEquals("钱一", search(true, "bob", null).get(0).get("displayName"), "首尾空白已去掉");
+        assertEquals("", search(true, "root", null).get(0).get("displayName"), "纯空白保存后为空");
+        assertEquals(List.of(), names(search(true, "%", null)), "姓名列同样转义通配符");
+
+        @SuppressWarnings("unchecked")
+        ApiResponse<Map<String, Map<String, String>>> resolved =
+                controller.names(request(true), List.of("alice", "bob", "root", "ghost"), List.of(1L, 3L, 999L));
+        assertEquals(200, resolved.getCode());
+        assertEquals(Map.of("alice", "赵雷", "bob", "钱一"), resolved.getData().get("usernames"));
+        assertEquals(Map.of("3", "钱一"), resolved.getData().get("ids"), "没填姓名的、不存在的都不出现");
+        assertEquals(Map.of("1", "root", "3", "bob"), resolved.getData().get("idUsernames"),
+                "没填姓名的也给出用户名（时间线里只记了用户 id），不存在的仍不出现");
+        assertEquals(401, controller.names(request(false), List.of("alice"), null).getCode());
+        assertEquals(200, controller.names(request(true), null, null).getCode(), "不带参数也安全");
     }
 
     @Test

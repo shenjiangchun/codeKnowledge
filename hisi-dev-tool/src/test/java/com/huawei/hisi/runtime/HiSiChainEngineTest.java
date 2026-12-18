@@ -1,15 +1,19 @@
 package com.huawei.hisi.runtime;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.huawei.hisi.model.Project;
 import com.huawei.hisi.model.TeamIssue;
 import com.huawei.hisi.repository.AgentRepository;
 import com.huawei.hisi.repository.ChainStateRepository;
 import com.huawei.hisi.repository.IssueRepository;
+import com.huawei.hisi.repository.PluginRepository;
+import com.huawei.hisi.repository.ProjectRepository;
 import com.huawei.hisi.repository.RuntimeRepository;
 import com.huawei.hisi.repository.SessionRepository;
 import com.huawei.hisi.repository.SkillRepository;
 import com.huawei.hisi.repository.WakeupRepository;
 import com.huawei.hisi.service.IssueTransitionService;
+import com.huawei.hisi.service.NotificationService;
 import com.huawei.hisi.service.RuntimeProtocolService;
 import com.huawei.hisi.service.WakeupService;
 import com.huawei.hisi.workbench.intranet.codehub.CodeHubClient;
@@ -27,12 +31,15 @@ import java.util.Map;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -48,6 +55,7 @@ class HiSiChainEngineTest {
     private IssueRepository issueRepository;
     private IssueTransitionService issueTransitionService;
     private CodeHubClient codeHubClient;
+    private ProjectRepository projectRepository;
     private HiSiChainEngine engine;
     private RuntimeProtocolService protocolService;
     private RuntimeGateService gateService;
@@ -129,12 +137,18 @@ class HiSiChainEngineTest {
         issueRepository = mock(IssueRepository.class);
         issueTransitionService = mock(IssueTransitionService.class);
         codeHubClient = mock(CodeHubClient.class);
-        engine = new HiSiChainEngine(chainStateRepository, runtimeRepository, protocolService,
-                issueRepository, issueTransitionService, new AgentRepository(jdbc), new SkillRepository(jdbc),
-                mock(SessionRepository.class), codeHubClient,
-                new EchoChainExecutor(), new com.huawei.hisi.repository.PluginRepository(jdbc),
-                new ObjectMapper(), tempDir.toString());
+        projectRepository = mock(ProjectRepository.class);
+        engine = engineWith(new EchoChainExecutor());
         gateService = new RuntimeGateService(chainStateRepository, runtimeRepository, issueRepository, new ObjectMapper());
+    }
+
+    private HiSiChainEngine engineWith(ChainExecutor executor) {
+        return new HiSiChainEngine(chainStateRepository, runtimeRepository, protocolService,
+                issueRepository, issueTransitionService, mock(NotificationService.class),
+                new AgentRepository(jdbc), new SkillRepository(jdbc),
+                mock(SessionRepository.class), codeHubClient, executor,
+                new com.huawei.hisi.repository.PluginRepository(jdbc), projectRepository,
+                new ObjectMapper(), tempDir.toString());
     }
 
     private TeamIssue issue(Long id, String title) {
@@ -149,7 +163,12 @@ class HiSiChainEngineTest {
 
     private RuntimeRepository.TaskRow claimAndRun(Long issueId) {
         RuntimeRepository.TaskRow task = runtimeRepository.createTask(9L, issueId, null);
-        RuntimeProtocolService.RegisterResult rt = protocolService.register("root", "platform-builtin", "7.0.0");
+        return startByRuntime(task, "platform-builtin");
+    }
+
+    /** 运行时认领并启动一个已排队的任务。 */
+    private RuntimeRepository.TaskRow startByRuntime(RuntimeRepository.TaskRow task, String runtimeName) {
+        RuntimeProtocolService.RegisterResult rt = protocolService.register("root", runtimeName, "7.0.0");
         protocolService.claim(rt.runtimeId()).orElseThrow();
         protocolService.start(task.id(), runtimeRepository.findTaskById(task.id()).orElseThrow().dispatchedAt(), rt.runtimeId());
         return runtimeRepository.findTaskById(task.id()).orElseThrow();
@@ -202,8 +221,33 @@ class HiSiChainEngineTest {
         for (String type : List.of("spec", "tasks", "dev", "test", "deliver")) {
             assertTrue(messages.stream().anyMatch(m -> type.equals(m.type())), "缺消息 " + type);
         }
+        // 阶段一开始就记一条（真模型下一步要跑几分钟，不记的话这段时间页面显示的还是上一个阶段）：
+        // 同一个阶段的第一条是「正在…」，最后一条才是产出
+        List<RuntimeRepository.MessageRow> specMessages = messages.stream().filter(m -> "spec".equals(m.type())).toList();
+        assertTrue(specMessages.size() >= 2, "spec 阶段至少有开始和产出两条");
+        assertTrue(specMessages.get(0).content().contains("正在写实现规格"), "第一条是阶段开始");
+        assertFalse(specMessages.get(specMessages.size() - 1).content().contains("正在写实现规格"), "最后一条是产出");
+        verify(issueRepository).addComment(eq(2L), eq("runtime"),
+                org.mockito.ArgumentMatchers.contains("确认前请对照 issue 的期望 / 验收逐条核对"));
         verify(issueRepository).addComment(eq(2L), eq("runtime"),
                 org.mockito.ArgumentMatchers.contains("fix/issue-2"));
+    }
+
+    @Test
+    @DisplayName("人工门评论里把 issue 的期望 / 验收条数和方案「验收对照」的条数并排写出来，提醒决策人逐条核对")
+    void gateCommentCountsAcceptanceMapping() {
+        TeamIssue described = new TeamIssue(21L, 21, "p1", "task", "导出文件乱码",
+                "现象：导出的周报打开是乱码。\n\n期望：\n1. GBK 的周报能读出来；\n2. UTF-16 的周报能读出来。\n",
+                "todo", "medium", null, null, "alice", null, null, null, null, null, 1, 1L, 1L, List.of());
+        when(issueRepository.findById(21L)).thenReturn(Optional.of(described));
+        RuntimeRepository.TaskRow task = claimAndRun(21L);
+        runTask(task.id());
+
+        org.mockito.ArgumentCaptor<String> comment = org.mockito.ArgumentCaptor.forClass(String.class);
+        verify(issueRepository).addComment(eq(21L), eq("runtime"), comment.capture());
+        assertTrue(comment.getValue().contains("最多的一组有 2 条"), comment.getValue());
+        assertTrue(comment.getValue().contains("没有找到「验收对照」"), "演示执行器的方案里没有验收对照：如实提醒");
+        assertTrue(comment.getValue().contains("确认前请对照 issue 的期望 / 验收逐条核对"));
     }
 
     @Test
@@ -221,17 +265,262 @@ class HiSiChainEngineTest {
     }
 
     @Test
-    @DisplayName("追问 → 同链回答后再等（stage 保持 GATE + question 落现场）")
-    void questionStaysAtGate() {
+    @DisplayName("追问 → 专门答复并以评论发出，然后回到人工门继续等（不重发方案）")
+    void questionGetsAnsweredThenWaitsAtGate() {
         when(issueRepository.findById(4L)).thenReturn(Optional.of(issue(4L, "性能问题")));
         RuntimeRepository.TaskRow first = claimAndRun(4L);
         runTask(first.id());
+        Long postedAt = chainStateRepository.findByIssue(4L).orElseThrow().gatePostedAt();
 
         gateService.onGateReply(4L, "追问：回滚窗口多长？");
+        assertEquals(HiSiChainEngine.STAGE_ANSWER, chainStateRepository.findByIssue(4L).orElseThrow().stage());
+        assertEquals(1, runtimeRepository.listQueued().size());
+
+        RuntimeRepository.TaskRow follow = runtimeRepository.listQueued().get(0);
+        RuntimeProtocolService.RegisterResult rt = protocolService.register("root", "platform-builtin-5", "7.0.0");
+        protocolService.claim(rt.runtimeId()).orElseThrow();
+        protocolService.start(follow.id(), runtimeRepository.findTaskById(follow.id()).orElseThrow().dispatchedAt(), rt.runtimeId());
+        runTask(follow.id());
+
+        assertEquals(RuntimeRepository.STATUS_SUCCEEDED, taskStatus(follow.id()));
+        verify(issueRepository, times(2)).addComment(eq(4L), eq("runtime"), anyString());
+        verify(issueRepository).addComment(eq(4L), eq("runtime"),
+                org.mockito.ArgumentMatchers.contains("追问答复"));
         ChainStateRepository.ChainState state = chainStateRepository.findByIssue(4L).orElseThrow();
         assertEquals(HiSiChainEngine.STAGE_GATE, state.stage());
-        assertTrue(state.stateJson().contains("回滚窗口"));
-        assertEquals(1, runtimeRepository.listQueued().size());
+        assertTrue(!state.stateJson().contains("question"), "追问已答，现场里不再挂着问题");
+        assertEquals(postedAt, state.gatePostedAt(), "回到人工门不重置等待计时");
+    }
+
+    @Test
+    @DisplayName("改不了代码的执行器：带上 issue 描述和评论，不进开发/测试，如实说明未交付，issue 不置待验收")
+    void toollessExecutorDoesNotFakeDelivery() {
+        ToollessStub stub = new ToollessStub();
+        HiSiChainEngine toolless = engineWith(stub);
+        when(issueRepository.findById(9L)).thenReturn(Optional.of(new TeamIssue(9L, 9, "p1", "task",
+                "README 补 --help 说明", "现象：README 里没写 --help", "todo", "medium",
+                null, null, "alice", null, null, null, null, null, 1, 1L, 1L, List.of())));
+        when(issueRepository.listComments(9L)).thenReturn(List.of(
+                new IssueRepository.Comment(1L, 9L, "zhaolei", "确认 A", 1, null, 1L)));
+        RuntimeRepository.TaskRow first = claimAndRun(9L);
+        runTask(first.id());
+        gateService.onGateReply(9L, "确认 A");
+
+        RuntimeRepository.TaskRow follow = runtimeRepository.listQueued().get(0);
+        RuntimeProtocolService.RegisterResult rt = protocolService.register("root", "platform-builtin-6", "7.0.0");
+        protocolService.claim(rt.runtimeId()).orElseThrow();
+        protocolService.start(follow.id(), runtimeRepository.findTaskById(follow.id()).orElseThrow().dispatchedAt(), rt.runtimeId());
+        toolless.run(runtimeRepository.findTaskById(follow.id()).orElseThrow());
+
+        RuntimeRepository.TaskRow done = runtimeRepository.findTaskById(follow.id()).orElseThrow();
+        assertEquals(RuntimeRepository.STATUS_FAILED, done.status());
+        assertTrue(String.valueOf(done.failureReason()).contains("未产生可验收的改动"));
+        verify(issueTransitionService, never()).applyStatus(any(), any(), any(), any());
+        verify(issueRepository).addComment(eq(9L), eq("runtime"),
+                org.mockito.ArgumentMatchers.contains("没有产生可验收的改动"));
+        verify(issueRepository, never()).addComment(eq(9L), eq("runtime"),
+                org.mockito.ArgumentMatchers.contains("交付完成"));
+        List<RuntimeRepository.MessageRow> messages = runtimeRepository.listMessages(follow.id());
+        assertTrue(messages.stream().noneMatch(m -> "dev".equals(m.type()) || "test".equals(m.type())),
+                "改不了代码就不该有开发/测试两步");
+        assertTrue(messages.stream().anyMatch(m -> "deliver_blocked".equals(m.type())));
+        assertTrue(chainStateRepository.findByIssue(9L).isEmpty(), "现场清空，之后可以重跑");
+        // 执行器拿到的是带上下文的问题，不只是一个标题
+        assertEquals("现象：README 里没写 --help", stub.last.description());
+        assertTrue(stub.last.comments().contains("zhaolei：确认 A"), "人工门的回复要带给执行器");
+    }
+
+    @Test
+    @DisplayName("开发重试超限后重新派发：轮数重新给满，带着上一次的失败原因接着做，能走到交付")
+    void redispatchAfterRetryExhaustionGetsFreshRounds() {
+        FlakyDevStub stub = new FlakyDevStub(5);
+        HiSiChainEngine flaky = engineWith(stub);
+        when(issueRepository.findById(12L)).thenReturn(Optional.of(issue(12L, "重试超限")));
+        RuntimeRepository.TaskRow first = claimAndRun(12L);
+        flaky.run(first);
+        gateService.onGateReply(12L, "确认 A");
+        RuntimeRepository.TaskRow exhausted = startByRuntime(runtimeRepository.listQueued().get(0), "platform-builtin-12");
+        flaky.run(exhausted);
+
+        assertEquals(RuntimeRepository.STATUS_FAILED, taskStatus(exhausted.id()));
+        assertEquals(3, stub.devAttempts, "这一轮里开发试了 3 次就不再试了");
+        assertTrue(chainStateRepository.findByIssue(12L).isPresent(), "现场留在开发机位");
+
+        // 重新派发（比如决策人点了「重试」）：这时候开发已经能做过了
+        stub.failuresLeft = 0;
+        RuntimeRepository.TaskRow retried =
+                startByRuntime(runtimeRepository.createTask(9L, 12L, exhausted.id()), "platform-builtin-12b");
+        flaky.run(retried);
+
+        assertEquals(RuntimeRepository.STATUS_SUCCEEDED, taskStatus(retried.id()));
+        assertEquals(4, stub.devAttempts, "重新派发后只再做了一次开发，没有把 3 次机会当成用完了");
+        assertEquals("FAILED: 编译不过", stub.feedbacks.get(stub.feedbacks.size() - 1), "带着上一次的失败原因接着做");
+        assertTrue(chainStateRepository.findByIssue(12L).isEmpty(), "交付后现场清空");
+        verify(issueRepository).addComment(eq(12L), eq("runtime"), org.mockito.ArgumentMatchers.contains("交付完成"));
+    }
+
+    /** 开发先连着失败、之后再恢复的执行器替身：记下每次开发拿到的上一轮失败原因。 */
+    private static final class FlakyDevStub implements ChainExecutor {
+        private int failuresLeft;
+        int devAttempts;
+        final List<String> feedbacks = new java.util.ArrayList<>();
+
+        FlakyDevStub(int failures) {
+            this.failuresLeft = failures;
+        }
+
+        @Override
+        public String produce(String stage, ChainContext ctx) {
+            if (!"dev".equals(stage)) {
+                return "产物（" + stage + "）";
+            }
+            devAttempts += 1;
+            feedbacks.add(String.valueOf(ctx.state().get("feedback")));
+            return failuresLeft-- > 0 ? "FAILED: 编译不过" : "开发完成";
+        }
+
+        @Override
+        public Delivery deliver(ChainContext ctx) {
+            return new Delivery("fix/issue-12", "main", "abc12345", List.of("src/a.js"), "", "回归通过", false, "未推送", null, null);
+        }
+
+        @Override
+        public String name() {
+            return "flaky";
+        }
+
+        @Override
+        public boolean canModifyCode() {
+            return true;
+        }
+    }
+
+    /** 真执行器的替身：和 PiChainExecutor 一样只能产出文字、改不了代码；记下最后一次拿到的上下文。 */
+    private static final class ToollessStub implements ChainExecutor {
+        private ChainContext last;
+
+        @Override
+        public String produce(String stage, ChainContext ctx) {
+            last = ctx;
+            return "文本产物（" + stage + "）";
+        }
+
+        @Override
+        public String name() {
+            return "stub";
+        }
+    }
+
+    /** 带工具的执行器替身：能改代码，交付时给出一份交付物；开发那步可以指定答话；记下最后一次拿到的上下文。 */
+    private static class TooledStub implements ChainExecutor {
+        private ChainContext last;
+        private final Delivery delivery;
+        private final String devAnswer;
+
+        TooledStub(Delivery delivery, String devAnswer) {
+            this.delivery = delivery;
+            this.devAnswer = devAnswer;
+        }
+
+        @Override
+        public String produce(String stage, ChainContext ctx) {
+            last = ctx;
+            ctx.report("进度（" + stage + "）");
+            return "dev".equals(stage) ? devAnswer : "带工具的产物（" + stage + "）";
+        }
+
+        @Override
+        public Delivery deliver(ChainContext ctx) {
+            return delivery;
+        }
+
+        @Override
+        public String name() {
+            return "stub（带工具）";
+        }
+
+        @Override
+        public boolean canModifyCode() {
+            return true;
+        }
+    }
+
+    @Test
+    @DisplayName("带工具的执行器：拿到项目登记的代码目录；交付评论里有分支、提交号、改动文件和回归结果，issue 置待验收")
+    void tooledExecutorDeliversWithEvidence() {
+        TooledStub stub = new TooledStub(new ChainExecutor.Delivery("fix/issue-10", "main", "abc1234567",
+                List.of("src/merge.js", "src/merge.test.js"), "C:/wt/fix/issue-10", "运行 2 个测试类，用例 12 条，失败 0，错误 0",
+                false, "未推送（推送开关关闭）", null, null), "开发完成");
+        when(projectRepository.findById("p1")).thenReturn(Optional.of(new Project("p1", "周报助手", null,
+                "C:/code/weekly", "main", "root", 1L, 1L, "TEAM")));
+        HiSiChainEngine tooled = engineWith(stub);
+        when(issueRepository.findById(10L)).thenReturn(Optional.of(issue(10L, "周报被覆盖")));
+        RuntimeRepository.TaskRow first = claimAndRun(10L);
+        tooled.run(first);
+        gateService.onGateReply(10L, "确认 A");
+
+        RuntimeRepository.TaskRow follow = startByRuntime(runtimeRepository.listQueued().get(0), "platform-builtin-10");
+        tooled.run(follow);
+
+        assertEquals(RuntimeRepository.STATUS_SUCCEEDED, taskStatus(follow.id()));
+        assertEquals("C:/code/weekly", stub.last.codeRoot(), "项目登记的代码目录要带给执行器");
+        assertEquals("#10", stub.last.state().get("issueRef"));
+        verify(issueTransitionService).applyStatus(10L, "in_review", "runtime", null);
+        for (String expected : List.of("交付完成", "fix/issue-10", "abc12345", "src/merge.js", "用例 12 条")) {
+            verify(issueRepository).addComment(eq(10L), eq("runtime"), org.mockito.ArgumentMatchers.contains(expected));
+        }
+        List<RuntimeRepository.MessageRow> messages = runtimeRepository.listMessages(follow.id());
+        assertTrue(messages.stream().anyMatch(m -> "progress".equals(m.type())), "执行器报的进度写进转录");
+        assertTrue(messages.stream().anyMatch(m -> "dev".equals(m.type())) && messages.stream().anyMatch(m -> "test".equals(m.type())));
+        assertTrue(chainStateRepository.findByIssue(10L).isEmpty(), "交付后现场清空");
+    }
+
+    @Test
+    @DisplayName("带工具但做不了（比如项目没登记代码目录）：不重试，如实说明原因，不置待验收")
+    void blockedDevelopmentIsReportedWithoutRetries() {
+        TooledStub stub = new TooledStub(new ChainExecutor.Delivery("fix/issue-11", "main", "abc", List.of("a.js"), "C:/wt",
+                "用例 3 条", false, "", null, null), "BLOCKED: 项目没有登记可用的代码目录");
+        HiSiChainEngine tooled = engineWith(stub);
+        when(issueRepository.findById(11L)).thenReturn(Optional.of(issue(11L, "空指针")));
+        RuntimeRepository.TaskRow first = claimAndRun(11L);
+        tooled.run(first);
+        gateService.onGateReply(11L, "确认 A");
+
+        RuntimeRepository.TaskRow follow = startByRuntime(runtimeRepository.listQueued().get(0), "platform-builtin-11");
+        tooled.run(follow);
+
+        RuntimeRepository.TaskRow done = runtimeRepository.findTaskById(follow.id()).orElseThrow();
+        assertEquals(RuntimeRepository.STATUS_FAILED, done.status());
+        assertTrue(String.valueOf(done.failureReason()).contains("项目没有登记可用的代码目录"), "原因是执行器说的那个");
+        List<RuntimeRepository.MessageRow> messages = runtimeRepository.listMessages(follow.id());
+        assertEquals(1, messages.stream().filter(m -> "dev_blocked".equals(m.type())).count(), "做不了只记一条「开发做不了」");
+        assertTrue(messages.stream().noneMatch(m -> "dev_retry".equals(m.type()) || "test".equals(m.type())),
+                "做不了就不该带着反馈重试，也不进回归");
+        verify(issueTransitionService, never()).applyStatus(any(), any(), any(), any());
+        verify(issueRepository, never()).addComment(eq(11L), eq("runtime"),
+                org.mockito.ArgumentMatchers.contains("交付完成"));
+    }
+
+    @Test
+    @DisplayName("决策人取消：任务按已取消收尾，现场保留在当前机位，不交付")
+    void cancelRequestStopsTheChain() {
+        when(issueRepository.findById(6L)).thenReturn(Optional.of(issue(6L, "取消我")));
+        RuntimeRepository.TaskRow first = claimAndRun(6L);
+        runTask(first.id());
+        gateService.onGateReply(6L, "确认 A");
+
+        RuntimeRepository.TaskRow follow = runtimeRepository.listQueued().get(0);
+        RuntimeRepository.TaskRow started = startByRuntime(follow, "platform-builtin-12");
+        runtimeRepository.requestCancel(started.id());
+        runTask(started.id());
+
+        assertEquals(RuntimeRepository.STATUS_CANCELLED, taskStatus(started.id()));
+        verify(issueRepository).addComment(eq(6L), eq("runtime"), org.mockito.ArgumentMatchers.contains("任务已取消"));
+        verify(issueRepository, never()).addComment(eq(6L), eq("runtime"),
+                org.mockito.ArgumentMatchers.contains("交付完成"));
+        verify(issueTransitionService, never()).applyStatus(any(), any(), any(), any());
+        assertEquals(HiSiChainEngine.STAGE_SPEC, chainStateRepository.findByIssue(6L).orElseThrow().stage(),
+                "现场保留，重新派发时从这里继续");
     }
 
     @Test
@@ -329,6 +618,6 @@ class HiSiChainEngineTest {
         verify(codeHubClient).createBranch("p1", "fix/issue-7", null);
         verify(codeHubClient).createMergeRequest(eq("p1"), eq("fix/issue-7"), isNull(), anyString());
         verify(issueRepository).addComment(eq(7L), eq("runtime"),
-                org.mockito.ArgumentMatchers.contains("MR #42"));
+                org.mockito.ArgumentMatchers.contains("合并请求 #42"));
     }
 }

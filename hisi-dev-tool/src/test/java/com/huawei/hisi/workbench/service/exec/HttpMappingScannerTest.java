@@ -63,7 +63,9 @@ class HttpMappingScannerTest {
         List<String> mappings = HttpMappingScanner.scanFile(CONTROLLER);
 
         assertTrue(HttpMappingScanner.matches(mappings, "GET", "/users/{userId}"));
-        assertFalse(HttpMappingScanner.matches(mappings, "GET", "/users/1"), "具体值不是模板形状：用例要写 {id}");
+        // 2026-12-17 真机：模型把模板写成具体值（/users/1）时同样命中——路由形状一致即可，
+        // 具体值由 E2E 直接执行；路径真不存在会 404 如实失败
+        assertTrue(HttpMappingScanner.matches(mappings, "GET", "/users/1"), "具体值对上路径变量段也算命中（模型常把 {id} 写成 1）");
         assertFalse(HttpMappingScanner.matches(mappings, "POST", "/users/{id}"), "方法不同不算命中");
         assertFalse(HttpMappingScanner.matches(mappings, "GET", "/users/{id}/orders"), "段数不同不算命中");
         assertFalse(HttpMappingScanner.matches(mappings, "GET", "/orders/{id}"));

@@ -42,6 +42,20 @@ public class RamChatOrchestrator {
     @Value("${ram.chat.timeout-seconds:300}")
     private long timeoutSeconds;
 
+    /** 输出增量落库的合并粒度：攒够这么多字、或隔这么久，才写一条。WebSocket 仍然逐条推。 */
+    @Value("${ram.chat.delta-flush-chars:300}")
+    private long deltaFlushChars = 300;
+
+    @Value("${ram.chat.delta-flush-millis:1000}")
+    private long deltaFlushMillis = 1000;
+
+    /** 时钟（纳秒）；测试里换成可控的。 */
+    java.util.function.LongSupplier nanoClock = System::nanoTime;
+
+    /** 进行中的对话轮次的增量攒批器，按会话。 */
+    private final java.util.concurrent.ConcurrentMap<Long, DeltaBatcher> batchers =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
     private final ExecutorService asyncExecutor = Executors.newFixedThreadPool(4, r -> {
         Thread t = new Thread(r, "ram-chat-turn");
         t.setDaemon(true);
@@ -88,6 +102,11 @@ public class RamChatOrchestrator {
      */
     public void injectAndContinue(long sessionId, String userContent, List<String> projectPaths) {
         log.info("[RamChatOrchestrator] inject sessionId={} contentLen={}", sessionId, userContent == null ? 0 : userContent.length());
+        // 打断之前，把这一轮攒下还没落库的增量写掉并封住，保证增量事件都排在 TURN_INTERRUPTED 之前
+        DeltaBatcher batcher = batchers.get(sessionId);
+        if (batcher != null) {
+            batcher.sealAndFlush();
+        }
         var interrupted = turnRegistry.interrupt(sessionId);
         if (interrupted.isPresent()) {
             TurnRegistry.InterruptResult r = interrupted.get();
@@ -164,47 +183,57 @@ public class RamChatOrchestrator {
             };
             turnRegistry.register(sessionId, new TurnRegistry.ActiveTurn(
                     turnId, sessionId, proxyDisposable, partialTextBuf, Instant.now(), null));
+            DeltaBatcher batcher = new DeltaBatcher(sessionId, turnId, partialTextBuf);
+            batchers.put(sessionId, batcher);
+            try {
+                ReActSession.Result result = CompletableFuture.supplyAsync(() -> reactSession.run(
+                                AgentRegistry.agent("ram-chat").orElseThrow(),
+                                "ram-chat-" + turnId.substring(0, 12),
+                                workdir(projectPaths),
+                                ctx.systemPrompt(),
+                                ctx.userPrompt(),
+                                event -> forwardChatEvent(event, batcher),
+                                () -> !isActive(sessionId, turnId)),
+                        asyncExecutor)
+                        .orTimeout(timeoutSeconds, TimeUnit.SECONDS)
+                        .join();
 
-            ReActSession.Result result = CompletableFuture.supplyAsync(() -> reactSession.run(
-                            AgentRegistry.agent("ram-chat").orElseThrow(),
-                            "ram-chat-" + turnId.substring(0, 12),
-                            workdir(projectPaths),
-                            ctx.systemPrompt(),
-                            ctx.userPrompt(),
-                            event -> forwardChatEvent(event, sessionId, turnId, partialTextBuf),
-                            () -> !isActive(sessionId, turnId)),
-                    asyncExecutor)
-                    .orTimeout(timeoutSeconds, TimeUnit.SECONDS)
-                    .join();
+                String finalText = result.text() == null ? "" : result.text();
+                String summary = summarize(finalText);
 
-            String finalText = result.text() == null ? "" : result.text();
-            String summary = summarize(finalText);
+                // 收尾：这一轮攒下的增量先落库，检查点排在它们后面
+                batcher.flush();
 
-            if (isActive(sessionId, turnId)) {
-                AgentEvent ckptEv = appendEvent(sessionId, EventType.CHECKPOINT, Map.of(
-                        "turnId", turnId,
-                        "summary", summary,
-                        "finalText", finalText,
-                        "reasoningSteps", List.of()
-                ), "ckpt-" + turnId);
+                if (isActive(sessionId, turnId)) {
+                    AgentEvent ckptEv = appendEvent(sessionId, EventType.CHECKPOINT, Map.of(
+                            "turnId", turnId,
+                            "summary", summary,
+                            "finalText", finalText,
+                            "reasoningSteps", List.of()
+                    ), "ckpt-" + turnId);
 
-                wsHandler.pushEvent(sessionId, wsEvent(ckptEv, sessionId, Map.of(
-                        "type", "checkpoint",
-                        "turnId", turnId,
-                        "summary", summary,
-                        "finalText", finalText
-                )));
+                    wsHandler.pushEvent(sessionId, wsEvent(ckptEv, sessionId, Map.of(
+                            "type", "checkpoint",
+                            "turnId", turnId,
+                            "summary", summary,
+                            "finalText", finalText
+                    )));
 
-                log.info("[RamChatOrchestrator] done turnId={} finalText.len={}",
-                        turnId, finalText.length());
-            } else {
-                log.info("[RamChatOrchestrator] skip checkpoint for interrupted turnId={} finalText.len={}",
-                        turnId, finalText.length());
+                    log.info("[RamChatOrchestrator] done turnId={} finalText.len={}",
+                            turnId, finalText.length());
+                } else {
+                    log.info("[RamChatOrchestrator] skip checkpoint for interrupted turnId={} finalText.len={}",
+                            turnId, finalText.length());
+                }
+
+                turnRegistry.complete(sessionId, turnId);
+
+                return new TurnResult(turnId, "DONE", finalText, List.of(), result.note());
+            } finally {
+                // 出错收尾时也把攒下的增量写掉，错误事件排在它们后面（正常收尾时这里已经没有攒下的）
+                batcher.flush();
+                batchers.remove(sessionId, batcher);
             }
-
-            turnRegistry.complete(sessionId, turnId);
-
-            return new TurnResult(turnId, "DONE", finalText, List.of(), result.note());
         } catch (Exception e) {
             log.error("[RamChatOrchestrator] failed turnId={}: {}", turnId, e.getMessage(), e);
             turnRegistry.complete(sessionId, turnId);
@@ -224,9 +253,12 @@ public class RamChatOrchestrator {
 
     /**
      * pi 事件 → 前端熟悉的 WebSocket 事件（增量、工具调用与结果）。
+     * 增量逐条推给前端，落库走 {@link DeltaBatcher} 合并。
      * 中断后的迟到事件一律丢弃，与旧实现一致（TURN_INTERRUPTED 已封住这一轮）。
      */
-    private void forwardChatEvent(Map<String, Object> event, long sessionId, String turnId, StringBuilder partialTextBuf) {
+    private void forwardChatEvent(Map<String, Object> event, DeltaBatcher batcher) {
+        long sessionId = batcher.sessionId;
+        String turnId = batcher.turnId;
         String type = String.valueOf(event.getOrDefault("type", ""));
         if ("message_update".equals(type)) {
             if (!(event.get("assistantMessageEvent") instanceof Map<?, ?> update)
@@ -239,12 +271,11 @@ public class RamChatOrchestrator {
                 return;
             }
             String delta = String.valueOf(update.get("delta"));
-            synchronized (partialTextBuf) {
-                partialTextBuf.append(delta);
+            if (!batcher.add(delta)) {
+                return;
             }
-            AgentEvent deltaEv = appendEvent(sessionId, EventType.ASSISTANT_DELTA, Map.of(
-                    "turnId", turnId, "delta", delta), "delta-" + turnId + "-" + System.nanoTime());
-            wsHandler.pushEvent(sessionId, wsEvent(deltaEv, sessionId, Map.of(
+            // WebSocket 照旧逐条推；这条 WS 事件不对应一条已落库的事件，所以没有 eventId / seq（前端有兜底）
+            wsHandler.pushEvent(sessionId, wsEvent(null, sessionId, Map.of(
                     "type", "assistant_delta", "turnId", turnId, "delta", delta)));
         } else if ("tool_execution_start".equals(type)) {
             if (!isActive(sessionId, turnId)) {
@@ -269,6 +300,80 @@ public class RamChatOrchestrator {
             wsHandler.pushEvent(sessionId, wsEvent(resultEv, sessionId, Map.of(
                     "type", "tool_result", "turnId", turnId, "toolName", toolName,
                     "result", resultContent)));
+        }
+    }
+
+    /**
+     * 输出增量的落库合并。2026-12-14 真机实测：一次回答的每个增量都写一条记录，一轮下来几千条。
+     * 现在 WebSocket 仍然逐条推；落库攒够 {@code ram.chat.delta-flush-chars} 个字、或自这一批开始过了
+     * {@code ram.chat.delta-flush-millis} 毫秒，才写一条 {@code ASSISTANT_DELTA{turnId, delta}}。
+     * 事件类型与载荷都不变，几条拼起来仍是全文；一轮结束前把剩下的写掉。
+     */
+    final class DeltaBatcher {
+        private final long sessionId;
+        private final String turnId;
+        private final StringBuilder partialTextBuf;
+        private final StringBuilder pending = new StringBuilder();
+        /** 这一批第一个增量到来的时刻（纳秒）。 */
+        private long batchStartedAt;
+        private boolean sealed;
+
+        DeltaBatcher(long sessionId, String turnId, StringBuilder partialTextBuf) {
+            this.sessionId = sessionId;
+            this.turnId = turnId;
+            this.partialTextBuf = partialTextBuf;
+        }
+
+        /**
+         * 记一个增量；够长或隔够久就落一批。
+         *
+         * @return 这个增量有没有被收下（已经封住——正在被打断——的不收）
+         */
+        boolean add(String delta) {
+            boolean due;
+            synchronized (this) {
+                if (sealed) {
+                    return false;
+                }
+                synchronized (partialTextBuf) {
+                    partialTextBuf.append(delta);
+                }
+                long now = nanoClock.getAsLong();
+                if (pending.length() == 0) {
+                    batchStartedAt = now;
+                }
+                pending.append(delta);
+                due = pending.length() >= deltaFlushChars
+                        || now - batchStartedAt >= TimeUnit.MILLISECONDS.toNanos(deltaFlushMillis);
+            }
+            if (due) {
+                flush();
+            }
+            return true;
+        }
+
+        /** 把攒下的增量写成一条事件；这一轮已经不活动（被打断、已结束）时丢掉。 */
+        void flush() {
+            String text;
+            synchronized (this) {
+                if (pending.length() == 0) {
+                    return;
+                }
+                text = pending.toString();
+                pending.setLength(0);
+            }
+            if (isActive(sessionId, turnId)) {
+                appendEvent(sessionId, EventType.ASSISTANT_DELTA, Map.of("turnId", turnId, "delta", text),
+                        "delta-" + turnId + "-" + System.nanoTime());
+            }
+        }
+
+        /** 被打断之前调用：把攒下的增量落库并封住，之后这一轮不再写增量事件。 */
+        void sealAndFlush() {
+            synchronized (this) {
+                sealed = true;
+            }
+            flush();
         }
     }
 

@@ -65,6 +65,8 @@ public class ProjectOverviewLlmClient {
             7. 推荐部分指导如何解决问题或深入理解
             8. markdown_report 包含完整报告，结构清晰，直接回答用户问题
             9. **绝对禁止**在 JSON 之外添加任何文本——只输出纯 JSON
+            10. 提示词里给了「确定性扫描结果（以此为准）」：包体量、文件行数、哪些控制器直接持有仓库或驱动、图谱新鲜度，
+                这些数字直接引用，不要按图谱检索结果另估；「最该治理的包」按扫描出的体量和控制器依赖来排
             """;
 
     private final AgentLlmClient llm;
@@ -183,6 +185,12 @@ public class ProjectOverviewLlmClient {
      * If question is provided, the report is customized to answer the question.
      */
     public Map<String, Object> generate(ProjectOverviewNode.ProjectOverviewContext context, String projectPath, String question) {
+        return generate(context, projectPath, question, Map.of());
+    }
+
+    /** 带节点输入（F6）：有驳回意见时写进提示词，要求逐条回应。 */
+    public Map<String, Object> generate(ProjectOverviewNode.ProjectOverviewContext context, String projectPath,
+                                        String question, Map<String, Object> nodeInput) {
         log.info("[RAM][ProjectOverviewLlmClient] generate for projectPath={} question={}", projectPath, question);
 
         if (!llm.isAvailable()) {
@@ -190,7 +198,7 @@ public class ProjectOverviewLlmClient {
             return minimalOutput(context, question);
         }
 
-        String userPrompt = buildUserPrompt(context, projectPath, question);
+        String userPrompt = buildUserPrompt(context, projectPath, question, nodeInput);
 
         try {
             Map<String, Object> raw = llm.completeJson(SYSTEM_PROMPT, userPrompt, 4096);
@@ -206,9 +214,20 @@ public class ProjectOverviewLlmClient {
     }
 
     private String buildUserPrompt(ProjectOverviewNode.ProjectOverviewContext ctx, String projectPath, String question) {
+        return buildUserPrompt(ctx, projectPath, question, Map.of());
+    }
+
+    private String buildUserPrompt(ProjectOverviewNode.ProjectOverviewContext ctx, String projectPath,
+                                   String question, Map<String, Object> nodeInput) {
         StringBuilder sb = new StringBuilder();
 
         sb.append("## 项目路径\n").append(projectPath).append("\n\n");
+        sb.append(RejectionFeedback.promptBlock(RejectionFeedback.of(nodeInput)));
+
+        // 先给确定性事实：包体量、控制器依赖、图谱新鲜度都以此为准，图谱数据只用来补充调用关系
+        if (ctx.facts != null) {
+            sb.append(ProjectFactsScanner.promptBlock(ctx.facts, ctx.freshness)).append("\n");
+        }
 
         // User's question (if provided)
         if (question != null && !question.isBlank()) {
@@ -217,8 +236,13 @@ public class ProjectOverviewLlmClient {
         }
 
         sb.append("## 入口点数据\n");
-        sb.append("共 ").append(ctx.entryPoints.size()).append(" 个入口点：\n");
-        for (Entry e : ctx.entryPoints.stream().limit(20).toList()) {
+        List<Entry> entries = ctx.entryPoints == null ? List.of() : ctx.entryPoints;
+        sb.append("共 ").append(entries.size()).append(" 个入口点");
+        if (ctx.freshness != null && ctx.freshness.staleClasses() > 0) {
+            sb.append("（图谱里所属的类已不存在、被过滤掉的另有 ").append(ctx.freshness.staleClasses()).append(" 个）");
+        }
+        sb.append("：\n");
+        for (Entry e : entries.stream().limit(20).toList()) {
             sb.append("- ").append(e.type() != null ? e.type() : "UNKNOWN")
               .append(": ").append(e.className() != null ? e.className() : "?")
               .append("#").append(e.methodName() != null ? e.methodName() : "?").append("\n");
@@ -285,18 +309,66 @@ public class ProjectOverviewLlmClient {
 
     private Map<String, Object> minimalOutput(ProjectOverviewNode.ProjectOverviewContext ctx, String question) {
         Map<String, Object> out = new LinkedHashMap<>();
-        out.put("entry_points_summary", "共 " + (ctx.entryPoints != null ? ctx.entryPoints.size() : 0) + " 个入口点");
+        int entries = ctx.entryPoints != null ? ctx.entryPoints.size() : 0;
+        out.put("entry_points_summary", "共 " + entries + " 个入口点");
         out.put("core_call_chains", List.of());
-        out.put("modules_analysis", "请先生成知识图谱以获取详细模块分析");
+        boolean scanned = ctx.facts != null && !ctx.facts.isEmpty();
+        out.put("modules_analysis", scanned
+                ? "模型不可用：各包体量、最大的类见报告里的确定性扫描结果。"
+                : "请先生成知识图谱以获取详细模块分析");
         out.put("tech_stack", Map.of());
-        String fallbackReport = question != null && !question.isBlank()
-                ? "## 问题分析\n\n关于「" + question + "」的分析需要知识图谱数据，请先确保项目已生成知识图谱。"
-                : "## 项目现状分析\n\n数据不足，请先生成知识图谱。";
+        String fallbackReport;
+        if (scanned) {
+            // 模型不可用，但确定性扫描结果是现成的：直接写成报告，不拿「数据不足」糊弄
+            fallbackReport = deterministicReport(ctx, question);
+        } else if (question != null && !question.isBlank()) {
+            fallbackReport = "## 问题分析\n\n关于「" + question + "」的分析需要知识图谱数据，请先确保项目已生成知识图谱。";
+        } else {
+            fallbackReport = "## 项目现状分析\n\n数据不足，请先生成知识图谱。";
+        }
         out.put("recommendations", List.of(
                 Map.of("topic", "生成知识图谱", "detail", "运行知识图谱生成以获取完整项目分析")
         ));
         out.put("markdown_report", fallbackReport);
         return out;
+    }
+
+    /** 模型不可用时的报告：把确定性扫描结果排成表。 */
+    private String deterministicReport(ProjectOverviewNode.ProjectOverviewContext ctx, String question) {
+        ProjectFactsScanner.ProjectFacts facts = ctx.facts;
+        StringBuilder md = new StringBuilder("## 项目现状（确定性扫描，模型不可用）\n\n");
+        if (question != null && !question.isBlank()) {
+            md.append("用户问题「").append(question).append("」需要模型结合图谱数据回答，本次没有生成。\n\n");
+        }
+        md.append("主源码 ").append(facts.sourceFiles()).append(" 个文件（Kotlin ").append(facts.kotlinFiles())
+                .append(" 个），共 ").append(facts.sourceLines()).append(" 行。\n\n");
+        md.append("### 直接持有仓库 / Mapper / EntityManager / 数据库驱动的控制器（")
+                .append(facts.controllersHoldingInfra().size()).append(" 个）\n\n");
+        if (facts.controllersHoldingInfra().isEmpty()) {
+            md.append("无。\n\n");
+        } else {
+            md.append("| 控制器 | 持有 |\n|---|---|\n");
+            for (ProjectFactsScanner.InfraHolder h : facts.controllersHoldingInfra()) {
+                md.append("| `").append(h.className()).append("` | ").append(String.join("、", h.holds())).append(" |\n");
+            }
+            md.append("\n");
+        }
+        md.append("### 各包体量（按行数从多到少，只算包内直接的文件）\n\n");
+        md.append("| 模块 | 包 | 文件 | 行数 |\n|---|---|---|---|\n");
+        for (ProjectFactsScanner.PackageStat p : facts.packages()) {
+            md.append("| ").append(p.module()).append(" | `").append(p.pkg()).append("` | ")
+                    .append(p.files()).append(" | ").append(p.lines()).append(" |\n");
+        }
+        md.append("\n### 最大的类\n\n");
+        if (facts.largestClasses().isEmpty()) {
+            md.append("没有超过 ").append(ProjectFactsScanner.LARGE_CLASS_MIN_LINES).append(" 行的类。\n");
+        } else {
+            md.append("| 类 | 文件 | 行数 |\n|---|---|---|\n");
+            for (ProjectFactsScanner.ClassStat c : facts.largestClasses()) {
+                md.append("| `").append(c.className()).append("` | ").append(c.file()).append(" | ").append(c.lines()).append(" |\n");
+            }
+        }
+        return md.toString();
     }
 
     @SuppressWarnings("unchecked")

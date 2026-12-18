@@ -35,7 +35,17 @@ public class ArchReportMarkdownExporter {
         sb.append("- **生成时间**: ").append(report.getOrDefault("generatedAt", "")).append('\n');
         sb.append("- **项目范围**: ").append(String.join(", ", (List<String>) report.getOrDefault("projectPaths", List.of()))).append("\n\n");
 
-        appendDeductions(sb, (List<Map<String, Object>>) report.getOrDefault("deductions", List.of()));
+        // 报告开头（F11 / F15）：图谱新鲜度、已过滤的过期条目、分层违规 / 循环依赖 / 超大类的计数与举例
+        Object header = report.get("reportHeader");
+        if (header instanceof List<?> lines && !lines.isEmpty()) {
+            for (Object line : lines) {
+                sb.append("> ").append(line).append('\n');
+            }
+            sb.append('\n');
+        }
+
+        appendDeductions(sb, (List<Map<String, Object>>) report.getOrDefault("deductions", List.of()),
+                (Map<String, Object>) report.get("categoryDeductions"));
         appendIssues(sb, (List<Map<String, Object>>) report.getOrDefault("issues", List.of()));
 
         Map<String, Object> chapters = (Map<String, Object>) report.getOrDefault("chapters", Map.of());
@@ -47,8 +57,9 @@ public class ArchReportMarkdownExporter {
         return sb.toString();
     }
 
-    /** 扣分汇总：按严重度计数并折算原始扣分，让读者看清健康分构成。 */
-    private void appendDeductions(StringBuilder sb, List<Map<String, Object>> deductions) {
+    /** 扣分汇总：按严重度计数并折算原始扣分，让读者看清健康分构成；再列出源码扫出的三项各自的条数与扣分。 */
+    private void appendDeductions(StringBuilder sb, List<Map<String, Object>> deductions,
+                                  Map<String, Object> categoryDeductions) {
         if (deductions.isEmpty()) {
             return;
         }
@@ -74,7 +85,22 @@ public class ArchReportMarkdownExporter {
         sb.append("- LOW: ").append(low).append(" 项 × -").append(ArchDiagnosisScorer.POINTS_LOW)
             .append(" = -").append(low * ArchDiagnosisScorer.POINTS_LOW).append('\n');
         sb.append("- 原始扣分合计: -").append(raw).append("（每维度封顶 ").append(ArchDiagnosisScorer.DIMENSION_CAP)
-            .append(" 分后得出健康总分）\n\n");
+            .append(" 分后得出健康总分）\n");
+        appendCategory(sb, "分层违规", categoryDeductions, "layerViolations");
+        appendCategory(sb, "循环依赖（包级）", categoryDeductions, "packageCycles");
+        appendCategory(sb, "循环依赖（类级）", categoryDeductions, "classCycles");
+        appendCategory(sb, "超大类", categoryDeductions, "oversizedClasses");
+        sb.append('\n');
+    }
+
+    /** 「分层违规 N 处 / 循环依赖 N 组 / 超大类 N 个」各自的扣分；条数为 0 或旧快照没有这项时不输出。 */
+    private void appendCategory(StringBuilder sb, String label, Map<String, Object> categoryDeductions, String key) {
+        if (categoryDeductions == null || !(categoryDeductions.get(key) instanceof Map<?, ?> m)
+                || !(m.get("count") instanceof Number count) || count.intValue() == 0) {
+            return;
+        }
+        Object points = m.get("points");
+        sb.append("- ").append(label).append(": ").append(count).append(" 项，扣 -").append(points).append('\n');
     }
 
     private void appendIssues(StringBuilder sb, List<Map<String, Object>> issues) {
@@ -151,7 +177,19 @@ public class ArchReportMarkdownExporter {
         }
         appendGroupedTable(sb, "实现类外泄", new String[]{"实现类", "实现包", "接口类", "外部调用方数"}, leakRows, 1);
 
+        // F15：源码扫出来的包级循环依赖
+        List<Object[]> pkgCycleRows = new ArrayList<>();
+        for (Map<String, Object> it : itemsOf((Map<String, Object>) chapter.get("sourcePackageCycles"))) {
+            pkgCycleRows.add(new Object[]{String.join(" ⇄ ", stringsOf(it.get("nodes"))), it.get("edgeCount")});
+        }
+        appendTable(sb, "包级循环依赖（源码扫描）", new String[]{"包", "组内依赖条数"}, pkgCycleRows);
+
         appendSummary(sb, chapter, "dsm", "cycles", "layerViolations");
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<String> stringsOf(Object value) {
+        return value instanceof List<?> list ? (List<String>) list : List.of();
     }
 
     @SuppressWarnings("unchecked")
@@ -189,7 +227,37 @@ public class ArchReportMarkdownExporter {
             appendTable(sb, "枢纽类", new String[]{"类名", "扇入", "扇出"}, classHubRows);
         }
 
+        // F15：源码扫出来的三项
+        List<Object[]> layerRows = new ArrayList<>();
+        for (Map<String, Object> it : itemsOf((Map<String, Object>) chapter.get("controllerLayerViolations"))) {
+            layerRows.add(new Object[]{shortName(it.get("className")), it.get("packageName"), it.get("dependsOn"),
+                    it.get("kindLabel"), it.get("viaLabel"), it.get("member")});
+        }
+        appendTable(sb, "分层违规：控制器直接依赖仓库 / Mapper / EntityManager / JDBC 模板 / 驱动 / 数据源（源码扫描）",
+                new String[]{"控制器", "包", "依赖的类型", "类别", "出现位置", "成员"}, layerRows);
+
+        List<Object[]> oversizedRows = new ArrayList<>();
+        for (Map<String, Object> it : itemsOf((Map<String, Object>) chapter.get("oversizedClasses"))) {
+            oversizedRows.add(new Object[]{shortName(it.get("className")), it.get("packageName"), it.get("lines"),
+                    it.get("methodCount"), it.get("reasons") instanceof List<?> reasons ? String.join("；", reasons.stream().map(String::valueOf).toList()) : ""});
+        }
+        appendTable(sb, "超大类（行数 ≥ " + SourceArchitectureScanner.GOD_CLASS_MAX_LINES
+                        + " 或方法数 ≥ " + SourceArchitectureScanner.GOD_CLASS_MAX_METHODS + "，源码扫描）",
+                new String[]{"类名", "包", "行数", "方法数", "超限原因"}, oversizedRows);
+
+        List<Object[]> classCycleRows = new ArrayList<>();
+        for (Map<String, Object> it : itemsOf((Map<String, Object>) chapter.get("sourceClassCycles"))) {
+            classCycleRows.add(new Object[]{String.join(" ⇄ ", stringsOf(it.get("nodes"))), it.get("edgeCount")});
+        }
+        appendTable(sb, "类级循环依赖（源码扫描）", new String[]{"类", "组内依赖条数"}, classCycleRows);
+
         appendSummary(sb, chapter, "dependencies", "layerViolations");
+    }
+
+    private static String shortName(Object className) {
+        String s = className == null ? "" : String.valueOf(className);
+        int cut = Math.max(s.lastIndexOf('.'), s.lastIndexOf('$'));
+        return cut >= 0 ? s.substring(cut + 1) : s;
     }
 
     @SuppressWarnings("unchecked")

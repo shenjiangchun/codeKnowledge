@@ -91,4 +91,20 @@ public class WakeupRepository {
         int rows = jdbc.update("DELETE FROM team_wakeup WHERE id = ?", id);
         return rows > 0;
     }
+
+    /** 项目级的唤醒规则（F9「定时自动化」页聚合展示用）：规则 + 所属 issue 的序号与标题。 */
+    public record WakeupInProject(Wakeup wakeup, String issueIdentifier, String issueTitle) {}
+
+    public List<WakeupInProject> listByProject(String projectId) {
+        return jdbc.query("""
+                SELECT w.*, i.identifier AS issue_identifier, i.title AS issue_title
+                FROM team_wakeup w JOIN team_issue i ON i.id = w.issue_id
+                WHERE i.project_id = ?
+                ORDER BY w.active DESC, w.id
+                """, (rs, n) -> new WakeupInProject(
+                ROW_MAPPER.mapRow(rs, n),
+                rs.getString("issue_identifier"),
+                rs.getString("issue_title")),
+                projectId);
+    }
 }

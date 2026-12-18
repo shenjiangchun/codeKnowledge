@@ -24,9 +24,13 @@ import java.util.Map;
  *
  * <ul>
  *   <li>Each node's input is hashed via {@link InputsHasher}.</li>
- *   <li>If a prior {@code CHECKPOINT} event for the same {@code (sessionId, nodeName)}
- *       carries the same {@code inputsHash}, its cached output is reused and the
- *       node is reported as <em>skipped</em>.</li>
+ *   <li>If the node's <em>newest</em> prior {@code CHECKPOINT} event for the same
+ *       {@code (sessionId, nodeName)} carries the same {@code inputsHash}, its cached
+ *       output is reused and the node is reported as <em>skipped</em>. Superseded
+ *       checkpoints (rejected, edited-over, or stale because an upstream output
+ *       changed) are never reused, even when their hash happens to match. A version
+ *       produced under rejection feedback is recognised by hashing the input with
+ *       that same feedback, so approving the redone version keeps it.</li>
  *   <li>Otherwise the node is executed and a fresh {@code CHECKPOINT} event is
  *       appended.</li>
  *   <li>{@link ClarifyRequiredException} parks the session in
@@ -110,21 +114,23 @@ public class DagExecutor {
                         sessionId, node.name(), input.keySet());
             }
 
-            // Inject rejection feedback into input if the user rejected this node's
-            // prior output. This changes the inputsHash → forces cache miss → re-execute.
-            String feedback = findRejectionFeedback(sessionEvents, node.name());
-            if (feedback != null) {
+            // 驳回之后还没重做的：意见进输入 → 哈希变了 → 缓存必然不命中 → 重新执行
+            String pendingFeedback = findPendingRejectionFeedback(sessionEvents, node.name());
+            if (pendingFeedback != null) {
                 input = new LinkedHashMap<>(input);
-                input.put("hitl_feedback", feedback);
+                input.put("hitl_feedback", pendingFeedback);
                 log.info("[DagExecutor] sid={} node={} injecting rejection feedback",
                         sessionId, node.name());
             }
 
             String inputsHash = InputsHasher.hash(input);
 
-            // Skip cache lookup when bootstrap or force-rerun is active
+            // Skip cache lookup when bootstrap or force-rerun is active.
+            // 缓存只认这个节点「最新」的一份检查点（2026-12-15 修复）：以前是拿输入哈希去匹配任意一份旧检查点，
+            // 于是「驳回 → 重做 → 批准」之后，决策人批准的是重做版，这里却按原始输入的哈希捞回了被驳回的那一版，重做版被丢掉。
             Map<String, Object> cached = (isFirstRun || forceRerun) ? null
-                    : findCachedOutput(sessionEvents, node.name(), inputsHash);
+                    : findCurrentCheckpointOutput(sessionEvents, node.name(), inputsHash, input, pendingFeedback != null ? null
+                            : feedbackUnderLatestCheckpoint(sessionEvents, node.name()));
             if (cached != null) {
                 log.info("[DagExecutor] sid={} node={} CACHE HIT inputsHash={} cachedOutput.keys={}",
                         sessionId, node.name(), inputsHash, cached.keySet());
@@ -203,18 +209,36 @@ public class DagExecutor {
         return new ExecutionResult(sessionId, SessionStatus.DONE, executed, skipped, previousOutput);
     }
 
-    private Map<String, Object> findCachedOutput(List<AgentEvent> events,
-                                                 String nodeName,
-                                                 String inputsHash) {
+    /**
+     * 节点「最新」那份检查点的输出；哈希对不上（或这个节点还没有检查点）返回 null。
+     *
+     * <p>只看最新的一份：更早的检查点都是被取代的版本（被驳回、被编辑、因上游变化而过期），
+     * 哈希碰巧对上也不能用。</p>
+     *
+     * <p>{@code feedbackUsed} 是「做这份检查点时注入的驳回意见」。重做版的哈希是带着意见算的，
+     * 决策人批准之后这里拿到的是不带意见的原始输入，所以要再按带意见的输入算一次哈希来认它。</p>
+     */
+    private Map<String, Object> findCurrentCheckpointOutput(List<AgentEvent> events,
+                                                            String nodeName,
+                                                            String inputsHash,
+                                                            Map<String, Object> input,
+                                                            String feedbackUsed) {
         for (int i = events.size() - 1; i >= 0; i--) {
             AgentEvent ev = events.get(i);
             if (ev.getType() != EventType.CHECKPOINT) {
                 continue;
             }
             Map<String, Object> payload = parsePayload(ev.getPayload());
-            if (payload == null) continue;
-            if (!nodeName.equals(payload.get("nodeName"))) continue;
-            if (!inputsHash.equals(payload.get("inputsHash"))) continue;
+            if (payload == null || !nodeName.equals(payload.get("nodeName"))) continue;
+            boolean matches = inputsHash.equals(payload.get("inputsHash"));
+            if (!matches && feedbackUsed != null) {
+                Map<String, Object> withFeedback = new LinkedHashMap<>(input);
+                withFeedback.put("hitl_feedback", feedbackUsed);
+                matches = InputsHasher.hash(withFeedback).equals(payload.get("inputsHash"));
+            }
+            if (!matches) {
+                return null;
+            }
             Object out = payload.get("output");
             if (out instanceof Map<?, ?> m) {
                 Map<String, Object> result = new LinkedHashMap<>();
@@ -222,6 +246,58 @@ public class DagExecutor {
                 return result;
             }
             return Map.of();
+        }
+        return null;
+    }
+
+    /**
+     * 驳回之后还没重做的意见：这个节点最新一份检查点之后，最近一次人工门结论是「驳回」。
+     * 批准、编辑，或者之后又重做过了（有了新的检查点），都算没有待处理的驳回。
+     */
+    private String findPendingRejectionFeedback(List<AgentEvent> events, String nodeName) {
+        for (int i = events.size() - 1; i >= 0; i--) {
+            AgentEvent ev = events.get(i);
+            if (ev.getType() != EventType.HITL_RES && ev.getType() != EventType.CHECKPOINT) continue;
+            Map<String, Object> payload = parsePayload(ev.getPayload());
+            if (payload == null || !nodeName.equals(payload.get("nodeName"))) continue;
+            if (ev.getType() == EventType.CHECKPOINT) {
+                return null;
+            }
+            if ("reject".equals(payload.get("action"))) {
+                Object fb = payload.get("feedback");
+                // 无反馈的驳回也要改变输入哈希强制重跑，否则缓存命中=驳回被静默吞掉
+                return fb instanceof String s && !s.isBlank() ? s : "用户驳回了该输出但未说明原因";
+            }
+            return null; // approved or edit — no feedback injection
+        }
+        return null;
+    }
+
+    /**
+     * 节点最新一份检查点是在哪条驳回意见下做出来的；不是重做版返回 null。
+     * 只往回看到上一份「执行出来」的检查点为止；决策人编辑后覆盖上去的检查点（edited）沿用被编辑那一版的输入，跳过不停。
+     */
+    private String feedbackUnderLatestCheckpoint(List<AgentEvent> events, String nodeName) {
+        boolean seenCheckpoint = false;
+        for (int i = events.size() - 1; i >= 0; i--) {
+            AgentEvent ev = events.get(i);
+            if (ev.getType() != EventType.HITL_RES && ev.getType() != EventType.CHECKPOINT) continue;
+            Map<String, Object> payload = parsePayload(ev.getPayload());
+            if (payload == null || !nodeName.equals(payload.get("nodeName"))) continue;
+            if (ev.getType() == EventType.CHECKPOINT) {
+                if (Boolean.TRUE.equals(payload.get("edited"))) {
+                    continue;
+                }
+                if (seenCheckpoint) {
+                    return null;
+                }
+                seenCheckpoint = true;
+                continue;
+            }
+            if (seenCheckpoint && "reject".equals(payload.get("action"))) {
+                Object fb = payload.get("feedback");
+                return fb instanceof String s && !s.isBlank() ? s : "用户驳回了该输出但未说明原因";
+            }
         }
         return null;
     }
@@ -393,27 +469,6 @@ public class DagExecutor {
             }
         }
         return false;
-    }
-
-    /**
-     * If the user rejected a node's output, find the feedback string so it can
-     * be injected into the node's next execution input, changing the inputsHash
-     * and forcing a cache miss.
-     */
-    private String findRejectionFeedback(List<AgentEvent> events, String nodeName) {
-        for (int i = events.size() - 1; i >= 0; i--) {
-            AgentEvent ev = events.get(i);
-            if (ev.getType() != EventType.HITL_RES) continue;
-            Map<String, Object> payload = parsePayload(ev.getPayload());
-            if (payload == null || !nodeName.equals(payload.get("nodeName"))) continue;
-            if ("reject".equals(payload.get("action"))) {
-                Object fb = payload.get("feedback");
-                // 无反馈的驳回也要改变输入哈希强制重跑，否则缓存命中=驳回被静默吞掉
-                return fb instanceof String s && !s.isBlank() ? s : "用户驳回了该输出但未说明原因";
-            }
-            return null; // approved or edit — no feedback injection
-        }
-        return null;
     }
 
     private String toJson(Map<String, Object> payload) {

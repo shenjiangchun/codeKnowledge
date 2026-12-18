@@ -13,12 +13,18 @@ import java.io.*;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 /**
  * Settings Controller - provides REST API for reading/writing application.yml
  * Used by the Settings page in the frontend (both browser and Electron mode).
+ *
+ * <p>2026-12-15：读、写都仅管理员（拦截器）；返回给页面的配置里密钥值换成占位 {@value #MASK}，
+ * 页面原样带回时保存接口沿用文件里原来的值（2026-12-14 真机核实：以前任意登录成员都能读到配置文件原文）。</p>
  */
 @RestController
 @RequestMapping("/api/settings")
@@ -27,9 +33,11 @@ public class SettingsController {
     private static final Logger log = LoggerFactory.getLogger(SettingsController.class);
 
     private final ProxyConfig proxyConfig;
+    private final org.springframework.core.env.Environment environment;
 
-    public SettingsController(ProxyConfig proxyConfig) {
+    public SettingsController(ProxyConfig proxyConfig, org.springframework.core.env.Environment environment) {
         this.proxyConfig = proxyConfig;
+        this.environment = environment;
     }
 
     /**
@@ -44,14 +52,15 @@ public class SettingsController {
             System.getProperty("user.home") + "/.hisi-devtool/application.yml",
         };
 
-        for (String candidate : candidates) {
-            if (candidate.isEmpty()) continue;
-            // Handle directory path (ending with /)
-            Path p = candidate.endsWith("/") || candidate.endsWith("\\")
-                ? Paths.get(candidate, "application.yml")
-                : Paths.get(candidate);
-            if (Files.exists(p)) {
-                return p;
+        for (String raw : candidates) {
+            if (raw == null || raw.isEmpty()) continue;
+            // additional-location 是 Spring 的逗号分隔列表，且 DevToolApplication 挂进来的是 file:/// URI（2026-12-16）
+            for (String candidate : raw.split(",")) {
+                if (candidate.isBlank()) continue;
+                Path p = toPath(candidate);
+                if (p != null && Files.exists(p)) {
+                    return p;
+                }
             }
         }
 
@@ -63,6 +72,20 @@ public class SettingsController {
         }
 
         return null;
+    }
+
+    /** 候选串 → Path：file:/// URI（additional-location 的形态）、目录、普通路径都认；解析不了返回 null。 */
+    private static Path toPath(String candidate) {
+        try {
+            if (candidate.startsWith("file:")) {
+                return Paths.get(java.net.URI.create(candidate));
+            }
+            return candidate.endsWith("/") || candidate.endsWith("\\")
+                    ? Paths.get(candidate, "application.yml")
+                    : Paths.get(candidate);
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     @GetMapping("/config")
@@ -80,19 +103,36 @@ public class SettingsController {
                 ClassPathResource resource = new ClassPathResource("application.yml");
                 if (resource.exists()) {
                     inputStream = resource.getInputStream();
-                } else {
-                    return ApiResponse.error("No config file found");
                 }
             }
 
-            Yaml yaml = new Yaml();
-            Map<String, Object> config = yaml.load(inputStream);
-            if (config == null) {
-                config = new LinkedHashMap<>();
+            Map<String, Object> config = new LinkedHashMap<>();
+            if (inputStream != null) {
+                Yaml yaml = new Yaml();
+                Map<String, Object> loaded = yaml.load(inputStream);
+                if (loaded != null) {
+                    config.putAll(loaded);
+                }
+            } else {
+                // 连 jar 里的默认配置都没有：不再报 500，返回空配置让页面渲染默认值（2026-12-16 角色复测：这个分支 500）
+                source = "runtime";
+            }
+            // 页面展示的端口要以「现在实际在跑的」为准：文件里写的 8080 在部署层（profile/环境变量）可能已被覆盖
+            String effectivePort = environment.getProperty("server.port");
+            if (effectivePort != null) {
+                @SuppressWarnings("unchecked")
+                Map<String, Object> server = config.get("server") instanceof Map<?, ?>
+                        ? (Map<String, Object>) config.get("server") : null;
+                if (server == null) {
+                    server = new LinkedHashMap<>();
+                    config.put("server", server);
+                }
+                server.put("port", Integer.parseInt(effectivePort.trim()));
             }
             log.info("[Settings] Loaded config from {}", source);
-            return ApiResponse.success(config);
-        } catch (IOException e) {
+            // 密钥值不返回原值（2026-12-14 真机核实：这个接口把配置文件原样返回）；接口本身仅管理员可读（拦截器）
+            return ApiResponse.success(maskSecrets(config));
+        } catch (IOException | NumberFormatException e) {
             log.error("[Settings] Failed to read config", e);
             return ApiResponse.error("Failed to read config: " + e.getMessage());
         } finally {
@@ -119,6 +159,13 @@ public class SettingsController {
         }
 
         try {
+            // 页面看到的是脱敏后的配置：原样带回来的占位换成文件里原来的值，不然一保存真值就被占位冲掉了
+            Map<String, Object> existing = loadExisting(configPath);
+            restoreMasked(config, existing);
+            if (containsMask(config)) {
+                return ApiResponse.error("有密钥还是脱敏占位、却对不上现有配置里的原值，这次没有保存（否则会把真值冲掉）；请重新打开设置页再试");
+            }
+
             // Ensure parent directory exists
             Files.createDirectories(configPath.getParent());
 
@@ -144,11 +191,14 @@ public class SettingsController {
     // ==================== 代理配置（运行时热修改） ====================
 
     /**
-     * 获取当前代理配置
+     * 获取当前代理配置（代理密码用占位代替原值）
      */
     @GetMapping("/proxy")
     public ApiResponse<ProxyConfig.ProxySettings> getProxySettings() {
-        return ApiResponse.success(proxyConfig.getSettings());
+        ProxyConfig.ProxySettings settings = proxyConfig.getSettings();
+        return ApiResponse.success(new ProxyConfig.ProxySettings(settings.enabled(), settings.host(), settings.port(),
+                settings.type(), settings.username(), maskText(settings.password()), settings.nonProxyHosts(),
+                settings.disableSslVerification()));
     }
 
     /**
@@ -163,6 +213,10 @@ public class SettingsController {
         String type = (String) body.getOrDefault("type", "HTTP");
         String username = (String) body.getOrDefault("username", "");
         String password = (String) body.getOrDefault("password", "");
+        // 页面带回的是脱敏占位：沿用现在的密码（用户没改它）
+        if (MASK.equals(password)) {
+            password = proxyConfig.getSettings().password();
+        }
         String nonProxyHosts = (String) body.getOrDefault("nonProxyHosts", "localhost,127.0.0.1");
         boolean disableSslVerification = Boolean.TRUE.equals(body.get("disableSslVerification"));
 
@@ -238,5 +292,126 @@ public class SettingsController {
             dumper.dump(config, writer);
         }
         log.info("[Settings] Proxy config persisted to {}", configPath);
+    }
+
+    // ==================== 密钥脱敏 ====================
+
+    /** 脱敏占位。页面原样带回时，保存接口保留文件里原来的值。 */
+    static final String MASK = "******";
+
+    /** 键名里带这些词的当成密钥（比对前去掉 - _ . 并转小写：api-key / apiKey / api_key 是一回事）。 */
+    private static final List<String> SECRET_HINTS = List.of(
+            "password", "passwd", "secret", "token", "apikey", "accesskey", "secretkey", "privatekey", "credential");
+
+    /** 带这些词的不是密钥本身：上限、路径、名字、开关之类。 */
+    private static final List<String> NOT_SECRET_HINTS = List.of(
+            "max", "limit", "ttl", "public", "name", "path", "size", "count", "timeout", "expir", "enabled", "header");
+
+    /** 是不是密钥类的键：只看键名，不看值。 */
+    static boolean looksSecret(String key) {
+        if (key == null) {
+            return false;
+        }
+        String normalized = key.toLowerCase(Locale.ROOT).replaceAll("[-_.]", "");
+        for (String hint : NOT_SECRET_HINTS) {
+            if (normalized.contains(hint)) {
+                return false;
+            }
+        }
+        for (String hint : SECRET_HINTS) {
+            if (normalized.contains(hint)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** 一个密钥值：空值、占位符（${…}）原样返回，其余换成占位。 */
+    static String maskText(String text) {
+        if (text == null || text.isBlank() || text.equals(MASK) || text.trim().startsWith("${")) {
+            return text;
+        }
+        return MASK;
+    }
+
+    /** 返回给页面之前把密钥值换成占位；原 Map 不动，返回一份新的。 */
+    @SuppressWarnings("unchecked")
+    static Map<String, Object> maskSecrets(Map<String, Object> config) {
+        if (config == null) {
+            return null;
+        }
+        Map<String, Object> out = new LinkedHashMap<>();
+        for (Map.Entry<String, Object> entry : config.entrySet()) {
+            Object value = entry.getValue();
+            if (value instanceof Map<?, ?> nested) {
+                out.put(entry.getKey(), maskSecrets((Map<String, Object>) nested));
+            } else if (value instanceof List<?> list) {
+                List<Object> masked = new ArrayList<>();
+                for (Object item : list) {
+                    masked.add(item instanceof Map<?, ?> element ? maskSecrets((Map<String, Object>) element) : item);
+                }
+                out.put(entry.getKey(), masked);
+            } else {
+                out.put(entry.getKey(), looksSecret(entry.getKey()) && value instanceof String text
+                        ? maskText(text) : value);
+            }
+        }
+        return out;
+    }
+
+    /** 保存时：页面带回的还是占位的密钥，换成 existing 里原来的值（就地改 incoming）。 */
+    @SuppressWarnings("unchecked")
+    static Map<String, Object> restoreMasked(Map<String, Object> incoming, Map<String, Object> existing) {
+        if (incoming == null || existing == null) {
+            return incoming;
+        }
+        for (Map.Entry<String, Object> entry : incoming.entrySet()) {
+            Object value = entry.getValue();
+            Object before = existing.get(entry.getKey());
+            if (MASK.equals(value) && before != null) {
+                entry.setValue(before);
+            } else if (value instanceof Map<?, ?> && before instanceof Map<?, ?>) {
+                restoreMasked((Map<String, Object>) value, (Map<String, Object>) before);
+            } else if (value instanceof List<?> list && before instanceof List<?> was) {
+                // 列表按位置对（同一项改了顺序就对不上了，这种剩下的占位由保存前的检查拦住）
+                for (int i = 0; i < list.size() && i < was.size(); i++) {
+                    if (list.get(i) instanceof Map<?, ?> item && was.get(i) instanceof Map<?, ?> old) {
+                        restoreMasked((Map<String, Object>) item, (Map<String, Object>) old);
+                    }
+                }
+            }
+        }
+        return incoming;
+    }
+
+    static boolean containsMask(Object node) {
+        if (MASK.equals(node)) {
+            return true;
+        }
+        if (node instanceof Map<?, ?> map) {
+            return map.values().stream().anyMatch(SettingsController::containsMask);
+        }
+        return false;
+    }
+
+    /** 现在落盘的配置：没有外部文件时退回 jar 里的那份（和读取接口的口径一致）。读不到返回 null。 */
+    private Map<String, Object> loadExisting(Path configPath) {
+        try {
+            Yaml yaml = new Yaml();
+            if (configPath != null && Files.exists(configPath)) {
+                try (InputStream in = new FileInputStream(configPath.toFile())) {
+                    return yaml.load(in);
+                }
+            }
+            ClassPathResource resource = new ClassPathResource("application.yml");
+            if (resource.exists()) {
+                try (InputStream in = resource.getInputStream()) {
+                    return yaml.load(in);
+                }
+            }
+        } catch (Exception e) {
+            log.warn("[Settings] 读取现有配置失败: {}", e.getMessage());
+        }
+        return null;
     }
 }

@@ -37,6 +37,8 @@ public class FixRunService {
     private final FixRunRunner runner;
     private final WorkbenchEventSink events;
 
+    private final WorkbenchStatusMirror statusMirror;
+
     private final int maxConcurrentRuns;
     private final boolean pushEnabled;
 
@@ -47,6 +49,7 @@ public class FixRunService {
                          AgentFlowCancelRegistry cancelRegistry,
                          FixRunRunner runner,
                          WorkbenchEventSink events,
+                         WorkbenchStatusMirror statusMirror,
                          @Value("${workbench.fix.max-concurrent-runs:2}") int maxConcurrentRuns,
                          @Value("${workbench.fix.push-enabled:true}") boolean pushEnabled) {
         this.workbenchRepository = workbenchRepository;
@@ -56,6 +59,7 @@ public class FixRunService {
         this.cancelRegistry = cancelRegistry;
         this.runner = runner;
         this.events = events;
+        this.statusMirror = statusMirror;
         this.maxConcurrentRuns = maxConcurrentRuns;
         this.pushEnabled = pushEnabled;
         // 任一运行终态落库、或停进方案确认（执行槽位释放）时，让排队中的运行补位
@@ -119,15 +123,12 @@ public class FixRunService {
 
         if (queued) {
             // 待办保持待处理，由排队中的运行行表达「排队中」；行上仍挂着运行 id 供跳转
-            item.setCurrentRunId(run.getId());
-            workbenchRepository.updateStatus(item.getId(), WorkbenchItem.STATUS_NEW, run.getId());
+            syncItemStatus(itemKey, WorkbenchItem.STATUS_NEW, run.getId());
             log.info("[WorkbenchFix] 在途已满（{}），runId={} 进入排队 item={}", maxConcurrentRuns, run.getId(), itemKey);
             return StartResult.ok(run);
         }
 
-        item.setStatus(WorkbenchItem.STATUS_RUNNING);
-        item.setCurrentRunId(run.getId());
-        workbenchRepository.updateStatus(item.getId(), item.getStatus(), run.getId());
+        syncItemStatus(itemKey, WorkbenchItem.STATUS_RUNNING, run.getId());
 
         log.info("[WorkbenchFix] 启动自动修复 runId={} item={} uuid={}", run.getId(), itemKey, uuid);
         runner.submit(run);
@@ -272,5 +273,7 @@ public class FixRunService {
             item.setCurrentRunId(runId);
         }
         workbenchRepository.updateStatus(item.getId(), status, item.getCurrentRunId());
+        // 2026-12-17 归一：待办状态变化回写源 issue（技术债看板与 Issues 两处同口径）
+        statusMirror.onItemStatusChanged(itemKey, status);
     }
 }

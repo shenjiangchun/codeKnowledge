@@ -14,6 +14,8 @@ import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -180,5 +182,56 @@ class WakeupServiceTest {
         assertTrue(service.delete(1L, raw.id()));
         assertFalse(service.delete(999L, raw.id()), "跨 issue 删除被拒");
         assertFalse(service.delete(1L, raw.id()), "重复删除返回 false");
+    }
+
+    @Test
+    @DisplayName("评论唤醒（2026-12-15 修正）：智能体属主本人的评论照常触发；运行时（智能体自己）的评论不唤醒")
+    void theAgentOwnerTriggersButRuntimeCommentsDoNot() {
+        AgentRepository.Agent agent = newAgent("zhaolei");
+        service.create(1L, WakeupService.KIND_COMMENT, "{}", null, agent.id());
+
+        service.onComment(1L, WakeupService.RUNTIME_AUTHOR, "交付完成：分支 fix/issue-1");
+        assertEquals(0, queuedTaskCount(), "智能体自己的评论不唤醒自己");
+
+        service.onComment(1L, "zhaolei", "我看了，再补一个用例");
+        assertEquals(1, queuedTaskCount(), "属主作为负责人评论时要触发（以前比属主，反而不生效）");
+    }
+
+    @Test
+    @DisplayName("现在就交给智能体：排一个任务；同一个智能体在这个 issue 上忙着的就不重复排；结束后可以再派")
+    void dispatchQueuesOneTaskAtATime() {
+        AgentRepository.Agent agent = newAgent("zhaolei");
+
+        RuntimeRepository.TaskRow task = service.dispatch(7L, agent.id());
+        assertNotNull(task);
+        assertEquals(RuntimeRepository.STATUS_QUEUED, task.status());
+        assertEquals(7L, task.issueId());
+        assertNull(service.dispatch(7L, agent.id()), "已有排队中的任务：不重复排");
+
+        runtimeRepository.setStatus(task.id(), RuntimeRepository.STATUS_FAILED, "x");
+        assertNotNull(service.dispatch(7L, agent.id()), "上一个结束了，可以再派");
+        assertNull(service.dispatch(null, agent.id()));
+        assertNull(service.dispatch(8L, null));
+    }
+
+    @Test
+    @DisplayName("能不能派：管理员可以派任何智能体；成员只能派自己可见的（自己的 / 同项目共享的）")
+    void dispatchIsLimitedToUsableAgents() {
+        jdbc.execute("CREATE TABLE sys_user (id INTEGER PRIMARY KEY, username TEXT)");
+        jdbc.execute("CREATE TABLE sys_project_member (id INTEGER PRIMARY KEY AUTOINCREMENT, project_id TEXT, user_id INTEGER, status TEXT)");
+        jdbc.update("INSERT INTO sys_user (id, username) VALUES (1, 'zhaolei'), (2, 'lily'), (3, 'outsider')");
+        jdbc.update("INSERT INTO sys_project_member (project_id, user_id, status) VALUES ('p1', 1, 'APPROVED'), ('p1', 2, 'APPROVED')");
+        AgentRepository.Agent own = newAgent("zhaolei");
+        AgentRepository.Agent shared = agentRepository.create("lily", "shared", null, null, null,
+                AgentRepository.ACCESS_PROJECT, null, 1);
+        AgentRepository.Agent foreign = newAgent("outsider");
+
+        assertTrue(service.canDispatch(own.id(), "zhaolei", 1L, false), "自己的");
+        assertTrue(service.canDispatch(shared.id(), "zhaolei", 1L, false), "同项目成员共享的");
+        assertFalse(service.canDispatch(foreign.id(), "zhaolei", 1L, false), "别人的私有智能体");
+        assertTrue(service.canDispatch(foreign.id(), "zhaolei", 1L, true), "管理员不限");
+        assertFalse(service.canDispatch(999L, "zhaolei", 1L, true), "不存在的智能体");
+        assertFalse(service.canDispatch(null, "zhaolei", 1L, false));
+        assertFalse(service.canDispatch(own.id(), null, 1L, false));
     }
 }

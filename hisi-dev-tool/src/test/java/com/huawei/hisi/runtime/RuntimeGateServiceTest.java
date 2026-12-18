@@ -68,7 +68,7 @@ class RuntimeGateServiceTest {
     }
 
     @Test
-    @DisplayName("确认 → SPEC + 新 run 排队；驳回 → PLAN 带反馈；追问 → GATE 带问题")
+    @DisplayName("确认 → SPEC + 新 run 排队；驳回 → PLAN 带反馈；追问 → ANSWER 带问题（答完回到人工门）")
     void gateSemantics() {
         atGate(1L, "{\"plan\":\"方案\"}");
         service.onGateReply(1L, "确认 A");
@@ -85,7 +85,7 @@ class RuntimeGateServiceTest {
         atGate(3L, "{\"plan\":\"方案\"}");
         service.onGateReply(3L, "追问：窗口多长");
         ChainStateRepository.ChainState asked = chainStateRepository.findByIssue(3L).orElseThrow();
-        assertEquals(HiSiChainEngine.STAGE_GATE, asked.stage());
+        assertEquals(HiSiChainEngine.STAGE_ANSWER, asked.stage());
         assertTrue(asked.stateJson().contains("窗口多长"));
         assertEquals(3, runtimeRepository.listQueued().size());
     }

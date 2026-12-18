@@ -14,6 +14,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.LinkedHashSet;
+import java.util.Locale;
 
 /**
  * Verify stage DAG node — runs 6 deterministic cross-checks across the
@@ -21,7 +22,8 @@ import java.util.LinkedHashSet;
  *
  * <p>Checks:
  * <ol>
- *     <li>{@code acceptance_criteria_addressed} — each AC is referenced by a biz_plan step.</li>
+ *     <li>{@code acceptance_criteria_addressed} — each AC is listed in {@code implement.acceptance_mapping},
+ *     or referenced verbatim by a biz_plan step.</li>
  *     <li>{@code api_changes_consistent} — each direct affected_entry has a corresponding api_change.</li>
  *     <li>{@code state_changes_complete} — if impact mentions enum/state changes, implement has state_machine_changes.</li>
  *     <li>{@code data_migration_covered} — if state_machine_changes exist, must have migration_note or data_model_changes.</li>
@@ -96,23 +98,24 @@ public class VerifyNode implements DagNode, CheckpointAwareNode {
 
     // ─── Check 1: acceptance_criteria_addressed ───
 
+    /**
+     * 一条验收标准算「已覆盖」：实现方案的 {@code acceptance_mapping} 里列了它（值是非空的步骤引用），
+     * 或者某个步骤原文引用了它。只靠子串比对不行——2026-12-14 真机实测，一份带完整映射的方案
+     * 被判成 5 条验收标准全部未覆盖，因为步骤不会原样复述整条标准。
+     */
     private void runAcceptanceCriteriaCheck(Map<String, Object> implement,
                                             List<String> acceptanceCriteria,
                                             List<Map<String, Object>> checks,
                                             List<String> blockers) {
         List<String> steps = extractBizPlanSteps(implement);
+        Set<String> mapped = mappedAcceptanceIds(implement);
         List<String> missing = new ArrayList<>();
-        for (String ac : acceptanceCriteria) {
-            boolean matched = false;
-            for (String step : steps) {
-                if (step.contains(ac) || ac.contains(step)) {
-                    matched = true;
-                    break;
-                }
+        for (int i = 0; i < acceptanceCriteria.size(); i++) {
+            String ac = acceptanceCriteria.get(i);
+            if (mapped.contains("AC" + (i + 1)) || referencedVerbatim(ac, steps)) {
+                continue;
             }
-            if (!matched) {
-                missing.add(ac);
-            }
+            missing.add(ac);
         }
         boolean passed = missing.isEmpty();
         for (String ac : missing) {
@@ -123,8 +126,45 @@ public class VerifyNode implements DagNode, CheckpointAwareNode {
                 passed,
                 passed
                         ? "All acceptance criteria referenced by biz_plan.steps"
+                                + (mapped.isEmpty() ? "" : "（acceptance_mapping 覆盖 " + mapped.size() + " 条）")
                         : "Unaddressed acceptance criteria: " + missing
         ));
+    }
+
+    /** 某个步骤和这条标准互为子串（步骤原样引用了它）。 */
+    private static boolean referencedVerbatim(String ac, List<String> steps) {
+        for (String step : steps) {
+            if (step.contains(ac) || ac.contains(step)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * {@code acceptance_mapping} 里覆盖的验收标准编号，形如 {@code AC1}（编号按 clarify 输出里
+     * acceptance_criteria 的顺序；键只写数字的也认）。值为空的不算覆盖。
+     */
+    static Set<String> mappedAcceptanceIds(Map<String, Object> implement) {
+        Set<String> ids = new LinkedHashSet<>();
+        Object raw = implement.get("acceptance_mapping");
+        // 实现方案的真实输出里映射在 biz_plan 下面（契约、归一化、兜底桩都这样放）；顶层那份是旧写法，两种都认
+        if (!(raw instanceof Map) && implement.get("biz_plan") instanceof Map<?, ?> biz) {
+            raw = biz.get("acceptance_mapping");
+        }
+        if (raw instanceof Map<?, ?> mapping) {
+            for (Map.Entry<?, ?> entry : mapping.entrySet()) {
+                Object refs = entry.getValue();
+                boolean covered = refs instanceof Collection<?> c ? !c.isEmpty()
+                        : refs != null && !String.valueOf(refs).isBlank();
+                if (!covered || entry.getKey() == null) {
+                    continue;
+                }
+                String id = String.valueOf(entry.getKey()).trim().toUpperCase(Locale.ROOT);
+                ids.add(id.matches("\\d+") ? "AC" + id : id);
+            }
+        }
+        return ids;
     }
 
     // ─── Check 2: api_changes_consistent ───

@@ -115,14 +115,29 @@ class AdminOnlyInterceptorTest {
     }
 
     @Test
-    @DisplayName("依赖身份/配置的只读 GET（/api/team/**、/api/settings/**，含编码写法）：匿名 401，已登录成员 200")
+    @DisplayName("依赖身份/配置的只读 GET（/api/team/**，含编码写法）：匿名 401，已登录成员 200")
     void loginRequiredReadGetsBlockAnonymousAndAllowMember() throws Exception {
         SecurityContext member = new SecurityContext("alice", "MEMBER");
         for (String uri : List.of(
                 "/api/team/projects",
                 "/api/team/projects;x=1",
                 "/api/team/project%73",
-                "/api/team/projects/p1/paths/resolve",
+                "/api/team/projects/p1/paths/resolve"
+        )) {
+            HttpServletResponse unauth = response();
+            assertThat(interceptor.preHandle(request("GET", uri, null), unauth, new Object()))
+                    .as("anon GET " + uri).isFalse();
+            verify(unauth).setStatus(401);
+
+            assertThat(interceptor.preHandle(request("GET", uri, member), response(), new Object()))
+                    .as("member GET " + uri).isTrue();
+        }
+    }
+
+    @Test
+    @DisplayName("服务配置读（/api/settings/config、/api/settings/proxy，含编码写法）需要 ADMIN：匿名 401，成员 403，管理员 200")
+    void settingsConfigReadRequiresAdminOnEverySpelling() throws Exception {
+        for (String uri : List.of(
                 "/api/settings/config",
                 "/api/settings/proxy",
                 "/api/settings;x=1/config",
@@ -133,8 +148,13 @@ class AdminOnlyInterceptorTest {
                     .as("anon GET " + uri).isFalse();
             verify(unauth).setStatus(401);
 
-            assertThat(interceptor.preHandle(request("GET", uri, member), response(), new Object()))
-                    .as("member GET " + uri).isTrue();
+            HttpServletResponse forbidden = response();
+            assertThat(interceptor.preHandle(request("GET", uri, new SecurityContext("alice", "MEMBER")), forbidden, new Object()))
+                    .as("member GET " + uri).isFalse();
+            verify(forbidden).setStatus(403);
+
+            assertThat(interceptor.preHandle(request("GET", uri, new SecurityContext("root", "ADMIN")), response(), new Object()))
+                    .as("admin GET " + uri).isTrue();
         }
     }
 
@@ -308,6 +328,31 @@ class AdminOnlyInterceptorTest {
             assertThat(interceptor.preHandle(request(method, uri, member), response(), new Object()))
                     .as(method + " " + uri).isTrue();
         }
+    }
+
+    @Test
+    @DisplayName("2026-12-17 拍板：分析类发起/交互接口（/api/ram/**、/api/merge-analysis/sessions）登录即可进入，匿名仍 401")
+    void analysisEndpointsAreMemberAccessible() throws Exception {
+        SecurityContext member = new SecurityContext("alice", "MEMBER");
+        for (String uri : List.of(
+                "/api/ram/sessions",
+                "/api/ram/sessions/s1/clarify",
+                "/api/ram/sessions/s1/confirm",
+                "/api/ram/sessions;x=1/s1/abort",
+                "/api/merge-analysis/sessions",
+                "/api/merge-analysis/sessions;x=1")) {
+            assertThat(interceptor.preHandle(request("POST", uri, member), response(), new Object()))
+                    .as("member POST " + uri).isTrue();
+            HttpServletResponse unauth = response();
+            assertThat(interceptor.preHandle(request("POST", uri, null), unauth, new Object()))
+                    .as("anon POST " + uri).isFalse();
+            verify(unauth).setStatus(401);
+        }
+        // 合入分析其它写操作不在白名单内，仍只有管理员
+        HttpServletResponse forbidden = response();
+        assertThat(interceptor.preHandle(request("POST", "/api/merge-analysis/queue", member), forbidden, new Object()))
+                .isFalse();
+        verify(forbidden).setStatus(403);
     }
 
     @Test

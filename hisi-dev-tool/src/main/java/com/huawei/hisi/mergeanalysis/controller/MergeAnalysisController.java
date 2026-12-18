@@ -116,6 +116,14 @@ public class MergeAnalysisController {
         return ApiResponse.success(branches);
     }
 
+    /** 冲突预检（F3）：只做三方合并探测，不解析 diff；开始分析前可以先问一句「这两个分支能不能自动合并」。 */
+    @GetMapping("/conflict")
+    public ApiResponse<DiffResult.MergeConflict> detectConflict(@RequestParam String projectPath,
+                                                               @RequestParam String sourceBranch,
+                                                               @RequestParam String targetBranch) {
+        return ApiResponse.success(diffExtractService.detectMergeConflict(projectPath, sourceBranch, targetBranch));
+    }
+
     @PostMapping("/diff")
     public ApiResponse<DiffResult> getDiff(@RequestBody DiffRequest request) {
         DiffResult result = diffExtractService.extractDiff(

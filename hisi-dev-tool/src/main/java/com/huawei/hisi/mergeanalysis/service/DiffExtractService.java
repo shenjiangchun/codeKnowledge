@@ -71,12 +71,16 @@ public class DiffExtractService {
 
             RevTree sourceTree;
             RevTree mergeBaseTree;
+            // 冲突判定要用的三个提交：source、target、共同祖先（可能没有）
+            RevCommit sourceCommit;
+            RevCommit targetCommit;
+            RevCommit mergeBase = null;
             try (RevWalk revWalk = new RevWalk(repository)) {
-                RevCommit sourceCommit = revWalk.parseCommit(sourceId);
-                RevCommit targetCommit = revWalk.parseCommit(targetId);
+                sourceCommit = revWalk.parseCommit(sourceId);
+                targetCommit = revWalk.parseCommit(targetId);
 
                 // Find merge-base (common ancestor) to diff only source's changes
-                RevCommit mergeBase = findMergeBase(repository, sourceCommit, targetCommit);
+                mergeBase = findMergeBase(repository, sourceCommit, targetCommit);
                 if (mergeBase != null) {
                     log.info("[DiffExtract] Merge-base found: {}", mergeBase.name());
                     mergeBaseTree = mergeBase.getTree();
@@ -130,7 +134,7 @@ public class DiffExtractService {
                 }
             }
 
-            return DiffResult.builder()
+            DiffResult result = DiffResult.builder()
                     .sourceBranch(sourceBranch)
                     .targetBranch(targetBranch)
                     .totalFiles(fileDiffs.size())
@@ -138,11 +142,49 @@ public class DiffExtractService {
                     .totalDeletions(totalDeletions)
                     .files(fileDiffs)
                     .build();
+            // 这对分支合并会不会冲突（F09）：和上面用同一个共同祖先，判定不了就如实写「无法判定：原因」
+            result.setMergeConflict(conflictOf(repository, sourceCommit, targetCommit, mergeBase, sourceBranch, targetBranch));
+            return result;
 
         } catch (Exception e) {
             log.error("Failed to extract diff between {} and {} in {}: {}",
                     sourceBranch, targetBranch, projectPath, e.getMessage());
             throw new RuntimeException("Failed to extract diff: " + e.getMessage(), e);
+        }
+    }
+
+    /** 冲突判定。判定本身出任何错都不影响 diff，结论记成「无法判定」。 */
+    private static DiffResult.MergeConflict conflictOf(Repository repository, RevCommit sourceCommit,
+                                                       RevCommit targetCommit, RevCommit mergeBase,
+                                                       String sourceBranch, String targetBranch) {
+        try {
+            return MergeConflictDetector.detect(repository, sourceCommit, targetCommit, mergeBase,
+                    sourceBranch, targetBranch);
+        } catch (RuntimeException | LinkageError e) {
+            log.warn("[DiffExtract] 冲突判定没有跑起来: {}", e.toString());
+            return DiffResult.MergeConflict.undeterminable("冲突判定没有跑起来（" + e.getClass().getSimpleName() + "）");
+        }
+    }
+
+    /**
+     * 只判冲突、不出 diff。仓库不在本机、打不开、分支解析不了的时候不抛，返回「无法判定：原因」。
+     */
+    public DiffResult.MergeConflict detectMergeConflict(String projectPath, String sourceBranch, String targetBranch) {
+        try (Git git = Git.open(new File(projectPath))) {
+            Repository repository = git.getRepository();
+            ObjectId sourceId = resolveRef(repository, sourceBranch);
+            ObjectId targetId = resolveRef(repository, targetBranch);
+            try (RevWalk revWalk = new RevWalk(repository)) {
+                RevCommit sourceCommit = revWalk.parseCommit(sourceId);
+                RevCommit targetCommit = revWalk.parseCommit(targetId);
+                return MergeConflictDetector.detect(repository, sourceCommit, targetCommit,
+                        findMergeBase(repository, sourceCommit, targetCommit), sourceBranch, targetBranch);
+            }
+        } catch (Exception | LinkageError e) {
+            log.warn("[DiffExtract] 无法判定 {} → {}（{}）的合并冲突: {}", sourceBranch, targetBranch, projectPath,
+                    e.getMessage());
+            return DiffResult.MergeConflict.undeterminable("仓库不在本机、打不开，或者分支解析不了（"
+                    + e.getClass().getSimpleName() + ": " + e.getMessage() + "）");
         }
     }
 
@@ -256,7 +298,7 @@ public class DiffExtractService {
             }
 
             String branch = worktreeBranch(opened.gitDir());
-            return DiffResult.builder()
+            DiffResult result = DiffResult.builder()
                     .sourceBranch(branch == null ? "worktree" : branch)
                     .targetBranch(targetBranch)
                     .totalFiles(fileDiffs.size())
@@ -264,6 +306,10 @@ public class DiffExtractService {
                     .totalDeletions(totalDeletions)
                     .files(fileDiffs)
                     .build();
+            // 改动还在工作区里、没提交：没有两个提交可做三方合并，如实写无法判定
+            result.setMergeConflict(DiffResult.MergeConflict.undeterminable(
+                    "改动还在工作区里没有提交，没有可做三方合并的两个提交"));
+            return result;
 
         } catch (Exception e) {
             log.error("Failed to extract worktree diff against {} in {}: {}",
@@ -368,30 +414,64 @@ public class DiffExtractService {
     }
 
     /**
-     * Find the merge-base (common ancestor) of two commits.
-     * Walks ancestors of target first, then walks source to find first match.
+     * 两个提交的最近共同祖先（merge-base）；没有共同祖先时为 null。
+     *
+     * <p>两次遍历都在各自的 {@link RevWalk} 里用<b>提交号</b>重新解析。{@code RevCommit} 上的 SEEN 标记是跟着对象走的：
+     * 以前第一次遍历把共同祖先标成了「见过」，第二次遍历直接跳过它，结果永远找不到共同祖先，
+     * diff 退化成「目标分支 → 源分支」，冲突判定也只能判成「无法判定」。
+     *
+     * <p>有多个互不包含的共同祖先（交叉合并）时取提交时间最新的那个，和 {@code git merge-base} 的常见结果一致。
      */
     private RevCommit findMergeBase(Repository repository, RevCommit source, RevCommit target) throws IOException {
-        // Collect all ancestors of target (including target itself)
-        Set<ObjectId> targetAncestors = new HashSet<>();
-        try (RevWalk walk = new RevWalk(repository)) {
-            walk.markStart(target);
-            RevCommit c;
-            while ((c = walk.next()) != null) {
-                targetAncestors.add(c.getId());
-            }
-        }
+        return findMergeBase(repository, source.getId(), target.getId());
+    }
 
-        // Walk source ancestors; first hit in targetAncestors is the merge-base
+    static RevCommit findMergeBase(Repository repository, ObjectId sourceId, ObjectId targetId) throws IOException {
+        // 只留提交号，不留提交对象：大仓库几十万个提交时占的内存小得多
+        Set<ObjectId> targetSide = ancestors(repository, targetId);
+        Set<ObjectId> common = new HashSet<>();
+        Set<ObjectId> older = new HashSet<>();
+        // 从 source 往下走：既是 target 祖先的那些就是共同祖先；它们各自的父提交都是「更远的」
         try (RevWalk walk = new RevWalk(repository)) {
-            walk.markStart(source);
+            walk.markStart(walk.parseCommit(sourceId));
             RevCommit c;
             while ((c = walk.next()) != null) {
-                if (targetAncestors.contains(c.getId())) {
-                    return c;
+                ObjectId id = c.getId().copy();
+                if (targetSide.contains(id)) {
+                    common.add(id);
+                    for (RevCommit parent : c.getParents()) {
+                        older.add(parent.getId().copy());
+                    }
                 }
             }
         }
-        return null;
+        common.removeAll(older);
+        if (common.isEmpty()) {
+            return null;
+        }
+        // 不止一个（交叉合并）：取提交时间最新的那个
+        RevCommit best = null;
+        try (RevWalk walk = new RevWalk(repository)) {
+            for (ObjectId id : common) {
+                RevCommit c = walk.parseCommit(id);
+                if (best == null || c.getCommitTime() > best.getCommitTime()) {
+                    best = c;
+                }
+            }
+        }
+        return best;
+    }
+
+    /** 一个提交和它的全部祖先的提交号（含它自己）。 */
+    private static Set<ObjectId> ancestors(Repository repository, ObjectId start) throws IOException {
+        Set<ObjectId> out = new HashSet<>();
+        try (RevWalk walk = new RevWalk(repository)) {
+            walk.markStart(walk.parseCommit(start));
+            RevCommit c;
+            while ((c = walk.next()) != null) {
+                out.add(c.getId().copy());
+            }
+        }
+        return out;
     }
 }

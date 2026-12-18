@@ -77,19 +77,154 @@ public class CommandRunner {
         }
     }
 
-    /** 探测项目根下哪个 Maven 包装器可用：mvnw.cmd / mvnw / mvn。 */
-    public static List<String> mavenCommand(Path projectRoot) {
-        boolean windows = System.getProperty("os.name", "").toLowerCase().contains("win");
-        if (windows) {
-            if (projectRoot.resolve("mvnw.cmd").toFile().exists()) {
-                return List.of(projectRoot.resolve("mvnw.cmd").toString());
+    /**
+     * Maven 实际在哪个目录跑（构建根）：仓库根有 pom.xml 就是根目录；根目录没有、一级子目录里恰好有一个带 pom.xml 的，
+     * 就是那个子目录（本工具自己就是这种布局：仓库根没有 pom，hisi-dev-tool/ 里有）。
+     * 找不到、或根目录没有 pom 而一级子目录里有多个 pom 时无法确定，返回 null。
+     */
+    public static Path mavenBuildRoot(Path projectRoot) {
+        if (projectRoot.resolve("pom.xml").toFile().exists()) {
+            return projectRoot;
+        }
+        List<Path> modules = mavenModulesIn(projectRoot);
+        return modules.size() == 1 ? modules.get(0) : null;
+    }
+
+    /** 仓库根的一级子目录里带 pom.xml 的那些。 */
+    public static List<Path> mavenModulesIn(Path projectRoot) {
+        File[] modules = projectRoot.toFile().listFiles(File::isDirectory);
+        List<Path> out = new ArrayList<>();
+        if (modules == null) {
+            return out;
+        }
+        for (File module : modules) {
+            if (new File(module, "pom.xml").exists()) {
+                out.add(module.toPath());
             }
-            return List.of("mvn.cmd");
         }
-        if (projectRoot.resolve("mvnw").toFile().exists()) {
-            return List.of("./mvnw");
+        return out;
+    }
+
+    /** 是否 Maven 项目（仓库根有 pom，或一级子目录里恰好有一个）。 */
+    public static boolean isMavenProject(Path projectRoot) {
+        return mavenBuildRoot(projectRoot) != null;
+    }
+
+    /**
+     * 构建根，认不出根目录那种布局时再按改动文件定：仓库根没有 pom、一级子目录里有多个带 pom 的
+     * （多模块仓库没有聚合 pom；本工具的仓库克隆下来就是这种布局）——每个改动文件向上找最近的带 pom.xml 的目录，
+     * 全都落在同一个目录才算，落在了不同模块或哪个都不在返回 null。
+     * 2026-12-15 真机实测：这种布局被判成「不是 Maven 项目」，团队链路既不编译也不跑回归就交付了。
+     */
+    public static Path mavenBuildRootFor(Path projectRoot, java.util.Collection<String> changedPaths) {
+        Path certain = mavenBuildRoot(projectRoot);
+        if (certain != null || changedPaths == null || changedPaths.isEmpty()) {
+            return certain;
         }
-        return List.of("mvn");
+        Path root = projectRoot.toAbsolutePath().normalize();
+        java.util.Set<Path> roots = new java.util.HashSet<>();
+        for (String changed : changedPaths) {
+            Path dir = root.resolve(changed).normalize().getParent();
+            while (dir != null && dir.startsWith(root) && !dir.equals(root)) {
+                if (dir.resolve("pom.xml").toFile().exists()) {
+                    roots.add(dir);
+                    break;
+                }
+                dir = dir.getParent();
+            }
+        }
+        return roots.size() == 1 ? roots.iterator().next() : null;
+    }
+
+    /**
+     * 同 {@link #mavenCommand(Path)}，构建根由调用方给（用 {@link #mavenBuildRootFor} 按改动文件定出来的那个）；
+     * 给 null 当作仓库根。
+     */
+    public static List<String> mavenCommand(Path projectRoot, Path buildRoot) {
+        List<String> command = new ArrayList<>();
+        command.add(mavenExecutable(projectRoot, buildRoot));
+        if (buildRoot != null && !buildRoot.equals(projectRoot)) {
+            command.add("-f");
+            command.add(buildRoot.resolve("pom.xml").toString());
+        }
+        return command;
+    }
+
+    /** 同 {@link #mavenCommandText(Path)}，构建根由调用方给；给 null 当作仓库根。 */
+    public static String mavenCommandText(Path projectRoot, Path buildRoot) {
+        List<String> command = mavenCommand(projectRoot, buildRoot);
+        Path root = projectRoot.toAbsolutePath().normalize();
+        String shown = command.get(0);
+        Path executable = Path.of(shown).toAbsolutePath().normalize();
+        if ((shown.endsWith("mvnw") || shown.endsWith("mvnw.cmd")) && executable.startsWith(root)) {
+            Path dir = executable.getParent();
+            String prefix = dir.equals(root) ? "./" : relativePath(root, dir) + "/";
+            shown = prefix + executable.getFileName();
+        }
+        StringBuilder text = new StringBuilder(shown);
+        for (int i = 1; i < command.size(); i++) {
+            String arg = command.get(i);
+            if ("-f".equals(command.get(i - 1))) {
+                Path pom = Path.of(arg).toAbsolutePath().normalize();
+                arg = pom.startsWith(root) ? relativePath(root, pom) : pom.toString();
+            }
+            text.append(' ').append(arg.replace('\\', '/'));
+        }
+        return text.toString();
+    }
+
+    /**
+     * surefire 报告统计，只在 {@code buildRoot} 这棵目录里找（pom 在子模块里时报告只会在那个模块的 target 下；
+     * 扫整个仓库会白走一遍前端依赖目录）。{@code buildRoot} 为 null 时同 {@link #surefireSummary(Path)}。
+     */
+    public static Map<String, Object> surefireSummary(Path projectRoot, Path buildRoot) {
+        List<Path> reports = new ArrayList<>();
+        collectSurefireReports((buildRoot == null ? projectRoot : buildRoot).toFile(), reports, 0);
+        return summarise(reports);
+    }
+
+    /** 实际生效的 pom.xml；不是 Maven 项目返回 null。 */
+    public static Path pomFile(Path projectRoot) {
+        Path buildRoot = mavenBuildRoot(projectRoot);
+        return buildRoot == null ? null : buildRoot.resolve("pom.xml");
+    }
+
+    /** pom 在仓库根返回空串；在子目录里返回给模型看的说明（改构建文件要改那一个）。 */
+    public static String pomLocationNote(Path projectRoot) {
+        Path buildRoot = mavenBuildRoot(projectRoot);
+        if (buildRoot == null || buildRoot.equals(projectRoot)) {
+            return "";
+        }
+        return "- 构建文件在 " + relativePath(projectRoot, buildRoot) + "/pom.xml（仓库根没有 pom.xml），下面提到的构建文件改动都改这一个\n";
+    }
+
+    private static String relativePath(Path root, Path dir) {
+        return root.toAbsolutePath().normalize().relativize(dir.toAbsolutePath().normalize()).toString().replace('\\', '/');
+    }
+
+    /**
+     * 在仓库根执行的 Maven 命令前缀：可执行文件（mvnw.cmd / mvnw / mvn，包装器优先）；
+     * pom 在子目录里时再加 {@code -f <子目录>/pom.xml}，调用方照旧在仓库根执行。
+     */
+    public static List<String> mavenCommand(Path projectRoot) {
+        return mavenCommand(projectRoot, mavenBuildRoot(projectRoot));
+    }
+
+    /** 给人看的 Maven 命令前缀（任务说明里给编码 agent 用，在仓库根执行）：包装器写成相对仓库根的形式。 */
+    public static String mavenCommandText(Path projectRoot) {
+        return mavenCommandText(projectRoot, mavenBuildRoot(projectRoot));
+    }
+
+    /** Maven 可执行文件：构建根下的包装器优先，其次仓库根的包装器，都没有用 mvn。包装器给绝对路径，在哪个目录执行都找得到。 */
+    static String mavenExecutable(Path projectRoot, Path buildRoot) {
+        boolean windows = System.getProperty("os.name", "").toLowerCase().contains("win");
+        String wrapper = windows ? "mvnw.cmd" : "mvnw";
+        for (Path dir : new Path[]{buildRoot, projectRoot}) {
+            if (dir != null && dir.resolve(wrapper).toFile().exists()) {
+                return dir.resolve(wrapper).toString();
+            }
+        }
+        return windows ? "mvn.cmd" : "mvn";
     }
 
     /** npm / npx 的可执行名：Windows 上它们是 .cmd，ProcessBuilder 不带扩展名找不到。 */
@@ -101,11 +236,6 @@ public class CommandRunner {
         return System.getProperty("os.name", "").toLowerCase().contains("win") ? "npx.cmd" : "npx";
     }
 
-    /** 是否 Maven 项目。 */
-    public static boolean isMavenProject(Path projectRoot) {
-        return projectRoot.resolve("pom.xml").toFile().exists();
-    }
-
     private static final java.util.regex.Pattern TEST_FRAMEWORK = java.util.regex.Pattern.compile(
             "junit-jupiter|<artifactId>junit</artifactId>|testng|spock-core|kotest|spring-boot-starter-test");
 
@@ -114,15 +244,19 @@ public class CommandRunner {
      * 任务拆分据此要求补构建文件，开发阶段据此改 pom。
      */
     public static String testSetupGaps(Path projectRoot) {
-        if (!isMavenProject(projectRoot)) {
+        Path pomFile = pomFile(projectRoot);
+        if (pomFile == null) {
             return "";
         }
-        String pom = readText(projectRoot.resolve("pom.xml"));
+        String pom = readText(pomFile);
         if (pom == null) {
             return "";
         }
         StringBuilder gaps = new StringBuilder();
+        String location = pomLocationNote(projectRoot);
+        boolean hasGaps = false;
         if (!TEST_FRAMEWORK.matcher(pom).find()) {
+            hasGaps = true;
             if (pom.contains("spring-boot")) {
                 String version = "";
                 if (!pom.contains("spring-boot-starter-parent") && !pom.contains("spring-boot-dependencies")) {
@@ -147,11 +281,13 @@ public class CommandRunner {
             }
         }
         if (!pom.contains("maven-surefire-plugin") && !pom.contains("spring-boot-starter-parent")) {
+            hasGaps = true;
             gaps.append("- 没有声明 maven-surefire-plugin：当前 Maven 3.8 自带的 2.12.4 不支持 JUnit 5，")
                     .append("需要在 <build><plugins> 里声明 org.apache.maven.plugins:maven-surefire-plugin，版本 3.2.5")
                     .append("（pom 里还没有 <build> 就新建一个，放在 </project> 之前）\n");
         }
-        return gaps.toString();
+        // 没有缺口时不提构建文件在哪儿，免得模型以为要改它
+        return hasGaps ? location + gaps : "";
     }
 
     /**
@@ -168,7 +304,21 @@ public class CommandRunner {
 
     /** 项目里有 {@code @SpringBootApplication} 启动类才谈得上「启动服务做接口验证」；E2E 阶段据此降级。 */
     public static boolean hasSpringBootApplication(Path projectRoot) {
-        Path sourceRoot = projectRoot.resolve("src/main/java");
+        // 仓库根没有 pom 时，任一一级子模块里有启动类就算有（多模块仓库也成立；
+        // 2026-12-17 真机：hisi-clone 多个子模块都有 pom，此前按「唯一模块」判断漏检）
+        if (hasSpringBootApplicationIn(projectRoot)) {
+            return true;
+        }
+        for (Path module : mavenModulesIn(projectRoot)) {
+            if (hasSpringBootApplicationIn(module)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean hasSpringBootApplicationIn(Path module) {
+        Path sourceRoot = module.resolve("src/main/java");
         if (!Files.isDirectory(sourceRoot)) {
             return false;
         }
@@ -271,6 +421,10 @@ public class CommandRunner {
     public static Map<String, Object> surefireSummary(Path projectRoot) {
         List<Path> reports = new ArrayList<>();
         collectSurefireReports(projectRoot.toFile(), reports, 0);
+        return summarise(reports);
+    }
+
+    private static Map<String, Object> summarise(List<Path> reports) {
         int tests = 0, errors = 0, failures = 0;
         List<String> failedTests = new ArrayList<>();
         for (Path report : reports) {

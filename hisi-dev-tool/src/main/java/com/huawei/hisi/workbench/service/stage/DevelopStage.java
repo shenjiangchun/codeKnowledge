@@ -279,24 +279,23 @@ public class DevelopStage implements StageHandler {
         return user.toString();
     }
 
-    /** 给 pi 的编译命令：与后端复核用的是同一条。 */
+    /** 给 pi 的编译命令：与后端复核用的是同一条，在仓库根执行（pom 在子目录里时自带 -f）。 */
     static String compileCommand(Path worktree) {
         if (!CommandRunner.isMavenProject(worktree)) {
             return "该项目不是 Maven 项目，没有统一编译命令；按项目自身的构建方式验证";
         }
-        List<String> command = CommandRunner.mavenCommand(worktree);
-        String maven = command.get(command.size() - 1);
-        boolean wrapper = maven.contains("mvnw");
-        return (wrapper ? "./" + maven : "mvn") + " -q test-compile（Windows 下 mvn.cmd -q test-compile 亦可）";
+        String maven = CommandRunner.mavenCommandText(worktree);
+        boolean cmd = maven.startsWith("mvn.cmd") || maven.startsWith("mvnw.cmd");
+        return maven + " -q test-compile（在仓库根目录执行" + (cmd ? "" : "；Windows 下 mvn 换成 mvn.cmd、./mvnw 换成 mvnw.cmd") + "）";
     }
 
     // ──────────────────────────── 确定性检查 ────────────────────────────
 
     /**
      * worktree 里相对 HEAD 的改动（含未跟踪的新文件），路径用 {@code /} 分隔。
-     * 以 git 为准而不是信模型的自述；构建产物目录不算。
+     * 以 git 为准而不是信模型的自述；构建产物目录不算。团队链路的带工具执行器也用它。
      */
-    static List<String> changesIn(Path worktree) {
+    public static List<String> changesIn(Path worktree) {
         List<String> out = new ArrayList<>();
         for (String line : git(worktree, "-c", "core.quotepath=false", "status", "--porcelain", "--untracked-files=all").split("\\R")) {
             if (line.length() < 4) {
@@ -311,13 +310,30 @@ public class DevelopStage implements StageHandler {
             if (path.startsWith("\"") && path.endsWith("\"")) {
                 path = path.substring(1, path.length() - 1);
             }
-            if (path.startsWith("target/") || out.contains(path)) {
+            if (isBuildOutput(path) || out.contains(path)) {
                 continue;
             }
             out.add(path);
         }
         return out;
     }
+
+    /**
+     * 构建产物和依赖不算改动：仓库根或带 pom 的那个子模块下的 target/、node_modules/，
+     * 以及 Python 的 .venv/、__pycache__/（团队链路的回归会往 worktree 里装依赖）。
+     */
+    public static boolean isBuildOutput(String path) {
+        String[] segments = path.split("/");
+        for (int i = 0; i < Math.min(2, segments.length); i++) {
+            if (BUILD_OUTPUT_DIRS.contains(segments[i])) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static final java.util.Set<String> BUILD_OUTPUT_DIRS =
+            java.util.Set.of("target", "node_modules", ".venv", "__pycache__");
 
     static String git(Path worktree, String... args) {
         List<String> command = new ArrayList<>();

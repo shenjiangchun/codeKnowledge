@@ -70,6 +70,11 @@
         },
         "additionalProperties": true
       }
+    },
+    "feedback_responses": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "对上一版被驳回意见的逐条回应；不是重做时可以是空数组"
     }
   },
   "additionalProperties": true

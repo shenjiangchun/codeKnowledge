@@ -434,6 +434,130 @@ class StageGuardsTest {
         assertEquals("", CommandRunner.springContextNote(temp.resolve("not-maven")));
     }
 
+    @Test
+    void mavenProjectWhosePomSitsInASubdirectoryIsRecognised() throws Exception {
+        // 仓库根没有 pom、只在 hisi-dev-tool/ 里有：本工具自己的布局
+        Path repo = Files.createDirectories(temp.resolve("subdir-pom"));
+        Path module = pom("subdir-pom/hisi-dev-tool", "<project><dependencies></dependencies></project>");
+        Files.createDirectories(repo.resolve("docs"));
+
+        assertEquals(module, CommandRunner.mavenBuildRoot(repo));
+        assertTrue(CommandRunner.isMavenProject(repo));
+        assertEquals(module.resolve("pom.xml"), CommandRunner.pomFile(repo));
+        List<String> command = CommandRunner.mavenCommand(repo);
+        assertTrue(command.get(0).endsWith("mvn.cmd") || command.get(0).endsWith("mvn"), "没有包装器就用 mvn");
+        assertEquals(List.of("-f", module.resolve("pom.xml").toString()), command.subList(1, command.size()),
+                "pom 在子目录里就带 -f，调用方照旧在仓库根执行");
+        assertTrue(CommandRunner.mavenCommandText(repo).endsWith("-f hisi-dev-tool/pom.xml"));
+
+        String gaps = CommandRunner.testSetupGaps(repo);
+        assertTrue(gaps.contains("- 构建文件在 hisi-dev-tool/pom.xml"), "缺口说的是子目录里那个 pom");
+        assertTrue(gaps.contains("junit-jupiter"));
+
+        assertTrue(CommandRunner.springContextNote(repo).contains("没有 @SpringBootApplication"), "启动类要在带 pom 的子目录里找");
+        Files.createDirectories(module.resolve("src/main/java/com/a"));
+        Files.writeString(module.resolve("src/main/java/com/a/App.java"), "@SpringBootApplication public class App {}");
+        assertEquals("", CommandRunner.springContextNote(repo));
+        assertTrue(CommandRunner.hasSpringBootApplication(repo));
+    }
+
+    @Test
+    void mavenBuildRootStaysTheRepoRootWhenItHasAPomAndIsAmbiguousWithSeveral() throws Exception {
+        Path single = pom("root-pom", "<project/>");
+        assertEquals(single, CommandRunner.mavenBuildRoot(single));
+        assertEquals(1, CommandRunner.mavenCommand(single).size(), "pom 在根目录不带 -f");
+
+        Path several = Files.createDirectories(temp.resolve("several"));
+        pom("several/api", "<project/>");
+        pom("several/web", "<project/>");
+        assertFalse(CommandRunner.isMavenProject(several), "根目录没有聚合 pom、子目录里好几个，不能替用户挑一个");
+        assertEquals(2, CommandRunner.mavenModulesIn(several).size());
+        assertNull(CommandRunner.mavenBuildRoot(several));
+    }
+
+    @Test
+    void buildRootIsPickedByTheChangedFilesWhenSeveralModulesHaveAPom() throws Exception {
+        // 2026-12-15 真机实测：本工具自己的仓库克隆下来就是这种布局（根目录没有 pom，hisi-dev-tool/ 和别的模块各有 pom），
+        // 团队链路把它判成「不是 Maven 项目」，既不编译也不跑回归就交付了
+        Path several = Files.createDirectories(temp.resolve("several-by-changes"));
+        Path api = pom("several-by-changes/api", "<project/>");
+        Path web = pom("several-by-changes/web", "<project/>");
+
+        assertEquals(web, CommandRunner.mavenBuildRootFor(several, List.of("web/src/main/java/App.java")),
+                "改动都落在同一个模块：那个模块就是构建根");
+        assertEquals(web, CommandRunner.mavenBuildRootFor(several, List.of("web/src/main/java/App.java", "web/pom.xml")));
+        assertNull(CommandRunner.mavenBuildRootFor(several, List.of("web/src/main/java/App.java", "api/src/main/java/App.java")),
+                "改动落在了不同模块：不替用户挑");
+        assertNull(CommandRunner.mavenBuildRootFor(several, List.of("docs/readme.md")), "改动不在任何带 pom 的模块里");
+        assertNull(CommandRunner.mavenBuildRootFor(several, List.of()), "没有改动就没有依据");
+        assertNull(CommandRunner.mavenBuildRootFor(several, null));
+        Path root = pom("root-pom-2", "<project/>");
+        assertEquals(root, CommandRunner.mavenBuildRootFor(root, List.of("docs/readme.md")), "根目录有 pom 时照旧");
+
+        List<String> command = CommandRunner.mavenCommand(several, web);
+        assertEquals(List.of("-f", web.resolve("pom.xml").toString()), command.subList(1, command.size()));
+        assertTrue(CommandRunner.mavenCommandText(several, web).endsWith("-f web/pom.xml"));
+        assertEquals(1, CommandRunner.mavenCommand(several, null).size(), "构建根给 null 当作仓库根");
+
+        Path reports = Files.createDirectories(web.resolve("target/surefire-reports"));
+        Files.writeString(reports.resolve("TEST-com.a.WebTest.xml"),
+                "<testsuite tests=\"3\" errors=\"0\" failures=\"1\"><testcase name=\"ok\"/><testcase name=\"bad\"><failure/></testcase></testsuite>");
+        Files.createDirectories(api.resolve("target/surefire-reports"));
+        Files.writeString(api.resolve("target/surefire-reports/TEST-com.a.ApiTest.xml"), "<testsuite tests=\"10\" errors=\"0\" failures=\"0\"/>");
+        assertEquals(3, CommandRunner.surefireSummary(several, web).get("tests"), "只数构建根这个模块的报告");
+        assertEquals(List.of("bad"), CommandRunner.surefireSummary(several, web).get("failed"));
+        assertEquals(13, CommandRunner.surefireSummary(several).get("tests"), "不给构建根时照旧扫整个仓库");
+    }
+
+    @Test
+    void wrapperAtTheRepoRootIsUsedEvenWhenThePomIsInASubdirectory() throws Exception {
+        Path repo = Files.createDirectories(temp.resolve("wrapper-root"));
+        Path module = pom("wrapper-root/hisi-dev-tool", "<project/>");
+        String wrapper = System.getProperty("os.name", "").toLowerCase().contains("win") ? "mvnw.cmd" : "mvnw";
+        Files.writeString(repo.resolve(wrapper), "#!/bin/sh");
+
+        List<String> command = CommandRunner.mavenCommand(repo);
+
+        assertEquals(repo.resolve(wrapper).toString(), command.get(0), "包装器给绝对路径，在哪个目录执行都找得到");
+        assertEquals("-f", command.get(1));
+        assertTrue(CommandRunner.mavenCommandText(repo).startsWith("./" + wrapper + " -f hisi-dev-tool/pom.xml"),
+                "给人看的写相对仓库根的路径");
+    }
+
+    @Test
+    void plIsRelativeToTheBuildRoot() throws Exception {
+        Path repo = Files.createDirectories(temp.resolve("pl-subdir"));
+        Path module = pom("pl-subdir/hisi-dev-tool", "<project/>");
+        Path test = module.resolve("src/test/java/com/a/UserControllerTest.java");
+        Files.createDirectories(test.getParent());
+        Files.writeString(test, "class UserControllerTest {}");
+        assertNull(TestsStage.mavenModuleOf(repo, List.of(test)),
+                "测试类都在构建根自己这个模块里：不需要 -pl（写了 -pl hisi-dev-tool 反而找不到模块）");
+
+        Path nested = pom("pl-subdir/hisi-dev-tool/api", "<project/>");
+        Path nestedTest = nested.resolve("src/test/java/com/a/ApiTest.java");
+        Files.createDirectories(nestedTest.getParent());
+        Files.writeString(nestedTest, "class ApiTest {}");
+        assertEquals("api", TestsStage.mavenModuleOf(repo, List.of(nestedTest)), "嵌套模块的路径相对构建根");
+        assertNull(TestsStage.mavenModuleOf(repo, List.of(test, nestedTest)), "跨模块就在构建根上跑");
+
+        Path rootPom = pom("pl-root", "<project/>");
+        Path rootApi = pom("pl-root/api", "<project/>");
+        Path rootApiTest = rootApi.resolve("src/test/java/com/a/ApiTest.java");
+        Files.createDirectories(rootApiTest.getParent());
+        Files.writeString(rootApiTest, "class ApiTest {}");
+        assertEquals("api", TestsStage.mavenModuleOf(rootPom, List.of(rootApiTest)), "pom 在根目录时和以前一样");
+    }
+
+    @Test
+    void buildOutputOfASubdirectoryModuleIsNotAChange() {
+        assertTrue(DevelopStage.isBuildOutput("target/classes/A.class"));
+        assertTrue(DevelopStage.isBuildOutput("hisi-dev-tool/target/classes/A.class"));
+        assertFalse(DevelopStage.isBuildOutput("src/main/java/com/a/A.java"));
+        assertFalse(DevelopStage.isBuildOutput("docs/target-notes.md"));
+        assertFalse(DevelopStage.isBuildOutput("api/src/main/resources/target/x.txt"));
+    }
+
     // ──────────────────────────── 证据：方法源码片段 ────────────────────────────
 
     @Test

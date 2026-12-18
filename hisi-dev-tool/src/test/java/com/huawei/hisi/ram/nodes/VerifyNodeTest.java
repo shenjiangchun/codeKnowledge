@@ -123,6 +123,95 @@ class VerifyNodeTest {
                 .contains("AC not addressed: AC1", "AC not addressed: AC2");
     }
 
+    /** 2026-12-14 真机实测那份：5 条整句的验收标准，实现方案带 AC1–AC5 的映射，步骤没有原样复述标准。 */
+    private static final List<String> REAL_CRITERIA = List.of(
+            "以 java -jar 启动且用命令行参数 --spring.config.additional-location=file:./config/ 指定配置目录时，"
+                    + "SettingsController 能解析到与实际被 Spring 加载一致的 config/application.yml（不能依赖 System.getProperty）。",
+            "在没有任何外部 application.yml 存在时，POST /api/settings/config 保存到 Spring Boot 默认搜索位置。",
+            "已经用 spring.config.additional-location 指定配置文件的部署保存行为不回退。",
+            "新增单元测试：验证 additional-location 仅作为 Spring Environment 属性时能被正确解析。",
+            "POST /api/settings/config 返回成功且文件实际写入，读取来源与写入来源为同一文件。");
+
+    private static final List<String> REAL_STEPS = List.of(
+            "修改 SettingsController：新增 Environment 依赖，构造函数改为 SettingsController(ProxyConfig, Environment)。",
+            "重写 resolveConfigPath()：改用 environment.getProperty(\"spring.config.additional-location\")。",
+            "修改 saveConfig()：回退路径改为 <user.dir>/config/application.yml。",
+            "修改 updateProxySettings() 与 persistProxyToYaml()。",
+            "新增 SettingsControllerTest.java。");
+
+    private Map<String, Object> implementWithMapping(Map<String, Object> mapping) {
+        Map<String, Object> biz = new java.util.LinkedHashMap<>();
+        biz.put("steps", REAL_STEPS);
+        biz.put("data_flow", "x");
+        Map<String, Object> implement = new java.util.LinkedHashMap<>();
+        implement.put("biz_plan", biz);
+        implement.put("api_changes", List.of());
+        implement.put("state_machine_changes", List.of());
+        implement.put("data_model_changes", List.of());
+        implement.put("config_changes", List.of());
+        if (mapping != null) {
+            implement.put("acceptance_mapping", mapping);
+        }
+        return implement;
+    }
+
+    @Test
+    @DisplayName("验收标准按 acceptance_mapping 算覆盖：整句标准 + 步骤不复述 = 通过（真机实测被判失败的那份）")
+    void verify_mappingCountsAsAddressed() {
+        Map<String, Object> input = Map.of(
+                "implement", implementWithMapping(Map.of(
+                        "AC1", List.of("Step2"),
+                        "AC2", List.of("Step3", "Step5"),
+                        "AC3", List.of("Step2", "Step4"),
+                        "AC4", List.of("Step6"),
+                        "AC5", List.of("Step2", "Step3", "Step5"))),
+                "impact", impactWith(true, List.of()),
+                "acceptance_criteria", REAL_CRITERIA,
+                "intent", "修复设置页保存配置后重启不生效"
+        );
+
+        Map<String, Object> out = verifyNode.execute(input);
+
+        List<Map<String, Object>> checks = (List<Map<String, Object>>) out.get("checks");
+        assertThat(checks.get(0))
+                .containsEntry("name", "acceptance_criteria_addressed")
+                .containsEntry("passed", true);
+        assertThat(String.valueOf(checks.get(0).get("detail"))).contains("acceptance_mapping 覆盖 5 条");
+        assertThat(acBlockers(out)).isEmpty();
+    }
+
+    private static List<Object> acBlockers(Map<String, Object> out) {
+        return ((List<Object>) out.get("blockers")).stream()
+                .filter(b -> String.valueOf(b).startsWith("AC not addressed"))
+                .toList();
+    }
+
+    @Test
+    @DisplayName("没有映射、步骤也不复述标准：仍然判未覆盖；映射里值为空的不算覆盖")
+    void verify_mappingIsRequiredOrVerbatim() {
+        Map<String, Object> noMapping = Map.of(
+                "implement", implementWithMapping(null),
+                "impact", impactWith(true, List.of()),
+                "acceptance_criteria", REAL_CRITERIA,
+                "intent", "修复设置页保存配置后重启不生效"
+        );
+        assertThat(acBlockers(verifyNode.execute(noMapping))).hasSize(5);
+
+        Map<String, Object> partiallyMapped = Map.of(
+                "implement", implementWithMapping(Map.of(
+                        "1", List.of("Step2"),
+                        "ac2", List.of("Step3"),
+                        "AC3", List.of(),
+                        "AC4", " ",
+                        "AC5", List.of("Step2"))),
+                "impact", impactWith(true, List.of()),
+                "acceptance_criteria", REAL_CRITERIA,
+                "intent", "修复设置页保存配置后重启不生效"
+        );
+        assertThat(acBlockers(verifyNode.execute(partiallyMapped)))
+                .containsExactly("AC not addressed: " + REAL_CRITERIA.get(2), "AC not addressed: " + REAL_CRITERIA.get(3));
+    }
+
     @Test
     @DisplayName("fails when impact.validation.passed is false")
     void verify_failsWhenImpactValidationViolated() {

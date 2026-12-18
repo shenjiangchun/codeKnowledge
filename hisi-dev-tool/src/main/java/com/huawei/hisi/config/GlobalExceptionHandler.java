@@ -143,6 +143,45 @@ public class GlobalExceptionHandler {
     }
 
     /**
+     * 参数类型不对（比如把 /api/team/tasks/abc/cancel 里的任务号写成非数字）：调用方传错了，返回 400 和一句人话。
+     * 以前落进兜底的 500，把「Long 转换失败」的 Java 异常原文回给页面（2026-12 试用：不合法的路径参数返回 500 并带异常原文）。
+     */
+    @ExceptionHandler(org.springframework.web.method.annotation.MethodArgumentTypeMismatchException.class)
+    public ResponseEntity<ApiResponse<Void>> handleTypeMismatch(
+            org.springframework.web.method.annotation.MethodArgumentTypeMismatchException ex, HttpServletRequest request) {
+        log.warn("[BadRequest] {} {} | 参数 '{}' 需要 {}", request.getMethod(), request.getRequestURI(),
+                ex.getName(), ex.getRequiredType() == null ? "?" : ex.getRequiredType().getSimpleName());
+        return ResponseEntity.status(HttpStatus.BAD_REQUEST)
+                .body(ApiResponse.error(400, "参数「" + ex.getName() + "」的格式不对，应为" + friendlyType(ex.getRequiredType())));
+    }
+
+    /** 请求体不是合法 JSON、或字段类型对不上：同样是调用方的问题，400；不带 Jackson 的异常原文。 */
+    @ExceptionHandler(org.springframework.http.converter.HttpMessageNotReadableException.class)
+    public ResponseEntity<ApiResponse<Void>> handleUnreadableBody(
+            org.springframework.http.converter.HttpMessageNotReadableException ex, HttpServletRequest request) {
+        log.warn("[BadRequest] {} {} | 请求体读不了: {}", request.getMethod(), request.getRequestURI(), rootMessage(ex));
+        return ResponseEntity.status(HttpStatus.BAD_REQUEST)
+                .body(ApiResponse.error(400, "请求体不是合法的 JSON，或其中字段的类型不对"));
+    }
+
+    /** 参数类型写成人话。 */
+    static String friendlyType(Class<?> type) {
+        if (type == null) {
+            return "其它类型";
+        }
+        if (type == Long.class || type == long.class || type == Integer.class || type == int.class) {
+            return "整数";
+        }
+        if (type == Boolean.class || type == boolean.class) {
+            return "true 或 false";
+        }
+        if (type.isEnum()) {
+            return String.join(" / ", java.util.Arrays.stream(type.getEnumConstants()).map(String::valueOf).toList());
+        }
+        return type.getSimpleName();
+    }
+
+    /**
      * 处理所有未捕获异常
      *
      * @param ex 异常

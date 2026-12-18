@@ -86,4 +86,9 @@ public class CallChainGraphResponse {
      * 跨服务弱依赖边数量
      */
     private Integer remoteEdgeCount;
+
+    /**
+     * 图太大被截断（节点/边达到预算上限）：前端据此提示「调小深度或换个起点」
+     */
+    private Boolean truncated;
 }

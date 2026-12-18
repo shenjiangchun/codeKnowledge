@@ -71,11 +71,21 @@ public class AuthController {
             return ApiResponse.error(403, "账号尚未激活，请先通过邀请链接设置密码");
         }
         String token = tokenProvider.generateToken(user.username(), user.role());
-        return ApiResponse.success(Map.of(
-                "token", token,
-                "username", user.username(),
-                "role", user.role()
-        ));
+        return ApiResponse.success(loginPayload(token, user.username(), user.role(), user.id()));
+    }
+
+    /** 登录态响应：令牌 + 用户名 + 角色 + 姓名（2026-12-15：没填姓名时是空串，页面退回显示用户名）。 */
+    private Map<String, Object> loginPayload(String token, String username, String role, Long userId) {
+        Map<String, Object> out = new java.util.LinkedHashMap<>();
+        out.put("token", token);
+        out.put("username", username);
+        out.put("role", role);
+        out.put("displayName", displayNameOf(userId));
+        return out;
+    }
+
+    private String displayNameOf(Long userId) {
+        return userId == null ? "" : userRepo.findById(userId).map(User::displayName).filter(n -> !n.isBlank()).orElse("");
     }
 
     /** 邀请信息（匿名）：邀请页展示被邀用户名与绑定项目。 */
@@ -93,7 +103,7 @@ public class AuthController {
         ));
     }
 
-    /** 邀请激活（匿名）：被邀者凭一次性令牌设置密码，激活后自动登录（v7.0 M1 邀请制）。 */
+    /** 邀请激活（匿名）：被邀者凭一次性令牌设置密码，激活后自动登录（v7.0 M1 邀请制）。可以顺手填姓名（≤32 字）。 */
     @PostMapping("/activate")
     public ApiResponse<Map<String, Object>> activate(@RequestBody Map<String, String> body) {
         String token = body.get("token");
@@ -104,17 +114,20 @@ public class AuthController {
         if (password == null || password.length() < 4) {
             return ApiResponse.error(400, "密码长度不能少于4位");
         }
+        String displayName = body.get("displayName");
+        if (displayName != null && displayName.trim().length() > 32) {
+            return ApiResponse.error(400, "姓名不能超过 32 个字");
+        }
         Optional<User> activated = invitationService.activate(token, password);
         if (activated.isEmpty()) {
             return ApiResponse.error(404, "邀请不存在、已过期或已激活");
         }
         User user = activated.get();
+        if (displayName != null && !displayName.isBlank()) {
+            userRepo.setDisplayName(user.id(), displayName);
+        }
         String jwt = tokenProvider.generateToken(user.username(), user.role());
-        return ApiResponse.success(Map.of(
-                "token", jwt,
-                "username", user.username(),
-                "role", user.role()
-        ));
+        return ApiResponse.success(loginPayload(jwt, user.username(), user.role(), user.id()));
     }
 
     @GetMapping("/me")
@@ -123,6 +136,12 @@ public class AuthController {
         if (ctx == null) {
             return ApiResponse.success(null);
         }
-        return ApiResponse.success(Map.of("username", ctx.username(), "role", ctx.role()));
+        Map<String, String> out = new java.util.LinkedHashMap<>();
+        out.put("username", ctx.username());
+        out.put("role", ctx.role());
+        out.put("displayName", userRepo.findByUsername(ctx.username())
+                .flatMap(u -> userRepo.findById(u.id()).map(User::displayName))
+                .filter(n -> n != null && !n.isBlank()).orElse(""));
+        return ApiResponse.success(out);
     }
 }

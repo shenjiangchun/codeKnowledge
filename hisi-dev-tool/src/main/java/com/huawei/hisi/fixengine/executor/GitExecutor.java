@@ -61,9 +61,9 @@ public class GitExecutor {
                 exec(worktreePath, "git", "add", path);
             }
         } else {
-            // 默认只 add 变更的跟踪文件 + 新增的 src/ 下文件
-            exec(worktreePath, "git", "add", "-u");
-            exec(worktreePath, "git", "add", "src/");
+            // 默认 stage 全部改动（含新增文件）。旧的「-u + src/」在 Maven 多模块仓库上会挂：
+            // 仓库根没有 src/，`git add src/` 直接 fatal（真机 2026-12-16 工作台自动修复 ship 阶段复现）。
+            exec(worktreePath, "git", "add", "-A");
         }
         exec(worktreePath, "git", "commit", "-m", message, "--allow-empty");
         log.info("[GitExecutor] commit done");

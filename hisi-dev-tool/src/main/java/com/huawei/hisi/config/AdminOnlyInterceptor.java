@@ -71,6 +71,16 @@ public class AdminOnlyInterceptor implements HandlerInterceptor {
             return false;
         }
 
+        // 需要 ADMIN 的只读 GET（敏感管理读、带写副作用的 GET、服务配置读）：成员 403，管理员放行。
+        // 必须排在下面「登录即可读」那一档之前——/api/settings/** 本来落在那一档里
+        if ("GET".equals(method) && isAdminOnlyGet(request, uri)) {
+            if (!ctx.isAdmin()) {
+                writeError(response, HttpStatus.FORBIDDEN, 403, "仅管理员可执行此操作");
+                return false;
+            }
+            return true;
+        }
+
         // 依赖登录身份的团队/配置只读 GET（/api/team/**、/api/settings/**）：任意已登录成员放行，具体项目归属由控制器裁决
         if ("GET".equals(method) && isLoginRequiredReadGet(uri)) {
             return true;
@@ -124,9 +134,33 @@ public class AdminOnlyInterceptor implements HandlerInterceptor {
             return true;
         }
 
+        // 2026-12-15：智能体任务的取消与重试（/api/team/tasks/{id}/cancel|retry）登录即可进入，
+        // 由 TeamTaskController 按「任务绑定 issue 的项目成员 / 管理员」裁决
+        if ("POST".equals(method) && uri.startsWith("/api/team/tasks/")) {
+            return true;
+        }
+
+        // 2026-12-15：成员申请建团队项目（POST /api/team/projects/requests）登录即可进入，由 ProjectRegistryController 裁决；
+        // 审批（/decide）不在白名单里，仍然只有管理员能做
+        if ("POST".equals(method) && uri.equals("/api/team/projects/requests")) {
+            return true;
+        }
+
+        // 2026-12-17 用户拍板：分析类发起/交互接口（需求分析、项目现状、Agent 会话、合入分析）
+        // 管理员、项目负责人、成员都能用——登录即可进入，具体数据归属由各控制器按项目裁决
+        if ("POST".equals(method)
+                && (uri.startsWith("/api/ram/") || uri.startsWith("/api/merge-analysis/sessions"))) {
+            return true;
+        }
+
         // v7.0 M1：邀请制建号（POST /api/users）登录即可进入，
         // 由 UserController 按 ADMIN / 项目负责人（仅可绑定自己负责的项目）双角色裁决
         if ("/api/users".equals(uri) && "POST".equals(method)) {
+            return true;
+        }
+
+        // 2026-12-15：成员改自己的姓名（PUT /api/users/me/display-name）登录即可进入，只能改自己
+        if ("/api/users/me/display-name".equals(uri) && "PUT".equals(method)) {
             return true;
         }
 
@@ -164,11 +198,16 @@ public class AdminOnlyInterceptor implements HandlerInterceptor {
     }
 
     /**
-     * 需要 ADMIN 权限的 GET 接口：敏感用户管理读 + 带写副作用的 GET（未登录 401，非管理员 403）。
+     * 需要 ADMIN 权限的 GET 接口：敏感用户管理读 + 带写副作用的 GET + 服务配置读（未登录 401，非管理员 403）。
      */
     private static boolean isAdminOnlyGet(HttpServletRequest request, String uri) {
         // 敏感管理读：用户列表/用户详情仅管理员
         if (uri.equals("/api/users") || uri.startsWith("/api/users/")) {
+            return true;
+        }
+        // 2026-12-15：服务配置与代理设置里可能有数据库口令、API Key、代理密码——仅管理员可读（2026-12-14 真机核实：任意登录成员都能读）。
+        // 代理设置单独列出来，不是 /api/settings/** 全部：以后给普通页面加的只读配置不受影响
+        if (uri.equals("/api/settings/config") || uri.equals("/api/settings/proxy")) {
             return true;
         }
         // 带写副作用的 GET：执行 git.fetch() 改写本地 .git/refs/remotes

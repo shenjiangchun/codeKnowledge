@@ -2,6 +2,7 @@ package com.huawei.hisi.archdiagnosis.service;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.huawei.hisi.knowledgegraph.service.KnowledgeGraphQueries;
+import com.huawei.hisi.ram.kg.GraphFreshness;
 import com.huawei.hisi.archdiagnosis.ArchDiagnosisScorer;
 import com.huawei.hisi.archdiagnosis.domain.ClassRoleRecord;
 import com.huawei.hisi.archdiagnosis.domain.VerticalDomain;
@@ -47,6 +48,8 @@ public class ArchDiagnosisReportService {
     private final VerticalDomainNamer verticalDomainNamer;
     private final ArchDiagnosisSnapshotRepository snapshotRepository;
     private final ObjectMapper objectMapper;
+    /** 图谱新鲜度（F11）：读图库记的构建提交与时间；没有接入时如实写「读不到」。 */
+    private final GraphFreshness graphFreshness;
 
     private static final DateTimeFormatter TS = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
 
@@ -58,18 +61,28 @@ public class ArchDiagnosisReportService {
         return generate(projectPaths, language, true);
     }
 
-    /** 生成诊断报告；persist=false 时不落快照（即时导出用，避免污染历史）。 */
+    /**
+     * 生成诊断报告；persist=false 时不落快照（即时导出用，避免污染历史）。
+     *
+     * <p>F15 / F11：图谱给的条目先按源码过一遍（已不存在的类不扣分、包名补齐），
+     * 分层违规、循环依赖、超大类三项由源码直接得出并计入扣分；报告开头写明图谱新鲜度。
+     */
     public Map<String, Object> generate(List<String> projectPaths, String language, boolean persist) {
         List<String> paths = normalizePaths(projectPaths);
+        ArchSourceFindings source = ArchSourceFindings.collect(paths, graphFreshness);
         ReportBuilder builder = new ReportBuilder(paths);
 
         collectProjectChapter(builder, paths, language);
-        collectModuleChapter(builder, paths);
-        collectClassChapter(builder, paths);
-        collectMethodChapter(builder, paths);
+        collectModuleChapter(builder, paths, source);
+        collectClassChapter(builder, paths, source);
+        collectMethodChapter(builder, paths, source);
+        source.registerIssues(builder::addIssue);
         collectProjectAggregations(builder);
+        recomputeKpis(builder, source);
 
         Map<String, Object> report = builder.build();
+        report.putAll(source.reportFields());
+        report.put("categoryDeductions", ArchSourceFindings.categoryDeductions(builder.issues()));
         if (persist) {
             saveSnapshots(paths, report, builder.issues());
         }
@@ -160,8 +173,8 @@ public class ArchDiagnosisReportService {
         return map;
     }
 
-    /** 模块级章节：DSM 矩阵 + 包环/模块环/分层违规 + 模块枢纽/反向依赖 + 臃肿包/实现类外泄。 */
-    private void collectModuleChapter(ReportBuilder b, List<String> paths) {
+    /** 模块级章节：DSM 矩阵 + 包环/模块环/分层违规 + 模块枢纽/反向依赖 + 臃肿包/实现类外泄 + 源码扫出的包级循环依赖。 */
+    private void collectModuleChapter(ReportBuilder b, List<String> paths, ArchSourceFindings source) {
         Map<String, Object> chapter = new LinkedHashMap<>();
 
         ApiResponse<Map<String, Object>> dsm = v1.getDsm(null, paths, null, "package");
@@ -172,6 +185,14 @@ public class ArchDiagnosisReportService {
         List<Map<String, Object>> cycles = new ArrayList<>();
         collectCycles(b, "module", cycles, v1.getPackageCycles(null, paths), "package-cycle");
         collectCycles(b, "module", cycles, v1.getModuleCycles(null, paths), "module-cycle");
+
+        // F15：包级循环依赖直接从源码算。图谱一个环都没给的时候，把源码扫出来的并进同一个清单（同一个形状），
+        // 页面表格和循环依赖环图就能显示；图谱给了就不并，免得同一组环记两遍
+        Map<String, Object> sourcePackageCycles = source.packageCycles();
+        chapter.put("sourcePackageCycles", sourcePackageCycles);
+        if (cycles.isEmpty()) {
+            cycles.addAll(cyclesFromSource(sourcePackageCycles));
+        }
         chapter.put("cycles", cycles);
 
         ApiResponse<Map<String, Object>> layerViol = v1.getBuildModuleLayerViolations(null, paths);
@@ -205,13 +226,28 @@ public class ArchDiagnosisReportService {
             item -> String.valueOf(item.getOrDefault("packageName", "")),
             item -> "臃肿包：类数 " + item.get("classCount") + "、方法数 " + item.get("methodCount"));
 
-        Map<String, Object> leaks = smellDetector.implementationLeaks(paths);
+        Map<String, Object> leaks = source.refresher().envelope(smellDetector.implementationLeaks(paths));
         chapter.put("implementationLeaks", leaks);
         addDetectionIssues(b, "module", "impl-leak", "HIGH", leaks,
             item -> String.valueOf(item.getOrDefault("implClass", "")),
             item -> "实现类外泄：" + item.get("implClass") + " 被 " + item.get("ifacePackage") + " 外直接调用");
 
         b.chapter("module", chapter);
+    }
+
+    /** 源码扫出来的包级循环（{@code items[].nodes/message/level}）→ 图谱那套 cycles 的形状。 */
+    @SuppressWarnings("unchecked")
+    private static List<Map<String, Object>> cyclesFromSource(Map<String, Object> sourcePackageCycles) {
+        List<Map<String, Object>> out = new ArrayList<>();
+        if (sourcePackageCycles == null || !(sourcePackageCycles.get("items") instanceof List<?> items)) {
+            return out;
+        }
+        for (Object o : items) {
+            if (o instanceof Map<?, ?> m) {
+                out.add(new LinkedHashMap<>((Map<String, Object>) m));
+            }
+        }
+        return out;
     }
 
     private void collectCycles(ReportBuilder b, String dimension, List<Map<String, Object>> cyclesOut,
@@ -231,14 +267,15 @@ public class ArchDiagnosisReportService {
         }
     }
 
-    /** 类级章节：类分层违规疑似 + 上帝类/枢纽类度量 + 幽灵类/贫血数据类。 */
-    private void collectClassChapter(ReportBuilder b, List<String> paths) {
+    /** 类级章节：类分层违规疑似 + 上帝类/枢纽类度量 + 幽灵类/贫血数据类 + 源码扫出的分层违规 / 超大类 / 类级循环。 */
+    private void collectClassChapter(ReportBuilder b, List<String> paths, ArchSourceFindings source) {
+        GraphItemRefresher refresher = source.refresher();
         Map<String, Object> chapter = new LinkedHashMap<>();
 
         ApiResponse<Map<String, Object>> classViol = v1.getClassLayerViolations(null, paths);
         if (classViol.isSuccess() && classViol.getData() != null) {
             @SuppressWarnings("unchecked")
-            List<Map<String, Object>> items = (List<Map<String, Object>>) classViol.getData().getOrDefault("violations", List.of());
+            List<Map<String, Object>> items = refresher.items(classViol.getData().get("violations"), "source");
             chapter.put("layerViolations", items);
             for (Map<String, Object> item : items) {
                 b.addIssue("class", "class-layer-violation", "MEDIUM",
@@ -247,7 +284,7 @@ public class ArchDiagnosisReportService {
             }
         }
 
-        chapter.put("metrics", metricsService.classMetrics(paths));
+        chapter.put("metrics", refresher.classMetrics(metricsService.classMetrics(paths)));
 
         ApiResponse<Map<String, Object>> deps = v1.getClassDependencies(null, paths, null);
         if (deps.isSuccess() && deps.getData() != null) {
@@ -255,27 +292,33 @@ public class ArchDiagnosisReportService {
         }
 
         // 全量类调用图（含精确调用次数 + packageName）：供快照离线类级下钻还原
-        chapter.put("callGraph", metricsService.classCallGraph(paths));
+        chapter.put("callGraph", refresher.callGraph(metricsService.classCallGraph(paths)));
 
-        Map<String, Object> ghosts = smellDetector.ghostClasses(paths);
+        Map<String, Object> ghosts = refresher.envelope(smellDetector.ghostClasses(paths));
         chapter.put("ghostClasses", ghosts);
         addDetectionIssues(b, "class", "ghost-class", "LOW", ghosts,
             item -> String.valueOf(item.getOrDefault("className", "")),
             item -> "幽灵类：" + item.get("className") + "（" + item.get("reason") + "）");
 
-        Map<String, Object> anemic = smellDetector.anemicDataClasses(paths);
+        Map<String, Object> anemic = refresher.envelope(smellDetector.anemicDataClasses(paths));
         chapter.put("anemicDataClasses", anemic);
         addDetectionIssues(b, "class", "anemic-class", "LOW", anemic,
             item -> String.valueOf(item.getOrDefault("className", "")),
             item -> "贫血数据类：" + item.get("className") + "（" + item.get("methodCount") + " 个访问器）");
 
+        // F15：三项源码事实（各自的扣分在 registerIssues 里统一登记）
+        chapter.put("controllerLayerViolations", source.controllerLayerViolations());
+        chapter.put("oversizedClasses", source.oversizedClasses());
+        chapter.put("sourceClassCycles", source.classCycles());
+
         b.chapter("class", chapter);
     }
 
     /** 方法级章节：方法级热点 + 超长方法/过多参数/过深调用链。 */
-    private void collectMethodChapter(ReportBuilder b, List<String> paths) {
+    private void collectMethodChapter(ReportBuilder b, List<String> paths, ArchSourceFindings source) {
+        GraphItemRefresher refresher = source.refresher();
         Map<String, Object> chapter = new LinkedHashMap<>();
-        List<Map<String, Object>> hotspots = metricsService.methodHotspots(paths, 50);
+        List<Map<String, Object>> hotspots = refresher.items(metricsService.methodHotspots(paths, 50), "className");
         chapter.put("hotspots", hotspots);
         chapter.put("total", hotspots.size());
         for (Map<String, Object> h : hotspots) {
@@ -287,19 +330,19 @@ public class ArchDiagnosisReportService {
                 locationOf(h));
         }
 
-        Map<String, Object> longMethods = smellDetector.longMethods(paths);
+        Map<String, Object> longMethods = refresher.envelope(smellDetector.longMethods(paths));
         chapter.put("longMethods", longMethods);
         addDetectionIssues(b, "method", "long-method", "MEDIUM", longMethods,
             item -> String.valueOf(item.get("className")) + "." + item.get("methodName"),
             item -> "超长方法：" + item.get("loc") + " 行");
 
-        Map<String, Object> manyParams = smellDetector.tooManyParams(paths);
+        Map<String, Object> manyParams = refresher.envelope(smellDetector.tooManyParams(paths));
         chapter.put("tooManyParams", manyParams);
         addDetectionIssues(b, "method", "many-params", "LOW", manyParams,
             item -> String.valueOf(item.get("className")) + "." + item.get("methodName"),
             item -> "过多参数：" + item.get("paramCount") + " 个");
 
-        Map<String, Object> deepChains = smellDetector.deepCallChains(paths);
+        Map<String, Object> deepChains = refresher.envelope(smellDetector.deepCallChains(paths));
         chapter.put("deepCallChains", deepChains);
         addDetectionIssues(b, "method", "deep-call-chain", "MEDIUM", deepChains,
             item -> String.valueOf(item.get("className")) + "." + item.get("methodName"),
@@ -308,9 +351,47 @@ public class ArchDiagnosisReportService {
         b.chapter("method", chapter);
     }
 
-    /** 项目级聚合检测（复用已拉取数据，不重复查询）：大泥球 + 全局循环依赖。 */
-    private void collectProjectAggregations(ReportBuilder b) {
+    /**
+     * 项目级 KPI 卡片（总方法数/领域数/循环依赖/分层违规）从本报告各章节的真实数据重算：
+     * 以前直接用 v1 看板的 kpis——它读 DomainNode（社区检测），v7 的图谱不生成这种节点，
+     * 真机上四张卡片全是 0，与同页明细（包环、问题清单）矛盾（2026-12-16 角色复测实锤）。
+     */
+    private void recomputeKpis(ReportBuilder b, ArchSourceFindings source) {
         Map<String, Object> project = b.chapter("project");
+        Map<String, Object> module = b.chapter("module");
+        Map<String, Object> classChapter = b.chapter("class");
+        if (project == null || module == null) {
+            return;
+        }
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> domains = (List<Map<String, Object>>) project.getOrDefault("domains", List.of());
+        @SuppressWarnings("unchecked")
+        Map<String, Object> gc = (Map<String, Object>) project.getOrDefault("globalCycles", Map.of());
+        int totalCycles = gc.get("totalCycles") instanceof Number n ? n.intValue() : 0;
+
+        // 总方法数以源码扫描为准（与同页的「文件数/类数」同源）：图谱旧于源码时按图谱算会低得离谱
+        // （freshness 过滤把旧行都滤掉了，真机上算出 0）。
+        long totalMethods = 0;
+        SourceArchitectureScanner.Result scan = source == null ? null : source.scan();
+        if (scan != null) {
+            totalMethods = scan.classes().stream().mapToLong(SourceArchitectureScanner.ClassInfo::methodCount).sum();
+        }
+        // 分层违规与同页问题清单同口径（按 issue 的 sourceLevel 数），图谱旧行被 freshness 滤掉后章节数会偏少
+        long layeredViolations = b.issues().stream()
+                .filter(i -> String.valueOf(i.getOrDefault("sourceLevel", "")).contains("layer"))
+                .count();
+
+        Map<String, Object> kpis = new LinkedHashMap<>();
+        kpis.put("totalMethods", totalMethods);
+        kpis.put("totalDomains", domains.size());
+        kpis.put("cyclicDependencies", totalCycles);
+        kpis.put("layeredViolations", layeredViolations);
+        kpis.put("avgCoupling", null);
+        project.put("kpis", kpis);
+    }
+
+    /** 项目级聚合检测（复用已拉取数据，不重复查询）：大泥球 + 全局循环依赖。 */
+    private void collectProjectAggregations(ReportBuilder b) {        Map<String, Object> project = b.chapter("project");
         Map<String, Object> module = b.chapter("module");
 
         @SuppressWarnings("unchecked")

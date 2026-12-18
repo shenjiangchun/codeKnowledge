@@ -83,6 +83,9 @@ public class ArchDiagramGenerator {
         }
         List<Map<String, Object>> violations = asMapList(asMap(chapters.get("module")).get("layerViolations"));
         List<Map<String, Object>> classViolations = asMapList(asMap(chapters.get("class")).get("layerViolations"));
+        // F15：源码扫出来的「控制器直接依赖仓库 / 驱动」，形状相同（sourceLayer / targetLayer）
+        List<Map<String, Object>> controllerViolations = asMapList(
+                asMap(asMap(chapters.get("class")).get("controllerLayerViolations")).get("items"));
 
         Map<String, Integer> idx = new LinkedHashMap<>();
         StringBuilder sb = new StringBuilder("flowchart TB\n");
@@ -96,10 +99,10 @@ public class ArchDiagramGenerator {
 
         // 违规边：violations 本身已是引擎判定的违规，直接按层角色画红色虚线，限量
         Set<String> seen = new LinkedHashSet<>();
-        for (List<Map<String, Object>> list : List.of(violations, classViolations)) {
+        for (List<Map<String, Object>> list : List.of(violations, classViolations, controllerViolations)) {
             for (Map<String, Object> v : list) {
-                Integer s = idx.get(String.valueOf(v.get("sourceLayer")));
-                Integer t = idx.get(String.valueOf(v.get("targetLayer")));
+                Integer s = idx.get(String.valueOf(v.getOrDefault("sourceLayer", v.get("sourceRole"))));
+                Integer t = idx.get(String.valueOf(v.getOrDefault("targetLayer", v.get("targetRole"))));
                 if (s == null || t == null || s.equals(t)) {
                     continue;
                 }

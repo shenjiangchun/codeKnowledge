@@ -71,6 +71,19 @@ import java.util.stream.Collectors;
 @RequiredArgsConstructor
 public class KnowledgeGraphController implements KnowledgeGraphQueries {
 
+    /**
+     * 调用链图展开预算：共享工具方法（String/Optional/日志等）扇出极大，深度一深节点数指数爆炸，
+     * 一次查询能跑十几分钟还连带拖垮同库的其它接口（2026-12-16 角色复测：callees-tree 挂死 15 分钟）。
+     * 达到预算就停，响应带 truncated=true，前端提示把深度调小或换个起点。
+     */
+    private static final int CHAIN_GRAPH_MAX_NODES = 600;
+    private static final int CHAIN_GRAPH_MAX_EDGES = 1500;
+
+    /** 遍历预算：节点/边达到上限即截断（truncated=true），保证查询有界。 */
+    private static final class ChainBudget {
+        boolean truncated;
+    }
+
     private final KnowledgeGraphBuilder knowledgeGraphBuilder;
     private final KnowledgeGraphTaskService taskService;
     private final KgGenerationQueue kgGenerationQueue;
@@ -952,11 +965,12 @@ public class KnowledgeGraphController implements KnowledgeGraphQueries {
         List<CallCycleInfo> cycles = new ArrayList<>();
 
         XsContext xs = xsContext(crossService);
+        ChainBudget budget = new ChainBudget();
         buildDownstreamGraph(startNode.getNodeId(), xs, 0, maxDepth,
-            visitedNodes, graphNodes, graphEdges, nodesInCycle, cycles, null, new HashSet<>());
+            visitedNodes, graphNodes, graphEdges, nodesInCycle, cycles, null, new HashSet<>(), budget);
 
         CallChainGraphResponse response = graphResponse(startNode.getNodeId(), "METHOD",
-                className + "." + methodName, "DOWNSTREAM", graphNodes, graphEdges, cycles, nodesInCycle, xs);
+                className + "." + methodName, "DOWNSTREAM", graphNodes, graphEdges, cycles, nodesInCycle, xs, budget);
 
         log.info("[KG CalleesTree] {}#{} -> {} nodes, maxDepth={}",
             className, methodName, graphNodes.size(), response.getMaxDepth());
@@ -1297,14 +1311,15 @@ public class KnowledgeGraphController implements KnowledgeGraphQueries {
         XsContext xs = xsContext(crossService);
 
         // 递归遍历调用链
+        ChainBudget budget = new ChainBudget();
         if ("UPSTREAM".equals(direction)) {
-            buildUpstreamGraph(nodeId, xs, 0, maxDepth, visitedNodes, nodes, edges, nodesInCycle, null, new HashSet<>());
+            buildUpstreamGraph(nodeId, xs, 0, maxDepth, visitedNodes, nodes, edges, nodesInCycle, null, new HashSet<>(), budget);
         } else {
-            buildDownstreamGraph(nodeId, xs, 0, maxDepth, visitedNodes, nodes, edges, nodesInCycle, cycles, null, new HashSet<>());
+            buildDownstreamGraph(nodeId, xs, 0, maxDepth, visitedNodes, nodes, edges, nodesInCycle, cycles, null, new HashSet<>(), budget);
         }
 
         CallChainGraphResponse response = graphResponse(nodeId, startType,
-                startLabel, direction, nodes, edges, cycles, nodesInCycle, xs);
+                startLabel, direction, nodes, edges, cycles, nodesInCycle, xs, budget);
 
         return ApiResponse.success(response);
     }
@@ -1334,7 +1349,7 @@ public class KnowledgeGraphController implements KnowledgeGraphQueries {
     /** 调用链图响应：补上方向、是否跨服务、涉及的服务、跨服务边数。 */
     private CallChainGraphResponse graphResponse(String entryId, String entryType, String entryKey, String direction,
                                                  List<GraphNode> nodes, List<GraphEdge> edges, List<CallCycleInfo> cycles,
-                                                 Set<String> nodesInCycle, XsContext xs) {
+                                                 Set<String> nodesInCycle, XsContext xs, ChainBudget budget) {
         List<String> services = nodes.stream()
             .map(GraphNode::getServiceName)
             .filter(Objects::nonNull)
@@ -1355,6 +1370,7 @@ public class KnowledgeGraphController implements KnowledgeGraphQueries {
             .crossService(xs.crossService())
             .services(services)
             .remoteEdgeCount((int) edges.stream().filter(e -> Boolean.TRUE.equals(e.getRemote())).count())
+            .truncated(budget.truncated)
             .build();
     }
 
@@ -1408,7 +1424,8 @@ public class KnowledgeGraphController implements KnowledgeGraphQueries {
         XsContext xs = xsContext(crossService);
 
         // 递归遍历调用链（跟 CALLS；开启跨服务时同时跟 CALLS_REMOTE，进到被调服务后继续往下）
-        buildDownstreamGraph(methodNodeId, xs, 0, maxDepth, visitedNodes, nodes, edges, nodesInCycle, cycles, null, new HashSet<>());
+        ChainBudget budget = new ChainBudget();
+        buildDownstreamGraph(methodNodeId, xs, 0, maxDepth, visitedNodes, nodes, edges, nodesInCycle, cycles, null, new HashSet<>(), budget);
 
         // 检测环
         if (includeCycles) {
@@ -1423,7 +1440,7 @@ public class KnowledgeGraphController implements KnowledgeGraphQueries {
 
         // 构建响应
         CallChainGraphResponse response = graphResponse(methodNodeId, entryPoint.getEntryType(), entryKey,
-                "DOWNSTREAM", nodes, edges, cycles, nodesInCycle, xs);
+                "DOWNSTREAM", nodes, edges, cycles, nodesInCycle, xs, budget);
 
         return ApiResponse.success(response);
     }
@@ -1528,7 +1545,15 @@ public class KnowledgeGraphController implements KnowledgeGraphQueries {
     private void buildDownstreamGraph(String nodeId, XsContext xs, int currentDepth, int maxDepth,
                                       Set<String> visitedNodes, List<GraphNode> nodes, List<GraphEdge> edges,
                                       Set<String> nodesInCycle, List<CallCycleInfo> cycles,
-                                      String incomingCallType, Set<String> pathAncestors) {
+                                      String incomingCallType, Set<String> pathAncestors, ChainBudget budget) {
+        if (budget.truncated) {
+            return;
+        }
+        if (nodes.size() >= CHAIN_GRAPH_MAX_NODES || edges.size() >= CHAIN_GRAPH_MAX_EDGES) {
+            budget.truncated = true;
+            log.warn("[KG ChainGraph] 图已达预算上限（nodes={} edges={}），截断剩余展开", nodes.size(), edges.size());
+            return;
+        }
         if (currentDepth > maxDepth) {
             return;
         }
@@ -1557,13 +1582,17 @@ public class KnowledgeGraphController implements KnowledgeGraphQueries {
         pathAncestors.add(nodeId);
         try {
             for (GraphLink link : links) {
+                if (edges.size() >= CHAIN_GRAPH_MAX_EDGES) {
+                    budget.truncated = true;
+                    break;
+                }
                 // 回边（callee 在当前路径上）即环边，前端渲染为虚线
                 boolean isCycleEdge = pathAncestors.contains(link.otherId());
                 edges.add(edgeOf(link, nodeId, link.otherId(), isCycleEdge));
 
                 // 递归处理被调用方
                 buildDownstreamGraph(link.otherId(), xs, currentDepth + 1, maxDepth,
-                    visitedNodes, nodes, edges, nodesInCycle, cycles, link.callType(), pathAncestors);
+                    visitedNodes, nodes, edges, nodesInCycle, cycles, link.callType(), pathAncestors, budget);
             }
         } finally {
             pathAncestors.remove(nodeId);
@@ -1588,7 +1617,16 @@ public class KnowledgeGraphController implements KnowledgeGraphQueries {
      */
     private void buildUpstreamGraph(String nodeId, XsContext xs, int currentDepth, int maxDepth,
                                     Set<String> visitedNodes, List<GraphNode> nodes, List<GraphEdge> edges,
-                                    Set<String> nodesInCycle, String incomingCallType, Set<String> pathAncestors) {
+                                    Set<String> nodesInCycle, String incomingCallType, Set<String> pathAncestors,
+                                    ChainBudget budget) {
+        if (budget.truncated) {
+            return;
+        }
+        if (nodes.size() >= CHAIN_GRAPH_MAX_NODES || edges.size() >= CHAIN_GRAPH_MAX_EDGES) {
+            budget.truncated = true;
+            log.warn("[KG ChainGraph] 图已达预算上限（nodes={} edges={}），截断剩余展开", nodes.size(), edges.size());
+            return;
+        }
         if (currentDepth > maxDepth) {
             return;
         }
@@ -1615,13 +1653,17 @@ public class KnowledgeGraphController implements KnowledgeGraphQueries {
         pathAncestors.add(nodeId);
         try {
             for (GraphLink link : links) {
+                if (edges.size() >= CHAIN_GRAPH_MAX_EDGES) {
+                    budget.truncated = true;
+                    break;
+                }
                 // 边方向仍然保持 caller → callee（正向）
                 boolean isCycleEdge = pathAncestors.contains(link.otherId());
                 edges.add(edgeOf(link, link.otherId(), nodeId, isCycleEdge));
 
                 // 递归向上
                 buildUpstreamGraph(link.otherId(), xs, currentDepth + 1, maxDepth,
-                    visitedNodes, nodes, edges, nodesInCycle, link.callType(), pathAncestors);
+                    visitedNodes, nodes, edges, nodesInCycle, link.callType(), pathAncestors, budget);
             }
         } finally {
             pathAncestors.remove(nodeId);
@@ -2278,15 +2320,16 @@ public class KnowledgeGraphController implements KnowledgeGraphQueries {
             Set<String> globalVisited = new HashSet<>();
             Set<String> nodesInCycle = new HashSet<>();
             List<CallCycleInfo> cycles = new ArrayList<>();
+            ChainBudget budget = new ChainBudget();
 
             for (Neo4jMethodNodeRepository.CallRelationWithNodes bridge : matchedBridges) {
                 // 上游：从 FeignClient 方法向上追溯
                 buildUpstreamGraph(bridge.callerId(), XsContext.OFF, 0, maxDepth,
-                    globalVisited, allNodes, allEdges, nodesInCycle, null, new HashSet<>());
+                    globalVisited, allNodes, allEdges, nodesInCycle, null, new HashSet<>(), budget);
 
                 // 下游：从 ServiceImpl 方法向下追溯
                 buildDownstreamGraph(bridge.calleeId(), XsContext.OFF, 0, maxDepth,
-                    globalVisited, allNodes, allEdges, nodesInCycle, cycles, null, new HashSet<>());
+                    globalVisited, allNodes, allEdges, nodesInCycle, cycles, null, new HashSet<>(), budget);
 
                 // 确保 bridge 边本身存在
                 boolean bridgeEdgeExists = allEdges.stream()
@@ -2327,6 +2370,7 @@ public class KnowledgeGraphController implements KnowledgeGraphQueries {
                 .cycles(cycles)
                 .cycleCount(cycles.size())
                 .nodesInCycle(nodesInCycle)
+                .truncated(budget.truncated)
                 .build();
 
             log.info("[KG Feign] Full chain for service {}: {} nodes, {} edges, {} bridges",
@@ -2392,15 +2436,16 @@ public class KnowledgeGraphController implements KnowledgeGraphQueries {
             Set<String> globalVisited = new HashSet<>();
             Set<String> nodesInCycle = new HashSet<>();
             List<CallCycleInfo> cycles = new ArrayList<>();
+            ChainBudget budget = new ChainBudget();
 
             for (Neo4jMethodNodeRepository.CallRelationWithNodes bridge : matchedBridges) {
                 // 上游：从 Producer 方法向上追溯
                 buildUpstreamGraph(bridge.callerId(), XsContext.OFF, 0, maxDepth,
-                    globalVisited, allNodes, allEdges, nodesInCycle, null, new HashSet<>());
+                    globalVisited, allNodes, allEdges, nodesInCycle, null, new HashSet<>(), budget);
 
                 // 下游：从 Consumer 方法向下追溯
                 buildDownstreamGraph(bridge.calleeId(), XsContext.OFF, 0, maxDepth,
-                    globalVisited, allNodes, allEdges, nodesInCycle, cycles, null, new HashSet<>());
+                    globalVisited, allNodes, allEdges, nodesInCycle, cycles, null, new HashSet<>(), budget);
 
                 // 确保 bridge 边本身存在
                 boolean bridgeEdgeExists = allEdges.stream()
@@ -2441,6 +2486,7 @@ public class KnowledgeGraphController implements KnowledgeGraphQueries {
                 .cycles(cycles)
                 .cycleCount(cycles.size())
                 .nodesInCycle(nodesInCycle)
+                .truncated(budget.truncated)
                 .build();
 
             log.info("[KG MQ] Full chain for topic {}: {} nodes, {} edges, {} bridges",
@@ -3066,9 +3112,39 @@ public class KnowledgeGraphController implements KnowledgeGraphQueries {
             }
 
             Map<String, Object> kpis = new HashMap<>();
-            kpis.put("totalMethods", domains.stream().mapToInt(d -> (int) d.get("methodCount")).sum());
-            kpis.put("totalDomains", domains.size());
-            kpis.put("cyclicDependencies", cyclicDependencyCount);
+            // KPI 与真实图库对齐（2026-12-17 大项目复测）：v7 图谱不生成 DomainNode，原来全读它 → 恒 0 与明细矛盾。
+            // 方法总数/领域数直接数节点；循环依赖数用包级+模块级环的真实检测结果。
+            long realTotalMethods = 0;
+            long realTotalDomains = 0;
+            try {
+                var methodCountRec = session.run(
+                        "MATCH (m:Method) WHERE m.projectPath IN $paths RETURN count(m) AS c",
+                        Map.of("paths", paths));
+                if (methodCountRec.hasNext()) {
+                    realTotalMethods = methodCountRec.next().get("c").asLong();
+                }
+                var roleRec = session.run(
+                        "MATCH (c:Class) WHERE c.projectPath IN $paths AND c.classRole IS NOT NULL "
+                                + "RETURN count(DISTINCT c.classRole) AS c",
+                        Map.of("paths", paths));
+                if (roleRec.hasNext()) {
+                    realTotalDomains = roleRec.next().get("c").asLong();
+                }
+            } catch (Exception e) {
+                log.warn("[Dashboard] KPI 计数查询失败: {}", e.getMessage());
+            }
+            long realCycleCount = 0;
+            ApiResponse<Map<String, Object>> pkgCycles = getPackageCycles(null, paths);
+            if (pkgCycles.isSuccess() && pkgCycles.getData() != null) {
+                realCycleCount += ((java.util.List<?>) pkgCycles.getData().getOrDefault("cycles", List.of())).size();
+            }
+            ApiResponse<Map<String, Object>> modCycles = getModuleCycles(null, paths);
+            if (modCycles.isSuccess() && modCycles.getData() != null) {
+                realCycleCount += ((java.util.List<?>) modCycles.getData().getOrDefault("cycles", List.of())).size();
+            }
+            kpis.put("totalMethods", realTotalMethods);
+            kpis.put("totalDomains", realTotalDomains);
+            kpis.put("cyclicDependencies", realCycleCount);
             kpis.put("layeredViolations", layeredViolationsCount);
             kpis.put("avgCoupling", interactions.isEmpty() ? 0.0
                 : Math.round(interactions.stream().mapToInt(d -> (int) d.get("weight")).average().orElse(0) * 10.0) / 10.0);

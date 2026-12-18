@@ -3,6 +3,7 @@ package com.huawei.hisi.ram.nodes.impact;
 import com.huawei.hisi.ram.kg.KgMcpClient;
 import com.huawei.hisi.ram.kg.dto.MethodBodyInfo;
 import com.huawei.hisi.ram.kg.dto.Seed;
+import com.huawei.hisi.ram.nodes.RejectionFeedback;
 import com.huawei.hisi.agentflow.AgentLlmClient;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -77,6 +78,15 @@ public class ScopeNarrowingService {
      * @return filtered list (DIRECT + INDIRECT only); original list on degradation
      */
     public List<Seed> narrow(String intent, List<Seed> candidates, String projectPath) {
+        return narrow(intent, candidates, projectPath, null);
+    }
+
+    /**
+     * 同上，并带上人工门的驳回意见：意见写进提示词，让筛选按意见重新判断关联性。
+     *
+     * @param feedback 决策人的驳回意见原文；没有被驳回时为 null
+     */
+    public List<Seed> narrow(String intent, List<Seed> candidates, String projectPath, String feedback) {
         if (candidates == null || candidates.isEmpty()) {
             return candidates != null ? candidates : List.of();
         }
@@ -102,7 +112,7 @@ public class ScopeNarrowingService {
 
             for (int batchIdx = 0; batchIdx < totalBatches; batchIdx++) {
                 List<Seed> batch = batches.get(batchIdx);
-                String userPrompt = buildUserPrompt(intent, batch, bodyMap);
+                String userPrompt = buildUserPrompt(intent, batch, bodyMap, feedback);
 
                 try {
                     Map<String, Object> result = llm.completeJson(SYSTEM_PROMPT, userPrompt, 8192);
@@ -139,9 +149,12 @@ public class ScopeNarrowingService {
     }
 
     private String buildUserPrompt(String intent, List<Seed> candidates,
-                                   Map<String, MethodBodyInfo> bodyMap) {
+                                   Map<String, MethodBodyInfo> bodyMap, String feedback) {
         StringBuilder sb = new StringBuilder();
-        sb.append("## 需求\n").append(intent).append("\n\n## 候选方法\n\n");
+        sb.append("## 需求\n").append(intent).append("\n\n");
+        // 人工门的驳回意见：原样给模型看，让筛选按意见重新判断
+        sb.append(RejectionFeedback.promptBlock(feedback));
+        sb.append("## 候选方法\n\n");
 
         for (int i = 0; i < candidates.size(); i++) {
             Seed seed = candidates.get(i);

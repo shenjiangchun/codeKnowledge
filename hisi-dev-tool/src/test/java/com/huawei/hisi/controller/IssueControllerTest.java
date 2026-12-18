@@ -46,6 +46,8 @@ class IssueControllerTest {
     private ProjectAccessService accessService;
     private AttachmentService attachmentService;
     private IssueTransitionService transition;
+    private NotificationService notificationService;
+    private WakeupService wakeupService;
     private IssueController controller;
     private HttpServletRequest request;
 
@@ -57,7 +59,9 @@ class IssueControllerTest {
         accessService = mock(ProjectAccessService.class);
         attachmentService = mock(AttachmentService.class);
         transition = mock(IssueTransitionService.class);
-        controller = new IssueController(issueRepository, projectRepository, userRepository, accessService, attachmentService, mock(NotificationService.class), mock(WakeupService.class), transition, mock(RuntimeGateService.class));
+        notificationService = mock(NotificationService.class);
+        wakeupService = mock(WakeupService.class);
+        controller = new IssueController(issueRepository, projectRepository, userRepository, accessService, attachmentService, notificationService, wakeupService, transition, mock(RuntimeGateService.class));
         request = mock(HttpServletRequest.class);
         allowAccess();
     }
@@ -236,5 +240,115 @@ class IssueControllerTest {
         ApiResponse<IssueRepository.Comment> denied = controller.updateComment(request, "p1", 10L, 1L,
                 Map.of("body", "改", "revision", 2));
         assertEquals(403, denied.getCode());
+    }
+
+    @Test
+    @DisplayName("评论（2026-12-15 放开）：项目成员在别人负责的 issue 下也能评论；非项目成员 403")
+    void anyProjectMemberCanComment() {
+        // issue 归 alice（7L），bob（8L）是同项目的普通成员
+        when(issueRepository.findById(10L)).thenReturn(Optional.of(issue(10L, 7L, 1)));
+        approvedMember("bob", 8L, "MEMBER");
+        when(issueRepository.addComment(10L, "bob", "我也遇到了")).thenReturn(
+                new IssueRepository.Comment(2L, 10L, "bob", "我也遇到了", 1, null, 1L));
+
+        ApiResponse<IssueRepository.Comment> added = controller.addComment(request, "p1", 10L, Map.of("body", "我也遇到了"));
+
+        assertEquals(200, added.getCode());
+        verify(issueRepository).addComment(10L, "bob", "我也遇到了");
+        verify(wakeupService).onComment(10L, "bob", "我也遇到了");
+
+        asUser("mallory", 9L);
+        when(projectRepository.findMember("p1", 9L)).thenReturn(Optional.empty());
+        assertEquals(403, controller.addComment(request, "p1", 10L, Map.of("body", "路人")).getCode());
+    }
+
+    @Test
+    @DisplayName("认领：没人负责的 issue 成员可以认领；已被别人认领的 409")
+    void membersCanClaimUnassignedIssues() {
+        when(issueRepository.findById(10L)).thenReturn(Optional.of(issue(10L, null, 1)));
+        when(issueRepository.setAssignee(eq(10L), eq("bob"), eq(8L))).thenReturn(true);
+        approvedMember("bob", 8L, "MEMBER");
+
+        ApiResponse<TeamIssue> claimed = controller.claim(request, "p1", 10L);
+
+        assertEquals(200, claimed.getCode());
+        verify(issueRepository).setAssignee(10L, "bob", 8L);
+        verify(issueRepository).recordEvent(10L, "bob", "claimed", "null", "8");
+
+        when(issueRepository.findById(11L)).thenReturn(Optional.of(issue(11L, 7L, 1)));
+        assertEquals(409, controller.claim(request, "p1", 11L).getCode(), "alice 负责的 issue，bob 不能认领");
+
+        asUser("mallory", 9L);
+        when(projectRepository.findMember("p1", 9L)).thenReturn(Optional.empty());
+        assertEquals(403, controller.claim(request, "p1", 10L).getCode());
+    }
+
+    @Test
+    @DisplayName("现在就交给智能体：项目成员、智能体可用才派得出去；忙着的 409；说明留在 issue 上且不走评论接口")
+    void dispatchHandsTheIssueToAnAgent() {
+        when(issueRepository.findById(10L)).thenReturn(Optional.of(issue(10L, 7L, 1)));
+        approvedMember("bob", 8L, "MEMBER");
+
+        assertEquals(400, controller.dispatch(request, "p1", 10L, Map.of()).getCode(), "没选智能体");
+        when(wakeupService.canDispatch(5L, "bob", 8L, false)).thenReturn(false);
+        assertEquals(403, controller.dispatch(request, "p1", 10L, Map.of("agentId", 5)).getCode(), "这个智能体 bob 用不了");
+
+        when(wakeupService.canDispatch(5L, "bob", 8L, false)).thenReturn(true);
+        when(wakeupService.dispatch(10L, 5L)).thenReturn(null);
+        assertEquals(409, controller.dispatch(request, "p1", 10L, Map.of("agentId", 5)).getCode(), "已有排队或运行中的任务");
+
+        when(wakeupService.dispatch(10L, 5L)).thenReturn(new com.huawei.hisi.repository.RuntimeRepository.TaskRow(
+                77L, 5L, null, 10L, "queued", null, null, null, null, null, false, null, null, 1L, 1L));
+        ApiResponse<Map<String, Object>> dispatched = controller.dispatch(request, "p1", 10L,
+                Map.of("agentId", "5", "instruction", "先补单测再改实现"));
+
+        assertEquals(200, dispatched.getCode());
+        assertEquals("77", String.valueOf(dispatched.getData().get("taskId")));
+        verify(issueRepository).addComment(10L, "bob", "派发给智能体：先补单测再改实现");
+        verify(wakeupService, never()).onComment(any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("描述里 @ 的人也通知：建单时通知一次；同一个人 @ 两次只通知一次；编辑描述只通知新 @ 的人")
+    void mentionsInTheDescriptionAreNotified() {
+        when(userRepository.findByUsername("bob")).thenReturn(Optional.of(new UserWithPassword(8L, "bob", "x", "MEMBER", "ACTIVE", 1L)));
+        when(userRepository.findByUsername("carol")).thenReturn(Optional.of(
+                new UserWithPassword(12L, "carol", "x", "MEMBER", "ACTIVE", 1L)));
+        approvedMember("alice", 7L, "MEMBER");
+        // 控制器走的是带 parentId 的那个重载
+        when(issueRepository.create(anyString(), anyString(), anyString(), anyString(), anyString(), anyString(), any(), any()))
+                .thenReturn(new TeamIssue(30L, 1, "p1", "task", "标题", "请 @bob 和 @bob 看一下", "todo", "medium",
+                        null, null, "alice", null, null, null, null, null, 1, 1L, 1L, null));
+
+        controller.create(request, "p1", Map.of("title", "标题", "description", "请 @bob 和 @bob 看一下"));
+
+        verify(notificationService, org.mockito.Mockito.times(1)).notify(eq(8L), eq("MENTION"), eq(30L), any(),
+                org.mockito.ArgumentMatchers.contains("alice 在 issue 描述中 @了你"), eq("p1"));
+
+        // 编辑描述：bob 原来就被 @ 过，不再通知；carol 是新 @ 的，通知
+        when(issueRepository.findById(30L)).thenReturn(Optional.of(new TeamIssue(30L, 1, "p1", "task", "标题",
+                "请 @bob 和 @bob 看一下", "todo", "medium", null, null, "alice", null, null, null, null, null, 1, 1L, 1L, null)));
+        when(issueRepository.updateCore(eq(30L), anyInt(), anyString(), anyString(), anyString())).thenReturn(true);
+        controller.update(request, "p1", 30L, Map.of("description", "请 @bob 和 @carol 看一下", "revision", 1));
+
+        verify(notificationService, org.mockito.Mockito.times(1)).notify(eq(12L), eq("MENTION"), eq(30L), any(),
+                org.mockito.ArgumentMatchers.contains("alice 在 issue 描述中 @了你"), eq("p1"));
+        verify(notificationService, org.mockito.Mockito.times(1)).notify(eq(8L), eq("MENTION"), eq(30L), any(), anyString(), eq("p1"));
+    }
+
+    @Test
+    @DisplayName("评论里 @ 的人只通知一次；@ 自己不通知")
+    void mentionsInACommentAreDeduplicated() {
+        when(userRepository.findByUsername("bob")).thenReturn(Optional.of(new UserWithPassword(8L, "bob", "x", "MEMBER", "ACTIVE", 1L)));
+        approvedMember("alice", 7L, "MEMBER");
+        when(issueRepository.findById(10L)).thenReturn(Optional.of(issue(10L, 7L, 1)));
+        when(issueRepository.addComment(eq(10L), eq("alice"), anyString())).thenReturn(
+                new IssueRepository.Comment(3L, 10L, "alice", "x", 1, null, 1L));
+
+        controller.addComment(request, "p1", 10L, Map.of("body", "@bob @alice 再看一眼 @bob"));
+
+        verify(notificationService, org.mockito.Mockito.times(1)).notify(eq(8L), eq("MENTION"), eq(10L), any(),
+                org.mockito.ArgumentMatchers.contains("在评论中 @了你"), eq("p1"));
+        verify(notificationService, org.mockito.Mockito.times(1)).notify(any(), any(), any(), any(), any(), any());
     }
 }

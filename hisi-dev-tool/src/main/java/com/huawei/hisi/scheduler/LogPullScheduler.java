@@ -7,9 +7,11 @@ import com.huawei.hisi.repository.AppLogConfigRepository;
 import com.huawei.hisi.service.LogAnalysisExecutor;
 import com.huawei.hisi.service.LogCloudService;
 import com.huawei.hisi.service.SubmitResult;
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
 import org.springframework.stereotype.Component;
 
 import java.time.LocalDateTime;
@@ -21,23 +23,55 @@ import java.util.Map;
  * 日志拉取定时任务调度器
  * 每10分钟检查启用的应用配置并拉取错误日志
  *
- * 只要 AppLogConfig 表中存在 enabled=true 的记录就会拉取，无需额外配置开关
+ * <p>只要 AppLogConfig 表中存在 enabled=true 的记录就会拉取，无需额外配置开关。</p>
+ *
+ * <p>并发控制（2026-12-17 加固，远端多应用同时到点采集的洪峰场景）：</p>
+ * <ul>
+ *   <li>单应用每轮上限 {@value #DEFAULT_MAX_PER_APP} 条新分析（削峰：剩余日志下轮窗口重叠期再拉，指纹去重不丢数据）；</li>
+ *   <li><b>全局每轮上限</b> {@value #DEFAULT_MAX_PER_ROUND} 条：应用数一多，逐应用上限相乘会在一个轮次里灌出
+ *       数百条分析，把分析线程池（5/10/队列 100）打满、把调度线程拖进 CallerRuns 长时间同步执行；</li>
+ *   <li><b>容量感知背压</b>：分析线程池队列占用超过 80% 就停止本轮提交——给手动提交的日志分析
+ *       （/api/log/analyze 共用同一线程池）留出余量，不让定时采集把交互式分析饿死；</li>
+ *   <li>轮次串行：@Scheduled 默认单线程调度器，上一轮没跑完不会重入（fixedRate 错过的 tick 不补）。</li>
+ * </ul>
  */
 @Slf4j
 @Component
-@RequiredArgsConstructor
 public class LogPullScheduler {
 
     /**
-     * 每轮每应用最多触发的新分析数：突发大量新日志时削峰，防止 10 个并发 LLM 会话打满模型
-     * 资源池。默认查询窗口是最近 15 分钟、拉取周期 10 分钟，被限流的日志会在下轮窗口重叠期内
-     * 被再次拉取，指纹去重保证不丢数据。稳态吞吐 20 条/10min = 120 条/h。
+     * 每轮全局最多触发的新分析数（默认 100）。被限流的日志会在下轮窗口重叠期内被再次拉取，
+     * 指纹去重保证不丢数据。稳态吞吐 100 条/10min = 600 条/h。
      */
-    private static final int MAX_SUBMIT_PER_ROUND = 20;
+    static final int DEFAULT_MAX_PER_ROUND = 100;
+
+    /** 每轮每应用最多触发的新分析数（默认 20）。 */
+    static final int DEFAULT_MAX_PER_APP = 20;
+
+    /** 分析线程池队列占用达到该比例就停止本轮提交（给手动分析留余量）。 */
+    private static final double QUEUE_BACKPRESSURE_RATIO = 0.8;
 
     private final AppLogConfigRepository configRepository;
     private final LogAnalysisExecutor logAnalysisExecutor;
     private final LogCloudService logCloudService;
+    private final ThreadPoolTaskExecutor analysisTaskExecutor;
+
+    @Value("${log-pull.max-new-analyses-per-round:" + DEFAULT_MAX_PER_ROUND + "}")
+    private int maxNewAnalysesPerRound;
+
+    @Value("${log-pull.max-new-analyses-per-app:" + DEFAULT_MAX_PER_APP + "}")
+    private int maxNewAnalysesPerApp;
+
+    public LogPullScheduler(AppLogConfigRepository configRepository,
+                            LogAnalysisExecutor logAnalysisExecutor,
+                            LogCloudService logCloudService,
+                            @Qualifier("analysisTaskExecutor") java.util.concurrent.Executor analysisTaskExecutor) {
+        this.configRepository = configRepository;
+        this.logAnalysisExecutor = logAnalysisExecutor;
+        this.logCloudService = logCloudService;
+        // AsyncConfig 的 @Bean 声明类型是 Executor（实例是 ThreadPoolTaskExecutor）：按名字注入再强转拿队列状态
+        this.analysisTaskExecutor = (ThreadPoolTaskExecutor) analysisTaskExecutor;
+    }
 
     /**
      * 定时拉取所有启用的应用日志
@@ -54,18 +88,46 @@ public class LogPullScheduler {
         }
 
         int totalLogs = 0;
+        int[] budget = {Math.max(1, maxNewAnalysesPerRound)};
+        int remainingApps = configs.size();
         for (AppLogConfig config : configs) {
+            remainingApps--;
+            if (budget[0] <= 0) {
+                log.info("[LogPullScheduler] 本轮全局分析预算用尽，剩余 {} 个应用留待下轮", remainingApps);
+                break;
+            }
+            if (queueBackpressured()) {
+                log.info("[LogPullScheduler] 分析线程池队列占用已过 {}%，本轮停止提交，剩余 {} 个应用留待下轮（手动分析优先）",
+                        Math.round(QUEUE_BACKPRESSURE_RATIO * 100), remainingApps);
+                break;
+            }
             try {
-                int pulledCount = pullLogsForApp(config);
+                int pulledCount = pullLogsForApp(config, budget);
                 totalLogs += pulledCount;
                 configRepository.updateLastPullAt(config.getAppId());
-                log.info("[LogPullScheduler] 应用 {} 拉取完成，入库 {} 条", config.getAppId(), pulledCount);
+                log.info("[LogPullScheduler] 应用 {} 拉取完成，入库 {} 条（本轮剩余全局预算 {}）",
+                        config.getAppId(), pulledCount, budget[0]);
             } catch (Exception e) {
                 log.error("[LogPullScheduler] 应用 {} 日志拉取失败: {}", config.getAppId(), e.getMessage());
             }
         }
 
         log.info("[LogPullScheduler] 定时拉取完成，共入库 {} 条日志", totalLogs);
+    }
+
+    /** 分析线程池队列是否已到背压线：给手动提交留 20% 余量。 */
+    private boolean queueBackpressured() {
+        try {
+            int capacity = analysisTaskExecutor.getQueueCapacity();
+            if (capacity <= 0) {
+                return false;
+            }
+            int queued = analysisTaskExecutor.getThreadPoolExecutor().getQueue().size();
+            return queued >= (int) (capacity * QUEUE_BACKPRESSURE_RATIO);
+        } catch (Exception e) {
+            // 拿不到队列状态时不阻断采集（最坏退回旧行为）
+            return false;
+        }
     }
 
     /**
@@ -77,9 +139,10 @@ public class LogPullScheduler {
      * 3. 对每条日志调用 submitForAnalysis 入库（带指纹去重）
      *
      * @param config 应用日志配置
+     * @param budget 本轮全局剩余预算（就地扣减）
      * @return 入库日志数量
      */
-    public int pullLogsForApp(AppLogConfig config) {
+    public int pullLogsForApp(AppLogConfig config, int[] budget) {
         log.debug("[LogPullScheduler] 拉取应用 {} 日志 (dslQuery={})", config.getAppId(), config.getDslQuery());
 
         // 1. 构建查询参数
@@ -93,9 +156,14 @@ public class LogPullScheduler {
         int storedCount = 0;
         int duplicateCount = 0;
         int newAnalyses = 0;
+        int perAppLimit = Math.min(Math.max(1, maxNewAnalysesPerApp), budget[0]);
         for (LogEntry entry : logs) {
             if (entry.getMessage() == null || entry.getMessage().isEmpty()) {
                 continue;
+            }
+            if (budget[0] <= 0) {
+                log.info("[LogPullScheduler] 本轮全局分析预算用尽，应用 {} 剩余日志留待下轮", config.getAppId());
+                break;
             }
 
             // 构建查询参数元数据
@@ -126,10 +194,16 @@ public class LogPullScheduler {
                 if (result.isNew()) {
                     logAnalysisExecutor.executeAnalysis(result.reportId());
                     newAnalyses++;
-                    if (newAnalyses >= MAX_SUBMIT_PER_ROUND) {
+                    budget[0]--;
+                    if (newAnalyses >= perAppLimit) {
                         log.info("[LogPullScheduler] 应用 {} 本轮已触发 {} 条新分析，达到上限，"
                                 + "剩余日志留待下轮（查询窗口重叠，指纹去重不丢数据）",
                                 config.getAppId(), newAnalyses);
+                        break;
+                    }
+                    if (queueBackpressured()) {
+                        log.info("[LogPullScheduler] 分析线程池队列已到背压线，应用 {} 剩余日志留待下轮（手动分析优先）",
+                                config.getAppId());
                         break;
                     }
                 } else if (result.isDuplicate()) {

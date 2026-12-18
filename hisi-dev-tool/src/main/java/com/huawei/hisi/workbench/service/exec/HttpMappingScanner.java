@@ -125,7 +125,13 @@ public final class HttpMappingScanner {
         for (int i = 0; i < left.length; i++) {
             boolean leftVar = left[i].startsWith("{") && left[i].endsWith("}");
             boolean rightVar = right[i].startsWith("{") && right[i].endsWith("}");
-            if (!(leftVar && rightVar) && !left[i].equals(right[i])) {
+            // 路径变量吸收对侧的具体段：{id} 与 1、{id} 与 {userId} 都等价。
+            // 真机 2026-12-17：模型总把模板写成具体值（DELETE /api/apm/test-cases/1），Spec 校验两次失败整轮报废；
+            // 路由形状一致就该接受——具体值由 E2E 直接执行，路径不存在照样 404 如实失败
+            if ((leftVar || rightVar) && !left[i].isEmpty() && !right[i].isEmpty()) {
+                continue;
+            }
+            if (!left[i].equals(right[i])) {
                 return false;
             }
         }

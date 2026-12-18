@@ -1,6 +1,7 @@
 package com.huawei.hisi.mergeanalysis.controller;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.huawei.hisi.mergeanalysis.model.DiffResult;
 import com.huawei.hisi.mergeanalysis.service.DiffExtractService;
 import com.huawei.hisi.mergeanalysis.service.MergeAnalysisService;
 import com.huawei.hisi.mergeanalysis.service.MergeAnalysisQueue;
@@ -38,6 +39,7 @@ class MergeAnalysisControllerTest {
     private MergeAnalysisService mergeAnalysisService;
     private MergeAnalysisQueue mergeAnalysisQueue;
     private AgentEventRepository eventRepository;
+    private DiffExtractService diffExtractService;
     private MockMvc mockMvc;
 
     @BeforeEach
@@ -46,8 +48,9 @@ class MergeAnalysisControllerTest {
         mergeAnalysisService = mock(MergeAnalysisService.class);
         mergeAnalysisQueue = mock(MergeAnalysisQueue.class);
         eventRepository = mock(AgentEventRepository.class);
+        diffExtractService = mock(DiffExtractService.class);
         MergeAnalysisController controller = new MergeAnalysisController(
-                mock(DiffExtractService.class), mergeAnalysisService, mergeAnalysisQueue,
+                diffExtractService, mergeAnalysisService, mergeAnalysisQueue,
                 sessionRepository,
                 eventRepository, new ObjectMapper(), mock(ReportExportService.class));
         mockMvc = MockMvcBuilders.standaloneSetup(controller).build();
@@ -178,5 +181,20 @@ class MergeAnalysisControllerTest {
                 .andExpect(jsonPath("$.data.waiting").value(0))
                 .andExpect(jsonPath("$.data.currentSessionId").doesNotExist());
         verifyNoInteractions(sessionRepository);
+    }
+
+    @Test
+    @DisplayName("冲突预检（F3）：只调探测服务，原样返回结论")
+    void conflictPrecheckReturnsTheVerdict() throws Exception {
+        when(diffExtractService.detectMergeConflict("/repo", "feature", "master"))
+                .thenReturn(DiffResult.MergeConflict.none("无冲突", "abc12345", false, 2, 1, 0));
+
+        mockMvc.perform(get("/api/merge-analysis/conflict")
+                        .param("projectPath", "/repo").param("sourceBranch", "feature").param("targetBranch", "master"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("NONE"))
+                .andExpect(jsonPath("$.data.mergeBase").value("abc12345"))
+                .andExpect(jsonPath("$.data.summary").value("无冲突"));
+        verify(diffExtractService).detectMergeConflict("/repo", "feature", "master");
     }
 }

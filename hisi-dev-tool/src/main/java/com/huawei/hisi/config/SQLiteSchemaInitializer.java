@@ -272,6 +272,8 @@ public class SQLiteSchemaInitializer {
         addColumnIfAbsent("sys_user", "invite_token", "TEXT");
         addColumnIfAbsent("sys_user", "invite_expires_at", "INTEGER");
         addColumnIfAbsent("sys_user", "invite_project_id", "TEXT");
+        // 2026-12-15：姓名（以前只有用户名，成员之间只认得出一串账号名）；没填为 NULL，显示时退回用户名
+        addColumnIfAbsent("sys_user", "display_name", "TEXT");
 
         // Seed root admin account (idempotent)
         seedRootAccount();
@@ -524,6 +526,22 @@ public class SQLiteSchemaInitializer {
                 out_tokens  INTEGER,
                 duration_ms INTEGER,
                 created_at  INTEGER DEFAULT (strftime('%s','now'))
+            )
+            """);
+        // 2026-12-15：成员申请建团队项目（普通成员没有建项目的权限，申请后由管理员审批；
+        // 通过时管理员照着申请去建项目，建完把 projectId 回填，申请人自动成为项目成员）
+        jdbcTemplate.execute("""
+            CREATE TABLE IF NOT EXISTS team_project_request (
+                id           INTEGER PRIMARY KEY AUTOINCREMENT,
+                project_name TEXT NOT NULL,
+                reason       TEXT,
+                requester_id INTEGER NOT NULL,
+                status       TEXT NOT NULL DEFAULT 'PENDING',
+                decided_by   TEXT,
+                decided_at   INTEGER,
+                comment      TEXT,
+                project_id   TEXT,
+                created_at   INTEGER DEFAULT (strftime('%s','now'))
             )
             """);
         // v7.0 M2.2：agent 配置（指令/模型/技能绑定/Access/并发上限/运行时绑定）

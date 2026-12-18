@@ -1,5 +1,6 @@
 package com.huawei.hisi.ram.nodes.impl;
 
+import com.huawei.hisi.ram.nodes.RejectionFeedback;
 import lombok.extern.slf4j.Slf4j;
 
 import java.util.LinkedHashMap;
@@ -71,12 +72,21 @@ public abstract class ClaudeTechPlanLlmClient {
     protected String buildUserPrompt(Map<String, Object> impactOutput,
                                    Map<String, Object> implementOutput,
                                    String intent) {
+        return buildUserPrompt(impactOutput, implementOutput, intent, Map.of());
+    }
+
+    /** 带节点输入（F6）：有驳回意见时写进提示词，要求逐条回应。 */
+    protected String buildUserPrompt(Map<String, Object> impactOutput,
+                                   Map<String, Object> implementOutput,
+                                   String intent,
+                                   Map<String, Object> nodeInput) {
         StringBuilder sb = new StringBuilder();
         sb.append("## 需求描述\n").append(intent != null ? intent : "").append("\n\n");
         sb.append("## 影响分析结果\n");
         sb.append(impactOutput == null ? "（无影响分析数据）" : formatMap(impactOutput)).append("\n\n");
         sb.append("## 实现方案\n");
         sb.append(implementOutput == null ? "（无实现方案数据）" : formatMap(implementOutput)).append("\n\n");
+        sb.append(RejectionFeedback.promptBlock(RejectionFeedback.of(nodeInput)));
         sb.append("\n请使用工具深入分析代码，然后返回完整的技术方案 JSON。");
         return sb.toString();
     }
@@ -106,6 +116,10 @@ public abstract class ClaudeTechPlanLlmClient {
         out.put("risk_mitigations", asList(raw.get("risk_mitigations")));
         out.put("reasoning", raw.get("reasoning") instanceof String s ? s : String.join("\n", reasoning));
         out.put("markdown_report", raw.get("markdown_report") instanceof String s ? s : "");
+        List<String> feedbackResponses = RejectionFeedback.responsesOf(raw);
+        if (!feedbackResponses.isEmpty()) {
+            out.put(RejectionFeedback.RESPONSES_KEY, feedbackResponses);
+        }
 
         return out;
     }

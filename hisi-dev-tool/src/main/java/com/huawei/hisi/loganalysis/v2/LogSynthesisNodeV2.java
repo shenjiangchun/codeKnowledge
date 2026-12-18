@@ -17,6 +17,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 
 /**
@@ -27,7 +28,9 @@ import java.util.Set;
  *   <li>写作的输入只有「通过验证的假设 + 证据」，不让模型重新推理；</li>
  *   <li>写完之后再做一次引用校验，编造的引用会被替换成「未验证」标记并拉低置信度；</li>
  *   <li>证据清单由代码追加，保证与证据包一致；</li>
- *   <li>LLM 不可用时由证据直接生成确定性报告，流程不中断。</li>
+ *   <li>模型不可用、或给出的假设全部被否决时，由确定性内容成文，流程不中断：异常类型命中
+ *       {@link LogExceptionRules 已知规则}就用规则结论（故障模式、原因、修复建议、相关位置）；
+ *       没命中就如实写「自动规则未能确定根因」并列出异常类型、消息和栈顶几帧，不套固定建议表。</li>
  * </ul>
  *
  * <p>输出键与 v1 的 {@code ClaudeAnalyzeNode} 保持一致（供复用的 {@code ReportNode} 消费）：
@@ -58,18 +61,11 @@ public class LogSynthesisNodeV2 implements LogAnalysisDagNode {
             ## 修复建议
             """;
 
-    private static final Map<String, String> GENERIC_FIX = Map.of(
-            "空指针", "在抛出位置补充空值判断，并沿上游调用链确认该值由谁传入、为何为空",
-            "数据库", "核对 SQL 映射与表结构，检查参数绑定、约束与事务边界",
-            "超时", "检查下游依赖的耗时与超时配置，评估重试、熔断或降级",
-            "并发", "检查共享可变状态的加锁范围与可见性，确认是否存在竞态",
-            "配置", "核对配置项、Bean 装配与依赖版本是否完整匹配",
-            "外部依赖", "确认下游服务的地址、鉴权与可用性，补充失败时的兜底处理",
-            "类型转换", "在入参边界增加类型与格式校验，避免非法值进入业务逻辑",
-            "资源泄漏", "检查资源是否在 try-with-resources 或 finally 中释放",
-            "其它", "结合堆栈与源码定位抛出位置的直接原因，再向上游追查触发条件");
-
     private static final int APPENDIX_MAX_ROWS = 20;
+    /** 「未能确定根因」时列出的栈顶帧数。 */
+    private static final int UNDETERMINED_TOP_FRAMES = 6;
+    /** 「相关位置」里最多列几条没有角色标签的其它堆栈帧。 */
+    private static final int OTHER_FRAME_ROWS = 3;
 
     private final AgentLlmClient llm;
     private final int maxTokens;
@@ -102,10 +98,28 @@ public class LogSynthesisNodeV2 implements LogAnalysisDagNode {
 
         String markdown;
         if (selected.isEmpty()) {
-            // LLM 未给出可用假设：由证据直接生成确定性报告
-            markdown = buildEvidenceOnlyMarkdown(input, pack, patternType);
-            output.put("fixSuggestions", genericFixSuggestions(input, patternType));
-            confidence = "low";
+            // 没有可用的假设：异常类型命中已知规则就用规则结论，没命中就只陈述事实
+            LogExceptionRules.Facts facts = LogExceptionRules.factsOf(input);
+            Optional<LogExceptionRules.Match> rule = LogExceptionRules.match(facts);
+            if (rule.isPresent()) {
+                LogExceptionRules.Match match = rule.get();
+                log.info("[SynthesisV2] 无可用假设，异常类型命中已知规则: {} → {}", facts.exceptionType(), match.patternType());
+                patternType = match.patternType();
+                markdown = buildRuleMarkdown(input, pack, match, facts);
+                output.put("fixSuggestions", withLocation(match.fixes(), codeLocationOf(facts, pack)));
+                // 规则按异常类型下结论，不依赖被否决的假设；但规则看不到的东西（如校验的具体字段）仍要人核对
+                confidence = "medium";
+                output.put("patternConfidence", "high");
+            } else {
+                log.info("[SynthesisV2] 无可用假设，异常类型未命中已知规则: {}", facts.exceptionType());
+                // 模型给的故障模式随假设一起作废，只认规则能从异常名判出来的
+                patternType = LogHypothesisNodeV2.inferPatternType(parsedErrorOf(input), input.get("message"));
+                markdown = buildUndeterminedMarkdown(input, pack, facts);
+                output.put("fixSuggestions", List.of(undeterminedFix(codeLocationOf(facts, pack))));
+                confidence = "low";
+                output.put("patternConfidence", "low");
+            }
+            output.put("patternType", patternType);
         } else {
             output.put("fixSuggestions", fixSuggestionsOf(selected));
             markdown = null;
@@ -171,48 +185,241 @@ public class LogSynthesisNodeV2 implements LogAnalysisDagNode {
         return sb.toString();
     }
 
-    /** 没有可用假设时的报告：只陈述证据里能直接读到的事实。 */
-    @SuppressWarnings("unchecked")
-    private String buildEvidenceOnlyMarkdown(Map<String, Object> input, EvidencePack pack, String patternType) {
+    /** 命中已知规则时的报告：结论、原因、修复建议都来自规则，位置来自证据表里的堆栈帧与控制器。 */
+    private String buildRuleMarkdown(Map<String, Object> input, EvidencePack pack,
+                                     LogExceptionRules.Match match, LogExceptionRules.Facts facts) {
         StringBuilder sb = new StringBuilder("## 根因结论\n\n");
-        sb.append(fallbackBanner(input)).append("\n\n");
-        Map<String, Object> parsedError = input.get("parsedError") instanceof Map<?, ?> m ? (Map<String, Object>) m : Map.of();
-        sb.append("- 故障模式：").append(patternType).append('\n');
-        sb.append("- 根因异常：").append(textOr(parsedError.get("rootCauseException"), "未知")).append('\n');
-        pack.list().stream().filter(a -> "frame".equals(a.kind())).limit(4).forEach(a ->
-                sb.append("- ").append(a.kindLabel()).append("：`").append(a.methodRef()).append("()` ").append("[[").append(a.id()).append("]]\n"));
+        sb.append(ruleBanner(input)).append("\n\n");
+        sb.append("- 故障模式：").append(match.patternType()).append('\n');
+        sb.append("- 结论：").append(match.conclusion()).append('\n');
+        appendLocations(sb, facts, pack);
 
         sb.append("\n## 因果链\n\n");
+        int no = 1;
+        for (String cause : match.causes()) {
+            sb.append(no++).append(". ").append(cause).append('\n');
+        }
+        appendUpstream(sb, pack);
+
+        sb.append("\n## 修复建议\n\n");
+        for (Map<String, Object> fix : withLocation(match.fixes(), codeLocationOf(facts, pack))) {
+            sb.append("- **[").append(fix.get("priority")).append("]** ").append(fix.get("suggestion"));
+            String code = textOr(fix.get("affectedCode"), "");
+            if (!code.isEmpty()) {
+                sb.append("（位置：`").append(code).append("`）");
+            }
+            sb.append("；预期效果：").append(fix.get("expectedEffect")).append('\n');
+        }
+        return sb.toString();
+    }
+
+    /**
+     * 规则也没命中时的报告：只陈述从堆栈里直接读到的事实，明确写「自动规则未能确定根因」。
+     * 不按故障模式套固定的修复建议——那样容易给出和真实原因不相干的结论。
+     */
+    private String buildUndeterminedMarkdown(Map<String, Object> input, EvidencePack pack,
+                                             LogExceptionRules.Facts facts) {
+        StringBuilder sb = new StringBuilder("## 根因结论\n\n");
+        sb.append(fallbackBanner(input)).append("\n\n");
+        sb.append("- **自动规则未能确定根因**：异常类型 ").append(code(typeLabel(facts)))
+                .append(" 不在已知规则内，模型也没有给出通过验证的假设。下面只是从堆栈和日志里直接读到的事实，不是结论。\n");
+        sb.append("- 异常消息：").append(facts.messageForDisplay() == null ? "（无）" : facts.messageForDisplay()).append('\n');
+        String request = facts.requestLabel();
+        if (request != null) {
+            sb.append("- 日志里的请求：").append(request).append('\n');
+        }
+        appendLocations(sb, facts, pack);
+        List<String> top = topFramesOf(input);
+        sb.append("- 栈顶几帧：\n");
+        if (top.isEmpty()) {
+            sb.append("  - （堆栈里没有可解析的帧）\n");
+        }
+        for (int i = 0; i < top.size(); i++) {
+            sb.append("  ").append(i + 1).append(". ").append(top.get(i)).append('\n');
+        }
+
+        sb.append("\n## 因果链\n\n");
+        appendUpstream(sb, pack);
+
+        sb.append("\n## 修复建议\n\n")
+                .append("- 自动规则未能确定根因，这次不按故障模式套固定的修复建议。")
+                .append("可以带上项目路径重新分析，让模型结合图谱和源码给出假设；或对照上面的异常类型、消息和栈顶帧人工判断。\n");
+        return sb.toString();
+    }
+
+    /**
+     * 命中已知规则时报告开头的说明：结论来自规则，不依赖被否决的假设。
+     * 「模型没参与」与「模型给出的假设都没通过验证」要分开写（2026-12-08 全量 E2E 实测）。
+     */
+    static String ruleBanner(Map<String, Object> input) {
+        Object total = hypothesesTotal(input);
+        if (total instanceof Number n && n.intValue() > 0) {
+            return "> 模型给出了 " + n + " 条根因假设，均未通过验证（理由见「验证结果」）；"
+                    + "以下结论由已知规则按异常类型直接给出，不依赖这些假设。";
+        }
+        return "> LLM 未参与本次分析；以下结论由已知规则按异常类型直接给出。";
+    }
+
+    /** 规则也没命中时报告开头的说明。 */
+    static String fallbackBanner(Map<String, Object> input) {
+        Object total = hypothesesTotal(input);
+        if (total instanceof Number n && n.intValue() > 0) {
+            return "> 模型给出了 " + n + " 条根因假设，均未通过验证（理由见「验证结果」），自动规则也没能确定根因；"
+                    + "以下只是从堆栈与调用图里读出的事实，置信度：低。";
+        }
+        return "> LLM 未参与本次分析，自动规则也没能确定根因；以下只是从堆栈与调用图里读出的事实，置信度：低。";
+    }
+
+    private static Object hypothesesTotal(Map<String, Object> input) {
+        if (input.get(LogVerifyNodeV2.KEY_VERIFICATION) instanceof Map<?, ?> verification
+                && verification.get("overall") instanceof Map<?, ?> overall) {
+            return overall.get("total");
+        }
+        return null;
+    }
+
+    /** 「相关位置」的几行：图谱里对上的控制器方法、日志里的请求、抛出点与项目内最近调用方。 */
+    private static void appendLocations(StringBuilder sb, LogExceptionRules.Facts facts, EvidencePack pack) {
+        sb.append("- 相关位置：\n");
+        String controller = facts == null ? null : facts.controllerRef();
+        for (String location : LogExceptionRules.locationsOf(facts)) {
+            sb.append("  - ").append(location);
+            if (controller != null && location.startsWith("控制器方法")) {
+                EvidenceAnchor entry = findAnchor(pack, "entry", controller);
+                if (entry != null) {
+                    sb.append(" [[").append(entry.id()).append("]]");
+                }
+            }
+            sb.append('\n');
+        }
+        boolean thrownByFramework = false;
+        int others = 0;
+        for (EvidenceAnchor a : pack.list()) {
+            if (!"frame".equals(a.kind())) {
+                continue;
+            }
+            String role = roleOf(a.summary());
+            if (LogKgEvidenceNodeV2.isThrowSite(role)) {
+                thrownByFramework = LogKgEvidenceNodeV2.isFrameworkThrowSite(role);
+                sb.append("  - 抛出点：`").append(a.methodRef()).append("()`（")
+                        .append(thrownByFramework ? "框架类" : "项目类").append("） [[").append(a.id()).append("]]\n");
+            } else if (LogKgEvidenceNodeV2.ROLE_PROJECT_CALLER.equals(role)) {
+                sb.append("  - 项目内最近调用方：`").append(a.methodRef()).append("()`");
+                if (thrownByFramework) {
+                    // 别再把离栈顶最近的项目帧当成出错的地方（2026-12-14 真机实测：过滤器被贴成了抛出点）
+                    sb.append("（异常不是这里抛的：它只是调用链上离栈顶最近的项目代码，与问题是否有关要看它的逻辑）");
+                }
+                sb.append(" [[").append(a.id()).append("]]\n");
+            } else if (others < OTHER_FRAME_ROWS) {
+                // 调用链上更靠外的帧；没有角色标签的旧数据也按堆栈帧列出，保证能被引用进证据清单
+                others++;
+                sb.append("  - 调用链上的其它帧：`").append(a.methodRef()).append("()` [[").append(a.id()).append("]]\n");
+            }
+        }
+    }
+
+    /** 因果链一节里来自调用图的部分：上游调用链与可达的入口点。 */
+    private static void appendUpstream(StringBuilder sb, EvidencePack pack) {
         List<EvidenceAnchor> upstream = pack.list().stream().filter(a -> "upstream".equals(a.kind())).toList();
         if (upstream.isEmpty()) {
             sb.append("- 调用图中没有找到上游调用信息（项目未建图，或相关方法不在图中）。\n");
         } else {
             upstream.forEach(a -> sb.append("- ").append(a.summary()).append(" [[").append(a.id()).append("]]\n"));
         }
-        List<EvidenceAnchor> entries = pack.list().stream().filter(a -> "entry".equals(a.kind())).toList();
+        // 日志里的请求对应的控制器方法已经在「相关位置」里列过，这里不重复
+        List<EvidenceAnchor> entries = pack.list().stream()
+                .filter(a -> "entry".equals(a.kind()) && !String.valueOf(a.summary()).startsWith("日志里的请求"))
+                .toList();
         if (!entries.isEmpty()) {
             sb.append("\n可达的入口点：\n");
             entries.forEach(a -> sb.append("- ").append(a.summary()).append(" [[").append(a.id()).append("]]\n"));
         }
-        return sb.toString();
     }
 
     /**
-     * 退化报告开头的说明。「模型没参与」（不可用，或没给出假设）与「模型给出的假设都没通过验证」是两回事：
-     * 后者模型其实参与了，写成「未参与」与事实不符（2026-12-08 全量 E2E 实测）。
+     * 修复建议落在哪段代码上：图谱里对上的控制器方法，其次是项目类里的抛出点。
+     * 异常是框架类抛的、又没对上控制器时不给位置（「项目内最近调用方」只是离栈顶最近的项目代码，
+     * 把它当成要改的地方会误导）；请求行与调用方在报告的「相关位置」里另有说明。
      */
+    static String codeLocationOf(LogExceptionRules.Facts facts, EvidencePack pack) {
+        String controller = facts == null ? null : facts.controllerRef();
+        if (controller != null) {
+            return controller;
+        }
+        for (EvidenceAnchor a : pack.list()) {
+            if ("frame".equals(a.kind()) && a.methodRef() != null
+                    && LogKgEvidenceNodeV2.ROLE_THROW_SITE_PROJECT.equals(roleOf(a.summary()))) {
+                return a.methodRef();
+            }
+        }
+        return "";
+    }
+
+    /** 规则给的修复建议没写位置时，补上报告里定位到的代码位置。 */
+    private static List<Map<String, Object>> withLocation(List<Map<String, Object>> fixes, String location) {
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (Map<String, Object> fix : fixes) {
+            if (textOr(fix.get("affectedCode"), "").isEmpty() && !location.isEmpty()) {
+                Map<String, Object> copy = new LinkedHashMap<>(fix);
+                copy.put("affectedCode", location);
+                out.add(copy);
+            } else {
+                out.add(fix);
+            }
+        }
+        return out;
+    }
+
+    /** 规则没命中时唯一的一条建议：如实说没有结论，不套固定建议表。 */
+    private static Map<String, Object> undeterminedFix(String location) {
+        Map<String, Object> s = new LinkedHashMap<>();
+        s.put("suggestion", "自动规则未能确定根因，未给出修复建议：请带上项目路径重新分析，"
+                + "或对照报告里的异常类型、消息和栈顶帧人工判断");
+        s.put("priority", "P2");
+        s.put("affectedCode", location);
+        s.put("expectedEffect", "定位到真实根因后再给修复方案");
+        return s;
+    }
+
+    /** 证据说明末尾方括号里的角色标签，如「抛出点·框架类」；没有则返回空串。 */
+    private static String roleOf(String summary) {
+        if (summary == null) {
+            return "";
+        }
+        int open = summary.lastIndexOf('[');
+        return open >= 0 && summary.endsWith("]") ? summary.substring(open + 1, summary.length() - 1) : "";
+    }
+
+    private static EvidenceAnchor findAnchor(EvidencePack pack, String kind, String methodRef) {
+        return pack.list().stream()
+                .filter(a -> kind.equals(a.kind()) && methodRef.equals(a.methodRef()))
+                .findFirst()
+                .orElse(null);
+    }
+
     @SuppressWarnings("unchecked")
-    static String fallbackBanner(Map<String, Object> input) {
-        Object total = null;
-        if (input.get(LogVerifyNodeV2.KEY_VERIFICATION) instanceof Map<?, ?> verification
-                && verification.get("overall") instanceof Map<?, ?> overall) {
-            total = overall.get("total");
+    private static List<String> topFramesOf(Map<String, Object> input) {
+        if (input.get(LogKgEvidenceNodeV2.KEY_STACK_TOP) instanceof List<?> listed) {
+            return (List<String>) listed;
         }
-        if (total instanceof Number n && n.intValue() > 0) {
-            return "> 模型给出了 " + n + " 条根因假设，均未通过验证（理由见「验证结果」），"
-                    + "以下内容由确定性规则根据堆栈与调用图整理，置信度：低。";
-        }
-        return "> LLM 未参与本次分析，以下内容由确定性规则根据堆栈与调用图整理，置信度：低。";
+        String stackTrace = input.get("stackTrace") instanceof String s ? s : null;
+        return LogExceptionRules.topFrames(stackTrace, UNDETERMINED_TOP_FRAMES);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> parsedErrorOf(Map<String, Object> input) {
+        return input.get("parsedError") instanceof Map<?, ?> m ? (Map<String, Object>) m : null;
+    }
+
+    /** 异常的类型标签：简单类名，能拿到全限定名时一并写出。 */
+    private static String typeLabel(LogExceptionRules.Facts facts) {
+        String type = facts.exceptionType() == null ? "未知" : facts.exceptionType();
+        return facts.exceptionFqcn() == null || facts.exceptionFqcn().equals(type) ? type
+                : facts.exceptionFqcn() + "（" + type + "）";
+    }
+
+    private static String code(String s) {
+        return "`" + s + "`";
     }
 
     /** LLM 综合成文失败时的报告：按假设逐条列出，不加工。 */
@@ -259,19 +466,6 @@ public class LogSynthesisNodeV2 implements LogAnalysisDagNode {
             out.add(s);
         }
         return out;
-    }
-
-    private List<Map<String, Object>> genericFixSuggestions(Map<String, Object> input, String patternType) {
-        String affected = input.get("rootCauseFrames") instanceof List<?> frames && !frames.isEmpty()
-                && frames.get(0) instanceof Map<?, ?> f
-                ? textOr(f.get("className"), "") + "." + textOr(f.get("methodName"), "")
-                : "";
-        Map<String, Object> s = new LinkedHashMap<>();
-        s.put("suggestion", GENERIC_FIX.getOrDefault(patternType, GENERIC_FIX.get("其它")));
-        s.put("priority", "P1");
-        s.put("affectedCode", affected);
-        s.put("expectedEffect", "定位并消除触发该异常的直接条件");
-        return List.of(s);
     }
 
     /** 证据清单由代码追加：优先列出正文引用过的证据。 */

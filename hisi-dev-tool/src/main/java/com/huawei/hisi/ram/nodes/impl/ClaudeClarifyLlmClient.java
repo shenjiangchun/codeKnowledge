@@ -1,6 +1,7 @@
 package com.huawei.hisi.ram.nodes.impl;
 
 import com.huawei.hisi.ram.nodes.CodeContextItem;
+import com.huawei.hisi.ram.nodes.RejectionFeedback;
 import lombok.extern.slf4j.Slf4j;
 
 import java.util.LinkedHashMap;
@@ -302,6 +303,12 @@ public abstract class ClaudeClarifyLlmClient {
             sb.append("=== End of clarification history ===\n\n");
             sb.append("OUTPUT THE JSON NOW. Do NOT call any tools. Do NOT explore any code.\n\n");
         }
+        // 人工门的驳回意见：决策人驳回了上一版结果，意见原样带给模型，并要求逐条回应
+        String feedback = RejectionFeedback.of(hints);
+        if (feedback != null) {
+            sb.append(RejectionFeedback.promptBlock(feedback));
+            sb.append("这是上一版结果被驳回后的重做，不要原样重发上一版。\n\n");
+        }
         sb.append("Return the JSON object now.");
         return sb.toString();
     }
@@ -365,6 +372,11 @@ public abstract class ClaudeClarifyLlmClient {
         putFinding(out, raw, "target_methods", rounds);
         putFinding(out, raw, "constraints", rounds);
         putFinding(out, raw, "code_analysis_summary", rounds);
+        // 对驳回意见的逐条回应：原样带给下游与导出
+        List<String> responses = RejectionFeedback.responsesOf(raw);
+        if (!responses.isEmpty()) {
+            out.put(RejectionFeedback.RESPONSES_KEY, responses);
+        }
         return out;
     }
 

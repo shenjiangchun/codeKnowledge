@@ -73,7 +73,10 @@ class Neo4jInitializerTest {
 
     @Test
     void initializeConstraintsAndIndexes() {
-        try (Driver driver = GraphDatabase.driver(URI, AuthTokens.basic(USERNAME, Neo4jTestSupport.requirePassword()));
+        // 口令在 try 外取：缺失时 requirePassword 的 assumption 中止（跳过），
+        // 不落入下面 catch(Exception) 被转成失败（2026-12-17：临时副本全量回归里它是唯一的「失败」）
+        String password = Neo4jTestSupport.requirePassword();
+        try (Driver driver = GraphDatabase.driver(URI, AuthTokens.basic(USERNAME, password));
              Session session = driver.session()) {
 
             int successCount = 0;

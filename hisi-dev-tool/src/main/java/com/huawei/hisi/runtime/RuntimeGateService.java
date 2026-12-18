@@ -13,7 +13,7 @@ import java.util.Map;
 
 /**
  * 人工门回复处理（v7.0 M2.9 多 run 模型）：
- * - 决策人评论「确认 A / 驳回：原因 / 追问：问题」→ 更新现场并创建新 run（排队）
+ * - 决策人评论「确认 A / 驳回：原因 / 追问：问题」→ 更新现场并创建新 run（排队）；追问先答复再回到人工门
  * - 等待超时（7 天）仅再提醒一次，不自动放行/取消
  * 注意与唤醒规则的分工：门格式评论不触发 comment 唤醒（WakeupService 已跳过），
  * 而由本服务承接「续接同一修复链」的语义。
@@ -53,13 +53,23 @@ public class RuntimeGateService {
             nextStage = HiSiChainEngine.STAGE_SPEC;
             log.info("[HiSiRuntime] 人工门确认 issue={} → SPEC", issueId);
         } else if (trimmed.startsWith("驳回")) {
+            String reason = trimmed.substring("驳回".length()).strip();
+            // 驳回必须带原因：没有原因的驳回对模型没有任何指导（2026-12-16 角色复测实锤：只写「驳回」二字也重出方案）
+            if (reason.isEmpty()) {
+                issueRepository.addComment(issueId, "runtime",
+                        "收到「驳回」，但没有写原因。请回复「驳回：原因」——说明哪里不对，智能体才能照着改。");
+                log.info("[HiSiRuntime] 人工门驳回缺原因 issue={}，已提醒补原因", issueId);
+                return;
+            }
             nextStage = HiSiChainEngine.STAGE_PLAN;
             ctx.put("feedback", trimmed);
             log.info("[HiSiRuntime] 人工门驳回 issue={} → PLAN（带反馈重出）", issueId);
         } else if (trimmed.startsWith("追问")) {
-            nextStage = HiSiChainEngine.STAGE_GATE;
+            // 起一步专门答复（答完回到人工门继续等）。以前直接回到 GATE，结果是原样重发一遍方案，
+            // 问题没有任何人回答（2026-12-14 真机实测）。
+            nextStage = HiSiChainEngine.STAGE_ANSWER;
             ctx.put("question", trimmed);
-            log.info("[HiSiRuntime] 人工门追问 issue={} → 同链回答后再等", issueId);
+            log.info("[HiSiRuntime] 人工门追问 issue={} → ANSWER（答复后回到 GATE）", issueId);
         } else {
             return;
         }

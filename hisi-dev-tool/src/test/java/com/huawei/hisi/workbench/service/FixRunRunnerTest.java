@@ -127,7 +127,7 @@ class FixRunRunnerTest {
     private void start(int stageIndex) {
         runner = new FixRunRunner(workbenchRepository, runRepository, sessionRepository, eventRepository,
                 cancelRegistry, new WorkbenchEventSink(eventRepository, new ObjectMapper()),
-                handlers(), new ObjectMapper(), 2, 2);
+                handlers(), new ObjectMapper(), mock(WorkbenchStatusMirror.class), 2, 2);
         runner.submit(run(stageIndex));
     }
 
@@ -241,7 +241,7 @@ class FixRunRunnerTest {
         java.util.concurrent.atomic.AtomicLong parked = new java.util.concurrent.atomic.AtomicLong();
         runner = new FixRunRunner(workbenchRepository, runRepository, sessionRepository, eventRepository,
                 cancelRegistry, new WorkbenchEventSink(eventRepository, new ObjectMapper()),
-                handlers(), new ObjectMapper(), 2, 2);
+                handlers(), new ObjectMapper(), mock(WorkbenchStatusMirror.class), 2, 2);
         runner.setOnConfirmParked(parked::set);
         runner.submit(run(0));
 

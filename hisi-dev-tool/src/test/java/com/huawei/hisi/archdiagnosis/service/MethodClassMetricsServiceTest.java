@@ -167,7 +167,7 @@ class MethodClassMetricsServiceTest {
         Result edges = resultOf(List.of(
             Map.of("source", "com.a.OrderService", "target", "com.b.PaymentService", "weight", 3L)));
 
-        when(session.run(contains("coalesce(m.packageName"), anyMap())).thenReturn(nodes);
+        when(session.run(contains("m.packageName AS packageName"), anyMap())).thenReturn(nodes);
         when(session.run(contains("count(r)"), anyMap())).thenReturn(edges);
 
         Map<String, Object> result = service.classCallGraph(List.of("/test"));
@@ -190,7 +190,7 @@ class MethodClassMetricsServiceTest {
             Map.of("className", "com.a.OrderService", "packageName", "com.a")));
         Result edges = resultOf(List.of());
 
-        when(session.run(contains("coalesce(m.packageName"), anyMap())).thenReturn(nodes);
+        when(session.run(contains("m.packageName AS packageName"), anyMap())).thenReturn(nodes);
         when(session.run(contains("count(r)"), anyMap())).thenReturn(edges);
 
         Map<String, Object> result = service.classCallGraph(List.of("/test"));

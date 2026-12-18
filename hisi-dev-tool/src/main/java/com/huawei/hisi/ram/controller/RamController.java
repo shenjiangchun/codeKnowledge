@@ -3,7 +3,9 @@ package com.huawei.hisi.ram.controller;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.huawei.hisi.config.SecurityContext;
 import com.huawei.hisi.model.ApiResponse;
+import com.huawei.hisi.ram.export.RamSessionMarkdownExporter;
 import com.huawei.hisi.ram.mcp.McpResponse;
 import com.huawei.hisi.ram.mcp.RamMcpServer;
 import com.huawei.hisi.ram.model.AgentEvent;
@@ -27,6 +29,7 @@ import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 
 import java.io.IOException;
@@ -215,15 +218,16 @@ public class RamController {
     public record StartSessionResponse(String sessionId) {}
 
     @PostMapping("/sessions")
-    public ApiResponse<StartSessionResponse> startSession(@RequestBody StartSessionRequest request) {
+    public ApiResponse<StartSessionResponse> startSession(@RequestBody StartSessionRequest request,
+                                                          HttpServletRequest httpServletRequest) {
         log.info("[RAM][POST /sessions] entry request={}", request);
         if (request == null || request.rawInput() == null || request.rawInput().isBlank()) {
             log.warn("[RAM][POST /sessions] rejecting: rawInput is blank");
             return ApiResponse.error(400, "rawInput is required");
         }
         String handle = UUID.randomUUID().toString();
-        String userId = (request.userId() == null || request.userId().isBlank())
-                ? "anonymous" : request.userId();
+        // 发起人：以前没带 userId 就一律记成 anonymous，导出件里看不出是谁发起的
+        String userId = initiatorOf(request.userId(), httpServletRequest);
 
         // Build project_paths from both single and multi-select fields
         java.util.List<String> allPaths = new java.util.ArrayList<>();
@@ -284,6 +288,20 @@ public class RamController {
         return ApiResponse.success(new StartSessionResponse(handle));
     }
 
+    /**
+     * 会话的发起人：优先用登录态里的用户名（前端建会话时不带 userId），其次才是请求体里的，
+     * 都没有才记 anonymous。
+     */
+    static String initiatorOf(String requested, HttpServletRequest request) {
+        if (request != null) {
+            Object ctx = request.getAttribute(SecurityContext.ATTR_NAME);
+            if (ctx instanceof SecurityContext sc && sc.username() != null && !sc.username().isBlank()) {
+                return sc.username();
+            }
+        }
+        return requested == null || requested.isBlank() ? "anonymous" : requested;
+    }
+
     private void dispatchAnalyze(String handle, Map<String, Object> args) {
         log.info("[RAM][dispatchAnalyze] start handle={} args.keys={} sid={}",
                 handle, args.keySet(), args.get("session_id"));
@@ -310,7 +328,13 @@ public class RamController {
 
     public record SessionInfoResponse(String status, long currentSeq,
                                        boolean clarifyPending, boolean hitlPending,
-                                       String hitlNodeName) {}
+                                       String hitlNodeName,
+                                       String currentNode,
+                                       Map<String, Object> hitlGate) {}
+
+    /** 人工门摘要里带给前端的字段：校验门比普通的节点确认多出 kind / title / blockers / attempt。 */
+    private static final List<String> GATE_FIELDS = List.of(
+            "nodeName", "kind", "title", "blockers", "attempt", "autoReworkDone");
 
     @GetMapping("/sessions/{sid}")
     public ApiResponse<SessionInfoResponse> sessionInfo(@PathVariable("sid") String handle) {
@@ -327,7 +351,9 @@ public class RamController {
         boolean clarifyPending = false;
         boolean hitlPending = false;
         String hitlNodeName = null;
-        for (AgentEvent ev : eventRepository.findBySessionId(backendId)) {
+        Map<String, Object> hitlGate = null;
+        List<AgentEvent> events = eventRepository.findBySessionId(backendId);
+        for (AgentEvent ev : events) {
             if (ev.getType() == EventType.CLARIFY_REQ) {
                 clarifyPending = true;
             } else if (ev.getType() == EventType.CLARIFY_RES) {
@@ -337,14 +363,28 @@ public class RamController {
                 Map<String, Object> payload = parseJsonPayload(
                         ev.getPayload() == null ? "" : ev.getPayload());
                 hitlNodeName = payload.get("nodeName") instanceof String s ? s : null;
+                hitlGate = gateOf(payload);
             } else if (ev.getType() == EventType.HITL_RES) {
                 hitlPending = false;
                 hitlNodeName = null;
+                hitlGate = null;
             }
         }
+        // 会话行上的 current_node 在老会话里一直是 clarify，按状态和事件重新推断
+        String currentNode = RamSessionMarkdownExporter.currentNodeOf(events, status, objectMapper);
         return ApiResponse.success(new SessionInfoResponse(
                 status == null ? null : status.name(), currentSeq,
-                clarifyPending, hitlPending, hitlNodeName));
+                clarifyPending, hitlPending, hitlNodeName, currentNode, hitlGate));
+    }
+
+    private static Map<String, Object> gateOf(Map<String, Object> payload) {
+        Map<String, Object> gate = new LinkedHashMap<>();
+        for (String field : GATE_FIELDS) {
+            if (payload.get(field) != null) {
+                gate.put(field, payload.get(field));
+            }
+        }
+        return gate;
     }
 
     // ---------------------------------------------------------------------
@@ -946,27 +986,56 @@ public class RamController {
                                   long createdAt, long updatedAt) {}
 
     @GetMapping("/sessions")
-    public ApiResponse<List<SessionSummary>> listSessions(
+    public ApiResponse<List<SessionSummary>> listSessions(HttpServletRequest request,
             @RequestParam(value = "limit", defaultValue = "50") int limit,
             @RequestParam(value = "sessionType", required = false) String sessionType) {
+        SecurityContext ctx = (SecurityContext) request.getAttribute(SecurityContext.ATTR_NAME);
+        String user = ctx == null ? null : ctx.username();
         List<AgentSession> sessions;
-        if (sessionType != null && !sessionType.isBlank()) {
-            sessions = sessionRepository.listRecentBySessionTypeExcludingUserId(sessionType, "merge-analysis", Math.min(limit, 200));
-        } else {
+        if (user == null) {
+            // 匿名（拦不到时兜底）：只给 merge-analysis 之外的历史，与旧行为一致
             sessions = sessionRepository.listRecentExcludingUserId("merge-analysis", Math.min(limit, 200));
+        } else {
+            // 分析会话按人隔离：以前把所有人的会话都列出来，新成员看到陌生人的机器路径、失败会话
+            // 甚至仍在更新的会话（2026-12-16 角色复测）。只看自己发起的。
+            sessions = sessionRepository.listRecentByUserId(user, Math.min(limit, 200));
+        }
+        if (sessionType != null && !sessionType.isBlank()) {
+            sessions = sessions.stream()
+                    .filter(s -> s.getSessionType() != null && sessionType.equalsIgnoreCase(s.getSessionType().name()))
+                    .toList();
         }
         List<SessionSummary> summaries = sessions.stream()
+                .filter(s -> !"merge-analysis".equals(s.getUserId()))
                 .map(s -> new SessionSummary(
                         s.getUuid(),
                         s.getStatus() == null ? null : s.getStatus().name(),
                         s.getCurrentNode(),
-                        s.getIntent(),
+                        displayIntent(s.getIntent()),
                         s.getProjectPaths(),
                         s.getSessionType() == null ? SessionType.DEMAND.name() : s.getSessionType().name(),
                         s.getCreatedAt() * 1000L,
                         s.getUpdatedAt() * 1000L))
                 .toList();
         return ApiResponse.success(summaries);
+    }
+
+    /** 列表标题里的完整本机路径换成项目名：老会话的 intent 带着创建者机器的盘符路径（2026-12-16 角色复测）。 */
+    private static final java.util.regex.Pattern DRIVE_PATH =
+            java.util.regex.Pattern.compile("[A-Za-z]:[\\\\/][^ ]*");
+
+    private static String displayIntent(String intent) {
+        if (intent == null || intent.isBlank()) {
+            return intent;
+        }
+        String out = intent;
+        java.util.regex.Matcher m = DRIVE_PATH.matcher(out);
+        while (m.find()) {
+            String path = m.group();
+            int slash = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'));
+            out = out.replace(path, slash >= 0 && slash < path.length() - 1 ? path.substring(slash + 1) : path);
+        }
+        return out;
     }
 
     // ---------------------------------------------------------------------
@@ -1175,23 +1244,21 @@ public class RamController {
     @GetMapping("/sessions/{sid}/export/md")
     public ResponseEntity<byte[]> exportSessionAsMd(@PathVariable("sid") String handle) {
         Long backendId = sessionMappingService.resolveBackendId(handle);
-        if (backendId == null) {
-            return ResponseEntity.notFound().build();
-        }
-        
-        try {
-            String mdContent = reportExportService.exportRamSessionAsMd(handle);
-            HttpHeaders headers = new HttpHeaders();
-            headers.setContentType(MediaType.TEXT_MARKDOWN);
-            headers.setContentDisposition(ContentDisposition.attachment()
-                    .filename("ram-session-" + handle + ".md")
-                    .build());
-            return ResponseEntity.ok()
-                    .headers(headers)
-                    .body(mdContent.getBytes(java.nio.charset.StandardCharsets.UTF_8));
-        } catch (IllegalArgumentException e) {
+        AgentSession session = backendId == null ? null : sessionRepository.findById(backendId).orElse(null);
+        if (session == null) {
             log.warn("[RAM][export-md] session not found: handle={}", handle);
             return ResponseEntity.notFound().build();
         }
+        // 各节点的结果渲染成可读章节；不再走 ReportExportService（那一版把对象 toString 原样打印）
+        List<AgentEvent> events = eventRepository.findBySessionId(backendId);
+        String mdContent = RamSessionMarkdownExporter.render(session, events, objectMapper);
+        HttpHeaders headers = new HttpHeaders();
+        headers.setContentType(MediaType.TEXT_MARKDOWN);
+        headers.setContentDisposition(ContentDisposition.attachment()
+                .filename("ram-session-" + handle + ".md")
+                .build());
+        return ResponseEntity.ok()
+                .headers(headers)
+                .body(mdContent.getBytes(java.nio.charset.StandardCharsets.UTF_8));
     }
 }

@@ -46,8 +46,10 @@ class ArchDiagnosisReportServiceTest {
     private ArchDiagnosisSnapshotRepository snapshotRepository;
 
     private ArchDiagnosisReportService service() {
+        // 最后一个参数是图谱新鲜度（F11）；这里不接图库
         return new ArchDiagnosisReportService(v1, metricsService, smellDetector,
-                verticalDomainAggregator, verticalDomainNamer, snapshotRepository, new ObjectMapper());
+                verticalDomainAggregator, verticalDomainNamer, snapshotRepository, new ObjectMapper(),
+                new com.huawei.hisi.ram.kg.GraphFreshness(null));
     }
 
     /** 所有底层查询默认返回空成功响应，避免 NPE；单个用例再覆盖关注项。 */

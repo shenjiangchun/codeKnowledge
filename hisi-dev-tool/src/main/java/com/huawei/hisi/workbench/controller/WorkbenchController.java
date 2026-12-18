@@ -12,6 +12,7 @@ import com.huawei.hisi.workbench.repository.WorkbenchFixRunRepository;
 import com.huawei.hisi.workbench.repository.WorkbenchRepository;
 import com.huawei.hisi.workbench.service.DebtItemSyncService;
 import com.huawei.hisi.workbench.service.FixRunService;
+import com.huawei.hisi.workbench.service.WorkbenchStatusMirror;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -43,6 +44,8 @@ public class WorkbenchController {
     private final DebtItemSyncService syncService;
     private final FixRunService fixRunService;
     private final ObjectMapper objectMapper;
+    /** 2026-12-17 归一：手动忽略/恢复待办时回写源 issue。 */
+    private final WorkbenchStatusMirror statusMirror;
 
     /** 清零看板顶部的总览数字与按项目的分布。 */
     @GetMapping("/summary")
@@ -68,13 +71,13 @@ public class WorkbenchController {
                             cleared7d++;
                         }
                     }
-                    case WorkbenchItem.STATUS_FAILED -> failed++;
+                    // 修复失败 ≠ 债已清零：这条债还在，与技术债看板 /api/team/debt/kpi 同口径计入 open（2026-12-16 角色复测：两页余额 96 vs 101）
+                    case WorkbenchItem.STATUS_FAILED -> { failed++; open++; }
                     case WorkbenchItem.STATUS_IGNORED -> ignored++;
                     default -> { }
                 }
                 if (!WorkbenchItem.STATUS_DONE.equals(item.getStatus())
-                        && !WorkbenchItem.STATUS_IGNORED.equals(item.getStatus())
-                        && !WorkbenchItem.STATUS_FAILED.equals(item.getStatus())) {
+                        && !WorkbenchItem.STATUS_IGNORED.equals(item.getStatus())) {
                     switch (item.getSeverity() == null ? "P2" : item.getSeverity()) {
                         case "P0" -> p0++;
                         case "P1" -> p1++;
@@ -86,7 +89,7 @@ public class WorkbenchController {
                     byProject.get(item.getProjectPath()).merge("done", 1L, Long::sum);
                 }
                 if (WorkbenchItem.STATUS_NEW.equals(item.getStatus()) || WorkbenchItem.STATUS_RUNNING.equals(item.getStatus())
-                        || WorkbenchItem.STATUS_WAITING.equals(item.getStatus())) {
+                        || WorkbenchItem.STATUS_WAITING.equals(item.getStatus()) || WorkbenchItem.STATUS_FAILED.equals(item.getStatus())) {
                     byProject.get(item.getProjectPath()).merge("open", 1L, Long::sum);
                 }
             }
@@ -328,6 +331,8 @@ public class WorkbenchController {
     private ApiResponse<Void> setStatus(WorkbenchItem item, String status) {
         item.setStatus(status);
         workbenchRepository.updateStatus(item.getId(), status, item.getCurrentRunId());
+        // 2026-12-17 归一：手动忽略/恢复同样回写源 issue
+        statusMirror.onItemStatusChanged(item.getItemKey(), status);
         return ApiResponse.success(null);
     }
 

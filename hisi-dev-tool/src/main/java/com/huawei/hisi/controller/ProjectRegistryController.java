@@ -6,6 +6,7 @@ import com.huawei.hisi.model.Project;
 import com.huawei.hisi.model.ProjectMember;
 import com.huawei.hisi.repository.ProjectRepository;
 import com.huawei.hisi.repository.UserRepository;
+import com.huawei.hisi.service.NotificationService;
 import com.huawei.hisi.service.ProjectAccessService;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.RequiredArgsConstructor;
@@ -20,6 +21,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 /**
@@ -39,6 +41,7 @@ public class ProjectRegistryController {
     private final ProjectRepository projectRepository;
     private final UserRepository userRepository;
     private final ProjectAccessService accessService;
+    private final NotificationService notificationService;
 
     public record CreateProjectRequest(String name, String codehubUrl, String canonicalRoot,
                                        String gitBranchDefault, String visibility) {
@@ -94,9 +97,38 @@ public class ProjectRegistryController {
         return ApiResponse.success(projectRepository.findAllVisibleTo(userId));
     }
 
-    @GetMapping("/{id}")
-    public ApiResponse<Project> detail(HttpServletRequest request, @PathVariable String id) {
+    /**
+     * 项目目录（申请加入用）：登录成员能看到平台上全部项目的最小信息（id/名称/可见性/我的身份）。
+     * 私密项目只露名字，代码位置等细节仍按 {@link #list} 的可见性过滤——新成员找得到私有项目去申请，
+     * 但看不到里面的内容（2026-12-16 角色复测：私有项目对非成员完全不可见，申请入口成了死路）。
+     */
+    @GetMapping("/discover")
+    public ApiResponse<List<Map<String, Object>>> discover(HttpServletRequest request) {
         SecurityContext ctx = (SecurityContext) request.getAttribute(SecurityContext.ATTR_NAME);
+        if (ctx == null) {
+            return ApiResponse.success(List.of());
+        }
+        Long userId = userRepository.findByUsername(ctx.username())
+                .map(UserRepository.UserWithPassword::id).orElse(null);
+        if (userId == null) {
+            return ApiResponse.success(List.of());
+        }
+        List<Map<String, Object>> out = new java.util.ArrayList<>();
+        for (Project p : projectRepository.findAll()) {
+            ProjectMember m = projectRepository.findMember(p.id(), userId).orElse(null);
+            Map<String, Object> row = new java.util.LinkedHashMap<>();
+            row.put("id", p.id());
+            row.put("name", p.name());
+            row.put("visibility", p.visibility());
+            row.put("myStatus", m == null ? null : m.status());
+            row.put("myRole", m == null ? null : m.role());
+            out.add(row);
+        }
+        return ApiResponse.success(out);
+    }
+
+    @GetMapping("/{id}")
+    public ApiResponse<Project> detail(HttpServletRequest request, @PathVariable String id) {        SecurityContext ctx = (SecurityContext) request.getAttribute(SecurityContext.ATTR_NAME);
         ProjectAccessService.Grant grant = accessService.authorizeRead(
                 new ProjectAccessService.Caller(ctx == null ? null : ctx.username(),
                         ctx != null && ctx.isAdmin()),
@@ -184,6 +216,11 @@ public class ProjectRegistryController {
         }
         projectRepository.applyMember(id, userId);
         log.info("[TeamProject] 成员申请入项目 project={} user={}", id, userId);
+        // 通知负责人/管理员：没有人知道有申请，申请就是黑箱（2026-12-16 角色复测发现）
+        String projectName = projectRepository.findById(id).map(Project::name).orElse(id);
+        String applicant = ctx.username() == null ? "有人" : ctx.username();
+        notificationService.notifyDecisionMakers(id, NotificationService.TYPE_PROJECT_REQUEST, null, null,
+                applicant + " 申请加入项目「" + projectName + "」，请在团队项目页的成员管理里审批");
         return ApiResponse.success("PENDING");
     }
 
@@ -237,8 +274,15 @@ public class ProjectRegistryController {
         if (!userRepository.existsById(req.userId())) {
             return ApiResponse.<ProjectMember>builder().code(400).message("用户不存在").build();
         }
+        boolean wasPending = projectRepository.findMember(id, req.userId())
+                .map(m -> "PENDING".equals(m.status())).orElse(false);
         projectRepository.upsertMember(id, req.userId(), role);
         log.info("[TeamProject] 成员已任命 project={} user={} role={}", id, req.userId(), role);
+        if (wasPending) {
+            String projectName = projectRepository.findById(id).map(Project::name).orElse(id);
+            notificationService.notify(req.userId(), NotificationService.TYPE_JOIN_APPROVED, null, null,
+                    "你申请加入的项目「" + projectName + "」已通过，现在可以在顶栏切换过去", id);
+        }
         return ApiResponse.success(projectRepository.findMember(id, req.userId()).orElse(null));
     }
 
@@ -251,8 +295,15 @@ public class ProjectRegistryController {
         if (!canManage(request, id)) {
             return ApiResponse.<Void>builder().code(403).message("仅管理员或该项目负责人可管理成员").build();
         }
+        boolean wasPending = projectRepository.findMember(id, userId)
+                .map(m -> "PENDING".equals(m.status())).orElse(false);
         boolean removed = projectRepository.removeMember(id, userId);
         log.info("[TeamProject] 成员已移除 project={} user={} removed={}", id, userId, removed);
+        if (removed && wasPending) {
+            String projectName = projectRepository.findById(id).map(Project::name).orElse(id);
+            notificationService.notify(userId, NotificationService.TYPE_JOIN_REJECTED, null, null,
+                    "你申请加入的项目「" + projectName + "」未通过，如有疑问请联系项目负责人", id);
+        }
         return removed ? ApiResponse.success(null)
                 : ApiResponse.<Void>builder().code(404).message("该用户不是项目成员").build();
     }

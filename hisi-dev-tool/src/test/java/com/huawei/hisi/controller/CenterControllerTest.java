@@ -9,7 +9,11 @@ import com.huawei.hisi.ram.model.SessionStatus;
 import com.huawei.hisi.ram.model.SessionType;
 import com.huawei.hisi.ram.repository.AgentSessionRepository;
 import com.huawei.hisi.ram.service.Phase2ProgressRegistry;
+import com.huawei.hisi.repository.AgentRepository;
+import com.huawei.hisi.repository.ChainStateRepository;
+import com.huawei.hisi.repository.IssueRepository;
 import com.huawei.hisi.repository.LogAnalysisRepository;
+import com.huawei.hisi.repository.RuntimeRepository;
 import com.huawei.hisi.workbench.model.WorkbenchFixRun;
 import com.huawei.hisi.workbench.model.WorkbenchItem;
 import com.huawei.hisi.workbench.repository.WorkbenchFixRunRepository;
@@ -38,6 +42,10 @@ class CenterControllerTest {
     private GenerationTaskRepository generationTaskRepository;
     private LogAnalysisRepository logAnalysisRepository;
     private Phase2ProgressRegistry phase2ProgressRegistry;
+    private RuntimeRepository runtimeRepository;
+    private AgentRepository agentRepository;
+    private ChainStateRepository chainStateRepository;
+    private IssueRepository issueRepository;
     private MockMvc mockMvc;
 
     @BeforeEach
@@ -48,8 +56,15 @@ class CenterControllerTest {
         generationTaskRepository = mock(GenerationTaskRepository.class);
         logAnalysisRepository = mock(LogAnalysisRepository.class);
         phase2ProgressRegistry = new Phase2ProgressRegistry();
+        runtimeRepository = mock(RuntimeRepository.class);
+        agentRepository = mock(AgentRepository.class);
+        chainStateRepository = mock(ChainStateRepository.class);
+        issueRepository = mock(IssueRepository.class);
+        when(runtimeRepository.listAllTasks()).thenReturn(List.of());
+        when(chainStateRepository.listWaitingGate()).thenReturn(List.of());
         CenterController controller = new CenterController(runRepository, workbenchRepository,
-                sessionRepository, generationTaskRepository, logAnalysisRepository, phase2ProgressRegistry);
+                sessionRepository, generationTaskRepository, logAnalysisRepository, phase2ProgressRegistry,
+                runtimeRepository, agentRepository, chainStateRepository, issueRepository);
         mockMvc = MockMvcBuilders.standaloneSetup(controller).build();
     }
 

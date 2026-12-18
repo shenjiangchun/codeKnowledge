@@ -72,6 +72,8 @@ public class TestScopeService {
             4. 每组至少 2 条测试用例，高风险组至少 3 条；用例要具体到「调哪个接口、什么入参、验证什么」
             5. 标了「跨服务」的入口属于别的微服务：它们隔着 Feign / Dubbo / HTTP / MQ 调用了本次变更的代码，
                要按「调用方接口 + 上下游联调」的思路单独设计回归用例
+            6. regressionSuggestions 只写和本批入口直接相关的补充建议，最多 5 条；不要写每一批都适用的泛泛之词
+               （比如「做好认证鉴权」「确认 schema 迁移」），各批的建议最后会合并去重、按主题归并
             输出纯 JSON（不要 markdown 包装），格式:
             {
               "groups": [
@@ -143,7 +145,7 @@ public class TestScopeService {
         }
 
         List<TestScopeResult.TestCaseGroup> groups = new ArrayList<>();
-        List<String> suggestions = new ArrayList<>();
+        List<RegressionSuggestions.Suggestion> rawSuggestions = new ArrayList<>();
         Set<String> covered = new LinkedHashSet<>();
         int degraded = 0;
         try {
@@ -153,7 +155,7 @@ public class TestScopeService {
             for (Future<BatchOutcome> f : futures) {
                 BatchOutcome o = f.get();
                 groups.addAll(o.groups());
-                suggestions.addAll(o.suggestions());
+                rawSuggestions.addAll(o.suggestions());
                 covered.addAll(o.coveredIds());
                 degraded += o.degraded();
             }
@@ -167,18 +169,43 @@ public class TestScopeService {
             throw new IllegalStateException("测试范围生成失败: " + cause.getMessage(), cause);
         }
 
+        // 回归建议跨批去重（同一批里、不同批之间都不重复；同一条只出现一次，相近的合并成一条）
+        RegressionSuggestions.Outcome deduped = RegressionSuggestions.dedupe(rawSuggestions);
+        List<String> suggestions = new ArrayList<>(deduped.kept());
+        // 再按主题归并：各批是并发生成的，同一件事会在不同批里换着说法出现，文本相似度合并不了，交给模型归并一次。
+        // 失败就保留去重后的清单；平台自己的说明（下面那条兜底提示）不送去归并
+        SuggestionConsolidator.Result consolidated = new SuggestionConsolidator(llm).consolidate(suggestions);
+        suggestions = new ArrayList<>(consolidated.merged());
+        if (consolidated.applied()) {
+            emit(progress, "回归建议" + consolidated.note());
+        } else {
+            log.info("[TestScope] suggestions not consolidated: {}", consolidated.note());
+        }
         if (degraded > 0) {
             suggestions.add(degraded + " 个入口点模型未在测试组中覆盖，已按每入口一条冒烟用例兜底，建议人工补充");
         }
+        if (!rawSuggestions.isEmpty()) {
+            emit(progress, String.format("回归建议：%d 条，去重后 %d 条", rawSuggestions.size(), deduped.kept().size()));
+        }
         emit(progress, String.format("测试范围生成完成：%d 批，%d 个测试组，覆盖 %d/%d 个入口", batchCount, groups.size(),
                 covered.size(), entryCount));
-        log.info("[TestScope] Generated {} groups in {} batches, covered {}/{} entries, degraded={}",
-                groups.size(), batchCount, covered.size(), entryCount, degraded);
-        return buildResult(groups, suggestions, entryCount, covered.size(), batchCount, crossServiceEntries, degraded);
+        log.info("[TestScope] Generated {} groups in {} batches, covered {}/{} entries, degraded={}, suggestions {} -> {} -> {}",
+                groups.size(), batchCount, covered.size(), entryCount, degraded, rawSuggestions.size(), deduped.kept().size(),
+                consolidated.merged().size());
+        return buildResult(groups, suggestions, entryCount, covered.size(), batchCount, crossServiceEntries, degraded,
+                rawSuggestions.size(), deduped, consolidated);
     }
 
     private TestScopeResult buildResult(List<TestScopeResult.TestCaseGroup> groups, List<String> suggestions,
                                         int total, int covered, int batchCount, int crossServiceEntries, int degraded) {
+        return buildResult(groups, suggestions, total, covered, batchCount, crossServiceEntries, degraded,
+                suggestions.size(), null, null);
+    }
+
+    private TestScopeResult buildResult(List<TestScopeResult.TestCaseGroup> groups, List<String> suggestions,
+                                        int total, int covered, int batchCount, int crossServiceEntries, int degraded,
+                                        int rawSuggestionCount, RegressionSuggestions.Outcome deduped,
+                                        SuggestionConsolidator.Result consolidated) {
         return TestScopeResult.builder()
                 .groups(groups)
                 .regressionSuggestions(new ArrayList<>(new LinkedHashSet<>(suggestions)))
@@ -187,6 +214,14 @@ public class TestScopeService {
                 .batchCount(batchCount)
                 .crossServiceEntryCount(crossServiceEntries)
                 .degradedEntryCount(degraded)
+                .rawSuggestionCount(rawSuggestionCount)
+                .mergedSuggestionCount(deduped == null ? 0 : deduped.mergedAway())
+                .droppedSuggestionCount(deduped == null ? 0
+                        : deduped.droppedByEntryCap() + deduped.droppedByTotalCap())
+                .suggestionTopics(consolidated == null ? List.of() : consolidated.topics())
+                .suggestionsBeforeConsolidation(consolidated == null ? null : consolidated.before())
+                .suggestionsConsolidated(consolidated != null && consolidated.applied())
+                .suggestionConsolidationNote(consolidated == null ? null : consolidated.note())
                 .build();
     }
 
@@ -247,7 +282,7 @@ public class TestScopeService {
             groups.addAll(right.groups());
             Set<String> covered = new LinkedHashSet<>(left.coveredIds());
             covered.addAll(right.coveredIds());
-            List<String> suggestions = new ArrayList<>(left.suggestions());
+            List<RegressionSuggestions.Suggestion> suggestions = new ArrayList<>(left.suggestions());
             suggestions.addAll(right.suggestions());
             return new BatchOutcome(groups, suggestions, covered, left.degraded() + right.degraded());
         }
@@ -350,17 +385,18 @@ public class TestScopeService {
 
     // ─────────────────────── 解析与对账 ───────────────────────
 
-    private record Parsed(List<TestScopeResult.TestCaseGroup> groups, List<String> suggestions, Set<String> coveredIds) {
+    private record Parsed(List<TestScopeResult.TestCaseGroup> groups, List<RegressionSuggestions.Suggestion> suggestions,
+                          Set<String> coveredIds) {
     }
 
-    private record BatchOutcome(List<TestScopeResult.TestCaseGroup> groups, List<String> suggestions,
+    private record BatchOutcome(List<TestScopeResult.TestCaseGroup> groups, List<RegressionSuggestions.Suggestion> suggestions,
                                 Set<String> coveredIds, int degraded) {
     }
 
     @SuppressWarnings("unchecked")
     private Parsed parse(Map<String, Object> response, Map<String, ImpactResult.AffectedEntryPoint> byId) {
         List<TestScopeResult.TestCaseGroup> groups = new ArrayList<>();
-        List<String> suggestions = new ArrayList<>();
+        List<RegressionSuggestions.Suggestion> suggestions = new ArrayList<>();
         Set<String> covered = new LinkedHashSet<>();
         List<String> unrecognized = new ArrayList<>();
         int g = 0;
@@ -424,7 +460,10 @@ public class TestScopeService {
         if (suggestionsObj instanceof List<?> sugList) {
             for (Object s : sugList) {
                 String text = String.valueOf(s).trim();
-                if (!text.isEmpty()) suggestions.add(text);
+                if (!text.isEmpty()) {
+                    // 记下这条建议提到了本批的哪些入口：后面按「每个入口的建议数」设上限用
+                    suggestions.add(RegressionSuggestions.Suggestion.of(text, mentionedEntries(text, byId)));
+                }
             }
         }
         if (!unrecognized.isEmpty()) {
@@ -437,6 +476,32 @@ public class TestScopeService {
 
     /** 模型回写「这组覆盖了哪些入口」用的键名不固定，常见的几个都认。 */
     private static final String[] COVERED_KEYS = {"coveredEntries", "coveredEntryIds", "coveredEntryPoints", "entryIds", "entries"};
+
+    /**
+     * 一条回归建议提到了本批的哪些入口（nodeId）：入口编号（E1、E2…，「E1-E25」「E1/E2」这种写法两头的都算），
+     * 或者带边界的「类.方法」。都没提到就是空集。
+     */
+    private static Set<String> mentionedEntries(String text, Map<String, ImpactResult.AffectedEntryPoint> byId) {
+        Set<String> out = new LinkedHashSet<>();
+        Matcher m = ENTRY_ID_ANYWHERE.matcher(text);
+        while (m.find()) {
+            ImpactResult.AffectedEntryPoint ep = byId.get("E" + m.group(1));
+            if (ep != null && ep.getNodeId() != null) {
+                out.add(ep.getNodeId());
+            }
+        }
+        for (ImpactResult.AffectedEntryPoint ep : byId.values()) {
+            String method = nz(ep.getMethodName(), "");
+            if (method.isEmpty() || ep.getNodeId() == null) {
+                continue;
+            }
+            String label = simpleName(ep.getClassName()) + "." + method;
+            if (Pattern.compile(Pattern.quote(label) + "(?![A-Za-z0-9_])").matcher(text).find()) {
+                out.add(ep.getNodeId());
+            }
+        }
+        return out;
+    }
 
     /** 取出这一组回写的覆盖条目：字符串原样；对象元素取它各种「编号」属性的值。 */
     @SuppressWarnings("unchecked")

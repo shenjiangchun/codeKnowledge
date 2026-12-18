@@ -96,12 +96,26 @@ public class PiReActAgentNode extends com.huawei.hisi.workflow.nodes.ArchReActAg
             return buildDegradedOutput(evidencePack, sink, diagrams);
         }
         Map<String, Object> step = result.json();
-        if (!(step.get("final_answer") instanceof Map<?, ?> fa)) {
+        Map<String, Object> answer = null;
+        if (step.get("final_answer") instanceof Map<?, ?> fa) {
+            answer = (Map<String, Object>) fa;
+        } else {
+            // 模型一路查证但最后没给 final_answer（真机 2026-12-16 复现：8 次工具调用后输出缺字段，整轮降级）。
+            // 补一次收尾请求：只要求按契约输出结论，不再让它继续查证。
+            log.warn("[ArchReAct] 输出缺少 final_answer，补一次收尾请求 session={}", sessionId);
+            ReActSession.Result closing = session.run(agent, sessionId + "-final", workdir, systemPrompt,
+                    "证据查证已经完成。现在直接输出最终结论：只输出一个 JSON 对象 {\"thought\":\"<一句话结论依据>\","
+                            + "\"final_answer\":{...}}，final_answer 的字段结构与 system 约定完全一致；"
+                            + "不要输出其他文字、不要加代码围栏。",
+                    event -> reportEvent(event, sink), cancelRegistry::isCurrentCancelled);
+            if (closing.json() != null && closing.json().get("final_answer") instanceof Map<?, ?> fa2) {
+                answer = (Map<String, Object>) fa2;
+            }
+        }
+        if (answer == null) {
             sink.emit("pi 输出缺少 final_answer，降级为模板报告");
             return buildDegradedOutput(evidencePack, sink, diagrams);
         }
-        @SuppressWarnings("unchecked")
-        Map<String, Object> answer = (Map<String, Object>) fa;
         return buildOutput(evidencePack, answer, sink, diagrams);
     }
 

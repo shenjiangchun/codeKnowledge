@@ -179,21 +179,90 @@ class LogVerifySynthesisNodesTest {
         llm.available = false;
         Map<String, Object> input = verifiedInput(List.of());
         input.put("analysisConfidence", "low");
-        input.put("patternType", "空指针");
+        // 异常类型命中已知规则（空指针）：结论与建议都来自规则，不再按故障模式查那张固定的建议表
+        input.put("parsedError", Map.of("rootCauseException", "NullPointerException",
+                "fullMessage", "java.lang.NullPointerException: Cannot invoke \"String.length()\" because \"name\" is null"));
 
         Map<String, Object> output = new LogSynthesisNodeV2(llm, 4000).execute(input);
 
         String markdown = String.valueOf(output.get("rootCauseAnalysis"));
         assertTrue(markdown.contains("LLM 未参与本次分析"));
+        assertTrue(markdown.contains("故障模式：空指针"));
+        assertTrue(markdown.contains("because \"name\" is null"));
         assertTrue(markdown.contains("谁调用了 " + THROW_SITE));
         assertTrue(markdown.contains("## 证据清单"));
         assertTrue(markdown.contains("| E1 | 堆栈帧 |"));
-        assertEquals("low", output.get("analysisConfidence"));
+        assertEquals("空指针", output.get("patternType"));
+        // 规则按异常类型下结论，不依赖被否决的假设
+        assertEquals("medium", output.get("analysisConfidence"));
         List<Map<String, Object>> fixes = (List<Map<String, Object>>) output.get("fixSuggestions");
         assertEquals(1, fixes.size());
         assertTrue(String.valueOf(fixes.get(0).get("suggestion")).contains("空值判断"));
         assertEquals(THROW_SITE, fixes.get(0).get("affectedCode"));
         assertEquals(0, llm.textCalls + llm.jsonCalls);
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void unknownExceptionIsReportedAsUndeterminedInsteadOfGuessing() {
+        FakeLlm llm = new FakeLlm();
+        llm.available = false;
+        Map<String, Object> input = verifiedInput(List.of());
+        input.put("parsedError", Map.of("rootCauseException", "ApprovalFlowException",
+                "fullMessage", "com.example.workflow.exception.ApprovalFlowException: 审批节点【部门负责人】找不到处理人"));
+        input.put("stackTrace", String.join("\n",
+                "com.example.workflow.exception.ApprovalFlowException: 审批节点【部门负责人】找不到处理人",
+                "\tat com.example.workflow.service.ApprovalService.resolveAssignee(ApprovalService.java:142)",
+                "\tat com.example.workflow.service.ApprovalService.start(ApprovalService.java:88)"));
+        // 模型先前的故障模式是编的：假设被否决后不能再沿用
+        input.put("patternType", "外部依赖");
+
+        Map<String, Object> output = new LogSynthesisNodeV2(llm, 4000).execute(input);
+
+        String markdown = String.valueOf(output.get("rootCauseAnalysis"));
+        assertTrue(markdown.contains("自动规则未能确定根因"));
+        // 如实列出异常类型、消息和栈顶几帧
+        assertTrue(markdown.contains("ApprovalFlowException"));
+        assertTrue(markdown.contains("审批节点【部门负责人】找不到处理人"));
+        assertTrue(markdown.contains("ApprovalService.resolveAssignee(ApprovalService.java:142)"));
+        assertFalse(markdown.contains("故障模式：外部依赖"));
+        List<Map<String, Object>> fixes = (List<Map<String, Object>>) output.get("fixSuggestions");
+        assertEquals(1, fixes.size());
+        assertTrue(String.valueOf(fixes.get(0).get("suggestion")).contains("自动规则未能确定根因"));
+        // 没命中规则就不套固定建议表
+        assertFalse(String.valueOf(fixes.get(0).get("suggestion")).contains("下游服务"));
+        assertEquals("low", output.get("analysisConfidence"));
+        assertEquals("low", output.get("patternConfidence"));
+        assertEquals("其它", output.get("patternType"));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void rejectedModelPatternIsReplacedByTheRulePattern() {
+        // 2026-12-14 真机实测：模型的假设被否决后，它给的故障模式「外部依赖」留了下来，
+        // 兜底建议于是查成了「确认下游服务的地址」
+        FakeLlm reviewer = new FakeLlm();
+        reviewer.json = Map.of("acceptedIds", List.of(), "issues", List.of(
+                Map.of("id", "H1", "type", "hallucination", "detail", "证据里没有提到过滤器的逻辑")));
+        Map<String, Object> input = verifyNode(true, reviewer).execute(input(List.of(
+                hypothesis("H1", "medium", "过滤器对不支持的方法处理不当 [[E2]]", BUSINESS))));
+        input.put("patternType", "外部依赖");
+        input.put("parsedError", Map.of("rootCauseException", "HttpRequestMethodNotSupportedException",
+                "fullMessage", "Request method 'POST' is not supported"));
+        FakeLlm writer = new FakeLlm();
+        writer.available = false;
+
+        Map<String, Object> output = new LogSynthesisNodeV2(writer, 4000).execute(input);
+
+        String markdown = String.valueOf(output.get("rootCauseAnalysis"));
+        assertTrue(markdown.contains("模型给出了 1 条根因假设，均未通过验证"));
+        assertTrue(markdown.contains("以下结论由已知规则按异常类型直接给出"));
+        assertTrue(markdown.contains("请求方法不支持"));
+        assertEquals("请求方法不支持", output.get("patternType"));
+        List<Map<String, Object>> fixes = (List<Map<String, Object>>) output.get("fixSuggestions");
+        assertFalse(fixes.isEmpty());
+        assertTrue(fixes.stream().noneMatch(f -> String.valueOf(f.get("suggestion")).contains("下游服务的地址")),
+                () -> "不应再出现「外部依赖」那条建议: " + fixes);
     }
 
     @Test
@@ -291,11 +360,16 @@ class LogVerifySynthesisNodesTest {
         return new LogVerifyNodeV2(llm == null ? new FakeLlm() : llm, evaluatorEnabled, 1500);
     }
 
-    /** E1 抛出点帧、E2 业务帧、E3 抛出点的上游调用链、E4 一个不在链上的图谱方法。 */
+    /**
+     * E1 抛出点帧、E2 业务帧、E3 抛出点的上游调用链、E4 一个不在链上的图谱方法。
+     * 帧的说明按 LogKgEvidenceNodeV2.frameSummary 的真实写法：末尾方括号里是角色。
+     */
     private static EvidencePack evidencePack() {
         EvidencePack pack = new EvidencePack();
-        pack.add("frame", "OrderService.deduct() 第 88 行 [根因帧]", null, "com.svc.order.OrderService", "deduct", null, true);
-        pack.add("frame", "OrderController.submit() 第 40 行 [业务帧]", null, "com.svc.web.OrderController", "submit", null, true);
+        pack.add("frame", "com.svc.order.OrderService.deduct() 第 88 行（OrderService.java）[抛出点·项目类]",
+                null, "com.svc.order.OrderService", "deduct", null, true);
+        pack.add("frame", "com.svc.web.OrderController.submit() 第 40 行（OrderController.java）[调用方]",
+                null, "com.svc.web.OrderController", "submit", null, true);
         pack.add("upstream", "谁调用了 " + THROW_SITE + "：OrderFacade.create ← OrderController.submit",
                 null, "com.svc.order.OrderService", "deduct", null, true);
         pack.add("method", "精确命中 StockChecker.check()", "svc:com.svc.order.StockChecker.check.9a",

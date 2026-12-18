@@ -33,15 +33,19 @@ import java.util.regex.Pattern;
  * <p>与 v1 的 {@code KgSearchNode} 的区别：
  * <ul>
  *   <li>堆栈帧本身就是精确坐标，先按「类名.方法名」精确命中，未命中才回退语义检索并标记为模糊证据；</li>
- *   <li>按堆栈的先后顺序确定「抛出点」与「调用方」，不依赖调用方是否传入项目包前缀；</li>
+ *   <li>「抛出点」是异常栈真正的栈顶帧——可能是框架类，也可能是项目类，标签上写明是哪一种；
+ *       项目代码里离栈顶最近的一帧另有角色「项目内最近调用方」，不再被当成抛出点
+ *       （2026-12-14 真机实测：Spring 在 handler mapping 里抛的异常，被贴成了过滤器 {@code OtlpLoopbackFilter} 抛的）；</li>
  *   <li>除下游调用树外，还取上游调用链（谁调到了出事的方法），这是判断「症状 vs 根因」的依据；</li>
  *   <li>把抛出点的直接下游方法的源码一并取出，让模型能核对「下游返回了 null」这类说法是否属实；
  *       图谱里没有源码的方法，按堆栈的文件名与行号从本地源码读取；</li>
- *   <li>SQL 相关异常补取 Mapper 的 SQL 映射，跨服务调用补取桥接关系。</li>
+ *   <li>SQL 相关异常补取 Mapper 的 SQL 映射，跨服务调用补取桥接关系；</li>
+ *   <li>日志首行里带请求地址时（如 {@code POST /api/x}），到图谱里找出它对应的控制器方法。</li>
  * </ul>
  *
  * <p>输出键：{@code evidencePackV2}、{@code evidenceAnchors}、{@code codeBodiesV2}、{@code upstreamChainsV2}、
- * {@code throwSiteV2}、{@code stackCallersV2}、{@code entryPoints}。
+ * {@code throwSiteV2}、{@code stackCallersV2}、{@code projectNearestCallerV2}、{@code stackTopFramesV2}、
+ * {@code requestControllerV2}、{@code entryPoints}。
  */
 @Slf4j
 @Component
@@ -51,22 +55,39 @@ public class LogKgEvidenceNodeV2 implements LogAnalysisDagNode {
     static final String KEY_EVIDENCE_ANCHORS = "evidenceAnchors";
     static final String KEY_CODE_BODIES = "codeBodiesV2";
     static final String KEY_UPSTREAM = "upstreamChainsV2";
-    /** 抛出点：最深层异常的第一帧，形如 {@code 类名.方法名}。 */
+    /** 抛出点：最深层异常真正的第一帧（项目类或框架类），形如 {@code 类名.方法名}。 */
     static final String KEY_THROW_SITE = "throwSiteV2";
     /** 抛出点之后的帧，按离抛出点由近到远排列，即本次调用的上游。 */
     static final String KEY_STACK_CALLERS = "stackCallersV2";
+    /** 项目内离栈顶最近的一帧（「项目内最近调用方」），形如 {@code 类名.方法名}；堆栈里没有项目帧时不输出。 */
+    static final String KEY_PROJECT_CALLER = "projectNearestCallerV2";
+    /** 最深层异常的栈顶几帧原文（含框架帧），给「规则未能确定根因」的报告如实列出。 */
+    static final String KEY_STACK_TOP = "stackTopFramesV2";
+    /** 日志里的请求在图谱里对应的控制器方法：className、methodName、httpMethod、urlPattern。 */
+    static final String KEY_REQUEST_CONTROLLER = "requestControllerV2";
 
+    /** 角色标签的共同前缀：抛出点后面跟「·项目类」或「·框架类」。 */
     static final String ROLE_THROW_SITE = "抛出点";
+    static final String ROLE_THROW_SITE_PROJECT = ROLE_THROW_SITE + "·项目类";
+    static final String ROLE_THROW_SITE_FRAMEWORK = ROLE_THROW_SITE + "·框架类";
+    static final String ROLE_PROJECT_CALLER = "项目内最近调用方";
     static final String ROLE_CALLER = "调用方";
     static final String ROLE_OUTER = "外层异常调用方";
     static final String ROLE_FRAME = "堆栈帧";
+
+    /** 栈顶原文保留的帧数。 */
+    private static final int STACK_TOP_LIMIT = 6;
 
     /** v1 ParseNode 产出的几组帧，已经滤掉了框架类与生成方法。 */
     private static final List<String> PARSE_NODE_FRAME_KEYS =
             List.of("rootCauseFrames", "businessFrames", "keyFrames", "otherNonFrameworkFrames");
 
-    private static final Pattern FRAME_LINE =
-            Pattern.compile("^\\s*at\\s+([\\w.$]+)\\.([\\w$<>]+)\\(([\\w.]+):(\\d+)\\s*\\)\\s*$");
+    /**
+     * 一行堆栈帧。类名允许带模块前缀（{@code java.base/java.lang.Thread}），
+     * 位置既可以是 {@code 文件名:行号}，也可以是 {@code Unknown Source}、{@code Native Method} 这类没有行号的写法。
+     */
+    private static final Pattern FRAME_LINE = Pattern.compile(
+            "^\\s*at\\s+([\\w.$]+(?:/[\\w.$]+)*)\\.([\\w$<>]+)\\((?:([\\w.$]+):(\\d+)|([^()]*))\\)\\s*$");
     private static final Pattern CAUSED_BY = Pattern.compile("Caused by:");
 
     private static final List<String> SQL_KEYWORDS = List.of(
@@ -126,19 +147,19 @@ public class LogKgEvidenceNodeV2 implements LogAnalysisDagNode {
         // 1. 堆栈帧本身是确定性证据，先登记
         List<FrameRef> frames = collectFrames(input);
         for (FrameRef f : frames) {
-            pack.add("frame", String.format("%s() 第 %s 行（%s）[%s]",
-                    f.methodRef(), f.lineNumber(), f.fileName(), f.role()),
-                    null, f.className(), f.methodName(), null, true);
+            pack.add("frame", frameSummary(f), null, f.className(), f.methodName(), null, true);
         }
 
         // 2. 图谱取证
         List<String> paths = parseProjectPaths((String) input.get("projectPath"));
         KgMcpClient kg = kgProvider.getIfAvailable();
+        Map<String, Object> requestController = null;
         if (kg == null || paths.isEmpty()) {
             log.info("[KgEvidenceV2] 图谱不可用或未提供 projectPath，跳过图谱取证 (kg={}, paths={})",
                     kg != null, paths.size());
         } else {
-            collectFromGraph(kg, paths, frames, input, pack, bodies, upstreamChains, entryPoints, sourcedRefs);
+            requestController = collectFromGraph(kg, paths, frames, input, pack, bodies, upstreamChains,
+                    entryPoints, sourcedRefs);
         }
 
         // 3. 图谱里没有源码的方法，按堆栈的行号从本地文件读
@@ -146,26 +167,67 @@ public class LogKgEvidenceNodeV2 implements LogAnalysisDagNode {
             addLocalSource(paths, frames, pack, bodies, sourcedRefs);
         }
 
-        log.info("[KgEvidenceV2] 取证完成: frames={}, throwSite={}, evidence={}, bodies={}, upstreamChains={}, entryPoints={}",
-                frames.size(), frames.isEmpty() ? null : frames.get(0).methodRef(),
-                pack.size(), bodies.size(), upstreamChains.size(), entryPoints.size());
+        FrameRef throwSite = frames.isEmpty() ? null : frames.get(0);
+        FrameRef projectCaller = frames.stream().filter(f -> ROLE_PROJECT_CALLER.equals(f.role())).findFirst().orElse(null);
+        log.info("[KgEvidenceV2] 取证完成: frames={}, throwSite={}（{}）, projectCaller={}, evidence={}, bodies={}, upstreamChains={}, entryPoints={}, requestController={}",
+                frames.size(), throwSite == null ? null : throwSite.methodRef(), throwSite == null ? null : throwSite.role(),
+                projectCaller == null ? null : projectCaller.methodRef(),
+                pack.size(), bodies.size(), upstreamChains.size(), entryPoints.size(),
+                requestController == null ? null : requestController.get("className"));
 
         Map<String, Object> output = new LinkedHashMap<>(input);
         output.put(KEY_EVIDENCE_PACK, pack);
         output.put(KEY_EVIDENCE_ANCHORS, pack.toMaps());
         output.put(KEY_CODE_BODIES, bodies);
         output.put(KEY_UPSTREAM, upstreamChains);
-        output.put(KEY_THROW_SITE, frames.isEmpty() ? null : frames.get(0).methodRef());
+        output.put(KEY_THROW_SITE, throwSite == null ? null : throwSite.methodRef());
         output.put(KEY_STACK_CALLERS, frames.stream().skip(1).map(FrameRef::methodRef).toList());
+        if (projectCaller != null) {
+            output.put(KEY_PROJECT_CALLER, projectCaller.methodRef());
+        }
+        List<String> stackTop = LogExceptionRules.topFrames(stackTraceOf(input), STACK_TOP_LIMIT);
+        if (!stackTop.isEmpty()) {
+            output.put(KEY_STACK_TOP, stackTop);
+        }
+        if (requestController != null) {
+            output.put(KEY_REQUEST_CONTROLLER, requestController);
+        }
         if (!entryPoints.isEmpty()) {
             output.put("entryPoints", entryPoints);
         }
         return output;
     }
 
+    /** 一条堆栈帧的说明：方法、位置、角色。没有行号时（Unknown Source / Native Method）不写行号。 */
+    static String frameSummary(FrameRef f) {
+        String where = f.lineNumber() == null
+                ? "（" + (f.fileName() == null ? "位置未知" : f.fileName()) + "）"
+                : String.format(" 第 %s 行（%s）", f.lineNumber(), f.fileName());
+        return f.methodRef() + "()" + where + "[" + f.role() + "]";
+    }
+
+    /** 是否是抛出点（项目类或框架类）。 */
+    static boolean isThrowSite(String role) {
+        return role != null && role.startsWith(ROLE_THROW_SITE);
+    }
+
+    /** 是否是框架类的抛出点：这类帧不去图谱里找，也不读本地源码。 */
+    static boolean isFrameworkThrowSite(String role) {
+        return ROLE_THROW_SITE_FRAMEWORK.equals(role);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static String stackTraceOf(Map<String, Object> input) {
+        if (input.get("stackTrace") instanceof String s && !s.isBlank()) {
+            return s;
+        }
+        Map<String, Object> parsed = input.get("parsedError") instanceof Map<?, ?> m ? (Map<String, Object>) m : Map.of();
+        return parsed.get("stackTrace") instanceof String s ? s : null;
+    }
+
     /**
      * 取 v1 ParseNode 产出的帧（已滤掉框架帧），再按堆栈里的先后顺序排列：
-     * 最深层异常的帧排在最前，其中第一帧是抛出点，其后是本次调用的上游。
+     * 最深层异常的栈顶帧是抛出点，其后是本次调用的上游。
      */
     @SuppressWarnings("unchecked")
     List<FrameRef> collectFrames(Map<String, Object> input) {
@@ -192,9 +254,7 @@ public class LogKgEvidenceNodeV2 implements LogAnalysisDagNode {
             }
         }
 
-        String stackTrace = input.get("stackTrace") instanceof String s ? s : null;
-        List<FrameRef> ordered = stackTrace == null || stackTrace.isBlank()
-                ? List.of() : orderFrames(stackTrace, kept);
+        List<FrameRef> ordered = orderFrames(stackTraceOf(input), kept);
         if (ordered.isEmpty()) {
             // 从堆栈里排不出顺序时（例如只有 capture 载荷），退回 ParseNode 的分组顺序
             ordered = parseNodeFrames;
@@ -202,13 +262,21 @@ public class LogKgEvidenceNodeV2 implements LogAnalysisDagNode {
         return ordered.size() > maxFrames ? new ArrayList<>(ordered.subList(0, maxFrames)) : ordered;
     }
 
+    /** 一帧在堆栈里的位置：{@code Caused by} 把堆栈分成的层号，越大越深。 */
+    private record PositionedFrame(int block, FrameRef frame) {
+    }
+
     /**
-     * 按堆栈原文排列帧。{@code Caused by} 把堆栈分成若干层，最后一层是最深层异常；
-     * 先排它的帧（第一帧是抛出点），再由内向外排其它层的帧。
+     * 按堆栈原文排列帧。{@code Caused by} 把堆栈分成若干层，最后一层是最深层异常：
+     * 它的第一帧就是抛出点，哪怕是框架类也要登记（标签写明「框架类」）；之后只保留项目帧
+     * （ParseNode 没当成框架帧滤掉的那些），离栈顶最近的一帧是「项目内最近调用方」。
+     * 抛出点与项目帧之间的框架帧不登记——夹在中间的常有二三十帧，登记了只会把证据表撑满、把项目帧挤出上限。
      */
     static List<FrameRef> orderFrames(String stackTrace, Set<String> kept) {
-        List<Object[]> parsed = new ArrayList<>();
-        Set<String> seen = new HashSet<>();
+        if (stackTrace == null || stackTrace.isBlank()) {
+            return List.of();
+        }
+        List<PositionedFrame> parsed = new ArrayList<>();
         int block = 0;
         int deepest = -1;
         for (String line : stackTrace.split("\n")) {
@@ -222,39 +290,75 @@ public class LogKgEvidenceNodeV2 implements LogAnalysisDagNode {
             }
             String className = m.group(1);
             String methodName = m.group(2);
-            if (!kept.contains(className + "#" + methodName + ":" + m.group(4)) || !seen.add(className + "#" + methodName)) {
-                continue;
-            }
+            String lineNumber = m.group(4);
+            String fileName = m.group(3) != null ? m.group(3) : (m.group(5) == null || m.group(5).isBlank() ? null : m.group(5).strip());
             int dot = className.lastIndexOf('.');
-            parsed.add(new Object[]{block, new FrameRef(className, methodName, m.group(4), m.group(3),
-                    dot < 0 ? className : className.substring(dot + 1), ROLE_FRAME)});
+            parsed.add(new PositionedFrame(block, new FrameRef(className, methodName, lineNumber, fileName,
+                    dot < 0 ? className : className.substring(dot + 1), ROLE_FRAME)));
             deepest = Math.max(deepest, block);
+        }
+        if (parsed.isEmpty()) {
+            return List.of();
+        }
+        // deepest 在上面的循环里被反复赋值，lambda 只能捕获事实上不变的副本
+        final int deepestBlock = deepest;
+
+        // 最深层异常的第一帧：真正的抛出点
+        PositionedFrame top = parsed.stream().filter(p -> p.block() == deepestBlock).findFirst().orElse(null);
+
+        // 项目帧：由内向外逐层排列，同一方法只留第一次出现
+        Set<String> seen = new HashSet<>();
+        List<PositionedFrame> project = new ArrayList<>();
+        for (int b = deepestBlock; b >= 0; b--) {
+            for (PositionedFrame p : parsed) {
+                if (p.block() != b) {
+                    continue;
+                }
+                FrameRef ref = p.frame();
+                if (kept.contains(ref.className() + "#" + ref.methodName() + ":" + ref.lineNumber())
+                        && seen.add(ref.className() + "#" + ref.methodName())) {
+                    project.add(p);
+                }
+            }
         }
 
         List<FrameRef> out = new ArrayList<>();
-        for (int b = deepest; b >= 0; b--) {
-            boolean first = true;
-            for (Object[] p : parsed) {
-                if ((Integer) p[0] != b) {
-                    continue;
-                }
-                FrameRef ref = (FrameRef) p[1];
-                out.add(ref.withRole(b == deepest ? (first ? ROLE_THROW_SITE : ROLE_CALLER) : ROLE_OUTER));
-                first = false;
+        boolean topIsProject = top != null && !project.isEmpty() && sameFrame(top.frame(), project.get(0).frame());
+        if (top != null && !topIsProject) {
+            out.add(top.frame().withRole(ROLE_THROW_SITE_FRAMEWORK));
+        }
+        boolean callerAssigned = false;
+        for (PositionedFrame p : project) {
+            String role;
+            if (topIsProject && out.isEmpty()) {
+                role = ROLE_THROW_SITE_PROJECT;
+            } else if (!callerAssigned) {
+                role = ROLE_PROJECT_CALLER;
+                callerAssigned = true;
+            } else {
+                role = p.block() == deepestBlock ? ROLE_CALLER : ROLE_OUTER;
             }
+            out.add(p.frame().withRole(role));
         }
         return out;
     }
 
+    private static boolean sameFrame(FrameRef a, FrameRef b) {
+        return a.key().equals(b.key()) && String.valueOf(a.lineNumber()).equals(String.valueOf(b.lineNumber()));
+    }
+
     @SuppressWarnings("unchecked")
-    private void collectFromGraph(KgMcpClient kg, List<String> paths, List<FrameRef> frames,
-                                  Map<String, Object> input, EvidencePack pack,
-                                  List<MethodBodyInfo> bodies, Map<String, List<String>> upstreamChains,
-                                  List<Entry> entryPoints, Set<String> sourcedRefs) {
+    private Map<String, Object> collectFromGraph(KgMcpClient kg, List<String> paths, List<FrameRef> frames,
+                                                 Map<String, Object> input, EvidencePack pack,
+                                                 List<MethodBodyInfo> bodies, Map<String, List<String>> upstreamChains,
+                                                 List<Entry> entryPoints, Set<String> sourcedRefs) {
+        // 框架类的抛出点（如 Spring 的 handler mapping）不去图谱里找：项目图谱里没有它，语义检索只会带回不相干的结果
+        List<FrameRef> projectFrames = frames.stream().filter(f -> !isFrameworkThrowSite(f.role())).toList();
+
         // 1. 逐帧定位：精确优先，未命中才回退语义检索
         List<String> matchedNodeIds = new ArrayList<>();
         List<String> exactRefs = new ArrayList<>();
-        for (FrameRef f : frames) {
+        for (FrameRef f : projectFrames) {
             List<Seed> seeds = safe(() -> kg.representativeMethod(f.className(), paths, 30), "representativeMethod");
             List<Seed> exact = seeds.stream().filter(s -> f.methodName().equals(methodOf(s.nodeId()))).toList();
             if (!exact.isEmpty()) {
@@ -277,7 +381,7 @@ public class LogKgEvidenceNodeV2 implements LogAnalysisDagNode {
         // 2. 抛出点的下游调用树：既是证据，也用来取直接下游方法的源码，供模型核对
         FrameRef throwSite = frames.get(0);
         List<String> calleeNodeIds = new ArrayList<>();
-        if (exactRefs.contains(throwSite.methodRef())) {
+        if (!isFrameworkThrowSite(throwSite.role()) && exactRefs.contains(throwSite.methodRef())) {
             CallTreeNode tree = safeCall(() -> kg.calleesTree(throwSite.className(), throwSite.methodName(), paths, 2), "calleesTree");
             List<String> callees = new ArrayList<>();
             flatten(tree, 12, callees);
@@ -304,8 +408,8 @@ public class LogKgEvidenceNodeV2 implements LogAnalysisDagNode {
             addBodies(safe(() -> kg.loadMethodBodies(calleeNodeIds, paths), "loadMethodBodies"), pack, bodies, true, sourcedRefs);
         }
 
-        // 4. 上游调用链：抛出点优先，再看一个调用方
-        for (FrameRef f : frames.stream().limit(2).filter(f -> exactRefs.contains(f.methodRef())).toList()) {
+        // 4. 上游调用链：抛出点优先，再看一个项目内的调用方
+        for (FrameRef f : projectFrames.stream().limit(2).filter(f -> exactRefs.contains(f.methodRef())).toList()) {
             List<Entry> callers = safe(() -> kg.affecting(f.className(), f.methodName(), paths, upstreamDepth), "affecting");
             List<String> chain = callers.stream()
                     .map(e -> methodRef(e.nodeId()))
@@ -322,9 +426,9 @@ public class LogKgEvidenceNodeV2 implements LogAnalysisDagNode {
         }
 
         // 5. 入口点：调用方帧优先（没有则用抛出点）
-        List<FrameRef> entryTargets = frames.stream().skip(1).limit(3).toList();
+        List<FrameRef> entryTargets = projectFrames.stream().skip(1).limit(3).toList();
         if (entryTargets.isEmpty()) {
-            entryTargets = frames.stream().limit(1).toList();
+            entryTargets = projectFrames.stream().limit(1).toList();
         }
         for (FrameRef f : entryTargets) {
             List<Entry> entries = safe(() -> kg.rootEntries(f.className(), f.methodName(), paths), "rootEntries");
@@ -358,6 +462,95 @@ public class LogKgEvidenceNodeV2 implements LogAnalysisDagNode {
                         b.nodeId(), null, null, null, true);
             }
         }
+
+        // 8. 日志里的请求地址对应的控制器方法：规则结论里的「相关位置」靠它落到具体方法上
+        LogExceptionRules.Facts facts = LogExceptionRules.factsOf(input);
+        return facts.requestPath() == null ? null : resolveRequestController(kg, paths, facts, pack);
+    }
+
+    /**
+     * 日志里的请求（如 {@code POST /api/x}）落在哪个控制器方法上：拿图谱里的 HTTP 入口按路径逐段比对，
+     * 路径模板里的变量段按通配处理。同一路径有多个方法时优先取与请求方法一致的那个；
+     * 都不一致时取第一个——这正好说明「该地址存在，但不支持这次用的请求方法」。
+     */
+    private Map<String, Object> resolveRequestController(KgMcpClient kg, List<String> paths,
+                                                         LogExceptionRules.Facts facts, EvidencePack pack) {
+        String requestPath = facts.requestPath();
+        List<Entry> entries = safe(() -> kg.entryPoints(paths, "HTTP"), "entryPoints");
+        List<Entry> samePath = entries.stream()
+                .filter(e -> urlMatches(e.urlPattern(), requestPath))
+                .toList();
+        if (samePath.isEmpty()) {
+            return null;
+        }
+        Entry best = samePath.stream()
+                .filter(e -> supportsMethod(e.httpMethod(), facts.requestMethod()))
+                .findFirst()
+                .orElse(samePath.get(0));
+
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("className", best.className());
+        out.put("methodName", best.methodName());
+        if (best.httpMethod() != null) {
+            out.put("httpMethod", best.httpMethod());
+        }
+        if (best.urlPattern() != null) {
+            out.put("urlPattern", best.urlPattern());
+        }
+        if (best.nodeId() != null) {
+            out.put("nodeId", best.nodeId());
+        }
+        pack.add("entry", "日志里的请求 " + LogExceptionRules.requestText(facts.requestMethod(), requestPath)
+                        + " 对应的控制器方法：" + best.className() + "." + best.methodName()
+                        + (best.httpMethod() == null ? "" : "（该地址声明的请求方法：" + best.httpMethod() + "）"),
+                best.nodeId(), best.className(), best.methodName(), null, true);
+        return out;
+    }
+
+    /** 请求路径与图谱里的路径模板（变量段写成 {}）是否对得上：逐段比对，长度要相同，模板段含花括号即视为通配。 */
+    static boolean urlMatches(String urlPattern, String requestPath) {
+        if (urlPattern == null || urlPattern.isBlank() || requestPath == null || requestPath.isBlank()) {
+            return false;
+        }
+        String[] pattern = stripSlashes(urlPattern);
+        String[] actual = stripSlashes(requestPath);
+        if (pattern.length != actual.length) {
+            return false;
+        }
+        for (int i = 0; i < pattern.length; i++) {
+            // {id}、{id:[0-9]+} 这类变量段
+            if (pattern[i].contains("{")) {
+                continue;
+            }
+            if (!pattern[i].equals(actual[i])) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** 图谱里一个入口的请求方法可能是「GET」「GET,POST」或「ANY」，判断它是否涵盖某个方法。 */
+    static boolean supportsMethod(String declared, String method) {
+        if (declared == null || declared.isBlank() || method == null || method.isBlank()) {
+            return false;
+        }
+        for (String m : declared.split("[,;\\s]+")) {
+            if (m.equalsIgnoreCase(method) || "ANY".equalsIgnoreCase(m) || "*".equals(m)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static String[] stripSlashes(String p) {
+        String s = p.strip();
+        while (s.startsWith("/")) {
+            s = s.substring(1);
+        }
+        while (s.endsWith("/")) {
+            s = s.substring(0, s.length() - 1);
+        }
+        return s.split("/");
     }
 
     /** 把方法体登记为源码证据；{@code callee} 为真时注明它是抛出点的直接下游方法。 */
@@ -385,7 +578,7 @@ public class LogKgEvidenceNodeV2 implements LogAnalysisDagNode {
      */
     private void addLocalSource(List<String> paths, List<FrameRef> frames, EvidencePack pack,
                                 List<MethodBodyInfo> bodies, Set<String> sourcedRefs) {
-        for (FrameRef f : frames.stream().limit(2).toList()) {
+        for (FrameRef f : frames.stream().filter(f -> !isFrameworkThrowSite(f.role())).limit(2).toList()) {
             if (sourcedRefs.contains(f.methodRef()) || f.lineNumber() == null) {
                 continue;
             }
@@ -395,7 +588,7 @@ public class LogKgEvidenceNodeV2 implements LogAnalysisDagNode {
             } catch (NumberFormatException e) {
                 continue;
             }
-            boolean throwSite = ROLE_THROW_SITE.equals(f.role());
+            boolean throwSite = isThrowSite(f.role());
             SourceSnippetReader.Snippet snippet = SourceSnippetReader.read(paths, f.className(), f.methodName(), line,
                     throwSite ? "异常在这里抛出" : "堆栈指向这一行");
             if (snippet == null) {

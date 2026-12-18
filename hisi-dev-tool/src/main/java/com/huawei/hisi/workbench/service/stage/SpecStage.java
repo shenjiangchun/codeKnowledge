@@ -17,6 +17,9 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * 阶段 3 · Spec 生成：背景、目标、可验证的验收标准、非目标，以及——
@@ -65,6 +68,7 @@ public class SpecStage implements StageHandler {
                   repro=能稳定复现问题的用例，unit=单元/回归用例，api=通过 HTTP 调用服务接口的全链路用例，e2e=前端端到端用例；
                   每个用例给出 name（用例名）、target（落点）、verify（通过标准）；
                   repro/unit 的 target 写测试类的全限定名；api 的 target 写「方法 路径」，例如 GET /users/{id}；e2e 的 target 写前端测试文件；
+                  api 用例的 target 反例（会被拒绝）：写成用例名或描述，如「通过根路径触发构建」「构建接口」；正例：POST /api/knowledge-graph/tasks/generate；
                   POST / PUT 的 api 用例需要请求体时加 body 字段（JSON 字符串）；
                 - api 用例是黑盒请求：对真实启动的服务直接发请求、断言可观察的结果（状态码、响应体字段）；
                   不能靠 mock、@MockBean、测试替身或测试上下文预设内部状态，这类场景写成 unit 用例；
@@ -120,7 +124,10 @@ public class SpecStage implements StageHandler {
             String prompt = user.toString();
             if (attempt > 0) {
                 prompt = prompt + "\n\n上一次输出不符合要求：" + problems
-                        + "。请严格按约定的 JSON 对象结构重新输出，字段名逐字一致。";
+                        + "。请严格按约定的 JSON 对象结构重新输出，字段名逐字一致。"
+                        + "\n修法提示：api 用例的 target 必须写成「大写 HTTP 方法 + 一个空格 + 以 / 开头的路径」，"
+                        + "例如 GET /users/{id}——路径从上面的「HTTP 接口清单」里原样挑一条，不要写描述性文字；"
+                        + "repro/unit 的 target 写测试类的全限定名。";
             }
             try {
                 payload = llm.completeJson(system, prompt, 12000);
@@ -217,7 +224,17 @@ public class SpecStage implements StageHandler {
             hasRegression |= type.equals("repro") || type.equals("unit");
             hasEndToEnd |= type.equals("api") || type.equals("e2e");
             if (type.equals("api")) {
-                String[] request = parseRequest(String.valueOf(testCase.get("target")));
+                String rawTarget = String.valueOf(testCase.get("target"));
+                String[] request = parseRequest(rawTarget);
+                if (request == null) {
+                    // 模型把用例名 / 描述写进了 target（真机 2026-12-16 两个待办都复现）：从用例文本里找真实路径，
+                    // 命中的话确定性修好再校验——路径来自模型自己的文本或接口清单，不引入任何猜测
+                    String repaired = repairApiTarget(rawTarget, testCase, httpMappings);
+                    if (repaired != null) {
+                        ((Map<String, Object>) testCase).put("target", repaired);
+                        request = parseRequest(repaired);
+                    }
+                }
                 if (request == null) {
                     problems.add("api 用例「" + testCase.get("name") + "」的 target 应形如「GET /users/{id}」");
                 } else if (!httpMappings.isEmpty() && !HttpMappingScanner.matches(httpMappings, request[0], request[1])) {
@@ -241,6 +258,45 @@ public class SpecStage implements StageHandler {
         }
         return problems;
     }
+
+    /**
+     * api 用例的 target 里塞了用例名 / 描述时，从用例文本（target + name + verify）里找一个真实路径：
+     * 候选路径必须命中 HTTP 接口清单，方法优先取文本里出现的 POST / PUT / DELETE / PATCH，缺省 GET。
+     * 找不到合适的返回 null（保持原样，由校验如实报错）。
+     */
+    private static String repairApiTarget(String rawTarget, Map<?, ?> testCase, List<String> mappings) {
+        if (mappings.isEmpty()) {
+            return null;
+        }
+        String text = rawTarget + " " + testCase.get("name") + " " + testCase.get("verify");
+        Matcher paths = API_PATH.matcher(text);
+        while (paths.find()) {
+            String candidate = paths.group(1);
+            String verb = methodMentioned(text, paths.start()) == null ? "GET" : methodMentioned(text, paths.start());
+            if (HttpMappingScanner.matches(mappings, verb, candidate)) {
+                return verb + " " + candidate;
+            }
+            // 动词对不上时换 GET 再试（GET 与清单里 ANY/GET 都能对）
+            if (!"GET".equals(verb) && HttpMappingScanner.matches(mappings, "GET", candidate)) {
+                return "GET " + candidate;
+            }
+        }
+        return null;
+    }
+
+    private static final Pattern API_PATH = Pattern.compile("(/[A-Za-z0-9_\\-./{}*]+)");
+
+    /** 从路径出现的位置往前找最近的 HTTP 方法词；没有时返回 null。 */
+    private static String methodMentioned(String text, int before) {
+        Matcher m = METHOD_WORD.matcher(text.substring(0, before));
+        String last = null;
+        while (m.find()) {
+            last = m.group().toUpperCase(Locale.ROOT);
+        }
+        return last;
+    }
+
+    private static final Pattern METHOD_WORD = Pattern.compile("\\b(GET|POST|PUT|DELETE|PATCH|HEAD)\\b", Pattern.CASE_INSENSITIVE);
 
     /**
      * 把 api 用例的落点拆成「方法 + 路径」：接受 {@code GET /users/{id}}，也接受只有路径的写法（按 GET 处理）。

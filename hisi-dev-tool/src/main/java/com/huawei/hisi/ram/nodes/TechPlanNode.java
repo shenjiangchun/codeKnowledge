@@ -42,7 +42,7 @@ public class TechPlanNode implements DagNode {
 
         log.info("[RAM][TechPlanNode] execute intent={} projectPath={}", intent, projectPath);
 
-        Map<String, Object> output = llmClient.generate(impactOutput, implementOutput, intent, projectPath);
+        Map<String, Object> output = llmClient.generate(impactOutput, implementOutput, intent, projectPath, input);
 
         ValidationResult validation = schemaValidator.validate(SCHEMA_NAME, output);
         if (!validation.passed()) {

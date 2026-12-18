@@ -43,7 +43,8 @@ class FixRunServiceTest {
         runner = mock(FixRunRunner.class);
         events = mock(WorkbenchEventSink.class);
         service = new FixRunService(workbenchRepository, runRepository, sessionRepository,
-                mock(SessionMappingService.class), new AgentFlowCancelRegistry(), runner, events, 2, true);
+                mock(SessionMappingService.class), new AgentFlowCancelRegistry(), runner, events,
+                mock(WorkbenchStatusMirror.class), 2, true);
     }
 
     private WorkbenchItem item(String key, String status) {

@@ -58,4 +58,10 @@ public class EchoChainExecutor implements ChainExecutor {
     public String name() {
         return "echo";
     }
+
+    /** 产物是演示用的固定文本，不改代码；用来走通从方案到交付的完整流程。 */
+    @Override
+    public boolean simulated() {
+        return true;
+    }
 }

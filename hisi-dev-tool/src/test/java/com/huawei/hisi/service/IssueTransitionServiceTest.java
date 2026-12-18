@@ -25,13 +25,15 @@ class IssueTransitionServiceTest {
 
     private IssueRepository issueRepository;
     private WakeupService wakeupService;
+    private com.huawei.hisi.workbench.service.WorkbenchStatusMirror statusMirror;
     private IssueTransitionService service;
 
     @BeforeEach
     void setUp() {
         issueRepository = mock(IssueRepository.class);
         wakeupService = mock(WakeupService.class);
-        service = new IssueTransitionService(issueRepository, wakeupService);
+        statusMirror = mock(com.huawei.hisi.workbench.service.WorkbenchStatusMirror.class);
+        service = new IssueTransitionService(issueRepository, wakeupService, statusMirror);
     }
 
     private TeamIssue issue(Long id, String status) {
@@ -100,5 +102,25 @@ class IssueTransitionServiceTest {
         assertTrue(service.applyStatus(10L, "in_review", "alice", null));
         verify(issueRepository, never()).findResolvedBlockersOf(anyLong());
         verify(wakeupService, never()).onSubtasksDone(anyLong());
+    }
+
+    @Test
+    @DisplayName("2026-12-17 归一：debt issue 状态变化回写待办")
+    void debtIssueMirrorsToWorkbenchItem() {
+        TeamIssue debt = new TeamIssue(10L, 1, "p1", "debt", "标题", null, "todo", "medium",
+                null, null, "alice", null, null, null, null, null, 1, 1L, 1L, List.of());
+        when(issueRepository.findById(10L)).thenReturn(Optional.of(debt));
+        when(issueRepository.setStatus(10L, 1, "in_progress")).thenReturn(true);
+        assertTrue(service.applyStatus(10L, "in_progress", "alice", null));
+        verify(statusMirror).onIssueStatusChanged(10L, "in_progress");
+    }
+
+    @Test
+    @DisplayName("非 debt issue 不触发待办回写")
+    void nonDebtIssueSkipsMirror() {
+        when(issueRepository.findById(10L)).thenReturn(Optional.of(issue(10L, "todo")));
+        when(issueRepository.setStatus(10L, 1, "done")).thenReturn(true);
+        assertTrue(service.applyStatus(10L, "done", "alice", null));
+        verify(statusMirror, never()).onIssueStatusChanged(anyLong(), anyString());
     }
 }

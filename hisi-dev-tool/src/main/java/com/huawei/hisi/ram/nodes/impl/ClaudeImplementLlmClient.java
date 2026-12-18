@@ -1,5 +1,6 @@
 package com.huawei.hisi.ram.nodes.impl;
 
+import com.huawei.hisi.ram.nodes.RejectionFeedback;
 import lombok.extern.slf4j.Slf4j;
 
 import java.util.LinkedHashMap;
@@ -79,15 +80,23 @@ public abstract class ClaudeImplementLlmClient {
 
     protected String buildUserPrompt(Map<String, Object> impactOutput, List<String> acs) {
         StringBuilder sb = new StringBuilder();
+        // 人工门的驳回意见单独成段交给模型，不混在影响分析的转储里
+        Map<String, Object> shown = new LinkedHashMap<>(impactOutput == null ? Map.of() : impactOutput);
+        String feedback = shown.remove(RejectionFeedback.KEY) instanceof String s && !s.isBlank() ? s : null;
         sb.append("Impact analysis output:\n");
-        sb.append(impactOutput == null ? "{}" : impactOutput.toString()).append("\n\n");
+        sb.append(shown).append("\n\n");
         sb.append("Acceptance criteria:\n");
         if (acs == null || acs.isEmpty()) {
             sb.append("(none provided)\n");
         } else {
             for (String c : acs) sb.append("- ").append(c).append("\n");
         }
-        sb.append("\nReturn the JSON object now.");
+        sb.append("\n");
+        if (feedback != null) {
+            sb.append(RejectionFeedback.promptBlock(feedback));
+            sb.append("这是上一版实现方案被驳回后的重做：步骤、接口变化、验收映射都要按意见改，不要原样重发上一版。\n\n");
+        }
+        sb.append("Return the JSON object now.");
         return sb.toString();
     }
 
@@ -111,6 +120,11 @@ public abstract class ClaudeImplementLlmClient {
         out.put("state_machine_changes", asList(raw.get("state_machine_changes")));
         out.put("data_model_changes", asList(raw.get("data_model_changes")));
         out.put("config_changes", asList(raw.get("config_changes")));
+        // 对驳回意见（或校验阻塞项）的逐条回应：原样带给下游与导出
+        List<String> responses = RejectionFeedback.responsesOf(raw);
+        if (!responses.isEmpty()) {
+            out.put(RejectionFeedback.RESPONSES_KEY, responses);
+        }
         return out;
     }
 

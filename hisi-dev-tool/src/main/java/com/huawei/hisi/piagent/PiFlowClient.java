@@ -68,12 +68,23 @@ public class PiFlowClient {
      *
      * @param note 没拿到正常结论时的原因说明（上下文压缩失败、输出被截断等），正常结束时为 null
      */
+    /**
+     * @param note               没拿到正常结论时的原因说明（上下文压缩失败、输出被截断等），正常结束时为 null
+     * @param totalInputTokens   整轮会话累计输入 token（拿不到为 null）
+     * @param totalOutputTokens  整轮会话累计输出 token（拿不到为 null）
+     */
     public record PiResult(String finalText, List<Map<String, Object>> toolCalls,
-                           String stopReason, boolean timedOut, String note) {
+                           String stopReason, boolean timedOut, String note,
+                           Long totalInputTokens, Long totalOutputTokens) {
         public static final String SETTLED = "agent_settled";
 
         public PiResult(String finalText, List<Map<String, Object>> toolCalls, String stopReason, boolean timedOut) {
-            this(finalText, toolCalls, stopReason, timedOut, null);
+            this(finalText, toolCalls, stopReason, timedOut, null, null, null);
+        }
+
+        public PiResult(String finalText, List<Map<String, Object>> toolCalls, String stopReason, boolean timedOut,
+                        String note) {
+            this(finalText, toolCalls, stopReason, timedOut, note, null, null);
         }
     }
 
@@ -380,6 +391,9 @@ public class PiFlowClient {
         volatile long lastInputTokens = -1;
         volatile long lastOutputTokens = -1;
         volatile long lastReasoningTokens = -1;
+        /** 整轮会话累计（每条消息的 usage 相加）：用量看板按任务记账用，与「最后一次消息」的 last* 分开。 */
+        volatile long totalInputTokens = 0;
+        volatile long totalOutputTokens = 0;
         private final Consumer<Map<String, Object>> listener;
 
         RunState(Consumer<Map<String, Object>> listener) {
@@ -421,9 +435,11 @@ public class PiFlowClient {
             long reason = longField(usage, "reasoning", "reasoning_tokens", "thinking_tokens");
             if (in >= 0) {
                 lastInputTokens = in;
+                totalInputTokens += in;
             }
             if (out >= 0) {
                 lastOutputTokens = out;
+                totalOutputTokens += out;
             }
             if (reason >= 0) {
                 lastReasoningTokens = reason;
@@ -474,7 +490,8 @@ public class PiFlowClient {
         }
 
         PiResult result(String stopReason, boolean timedOut) {
-            return new PiResult(finalText.toString(), List.copyOf(toolCalls), stopReason, timedOut, note());
+            return new PiResult(finalText.toString(), List.copyOf(toolCalls), stopReason, timedOut, note(),
+                    totalInputTokens > 0 ? totalInputTokens : null, totalOutputTokens > 0 ? totalOutputTokens : null);
         }
     }
 

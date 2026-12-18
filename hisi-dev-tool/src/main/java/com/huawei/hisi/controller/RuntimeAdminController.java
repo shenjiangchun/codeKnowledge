@@ -3,6 +3,8 @@ package com.huawei.hisi.controller;
 import com.huawei.hisi.config.SecurityContext;
 import com.huawei.hisi.model.ApiResponse;
 import com.huawei.hisi.repository.RuntimeRepository;
+import com.huawei.hisi.runtime.ChainExecutor;
+import com.huawei.hisi.runtime.HiSiPlatformWorker;
 import com.huawei.hisi.service.RuntimeProtocolService;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.RequiredArgsConstructor;
@@ -13,7 +15,7 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * 运行时管理（v7.0 M2.3）：列表（管理员全部 / 本人自己的）、令牌轮换（30 天）与吊销。
+ * 运行时管理（v7.0 M2.3）：列表（管理员全部 / 本人自己的 + 平台内置）、令牌轮换（30 天）与吊销。
  * 写操作走 ADMIN 闸（拦截器默认）；列表登录可读后按身份过滤。
  */
 @Slf4j
@@ -24,7 +26,9 @@ public class RuntimeAdminController {
 
     private final RuntimeRepository runtimeRepository;
     private final RuntimeProtocolService protocolService;
+    private final ChainExecutor chainExecutor;
 
+    /** 列表：管理员全部；成员看自己名下的，外加平台内置运行时（智能体的执行位置留空就是它）。 */
     @GetMapping
     public ApiResponse<List<RuntimeRepository.RuntimeRow>> list(HttpServletRequest request) {
         SecurityContext ctx = (SecurityContext) request.getAttribute(SecurityContext.ATTR_NAME);
@@ -35,7 +39,30 @@ public class RuntimeAdminController {
         if (ctx.isAdmin()) {
             return ApiResponse.success(all);
         }
-        return ApiResponse.success(all.stream().filter(r -> ctx.username().equals(r.owner())).toList());
+        return ApiResponse.success(all.stream()
+                .filter(r -> ctx.username().equals(r.owner()) || HiSiPlatformWorker.PLATFORM_RUNTIME_NAME.equals(r.name()))
+                .toList());
+    }
+
+    /**
+     * 平台内置运行时的能力声明：能不能交付代码、需要项目登记什么。界面上据此说明智能体的「执行位置」，
+     * 不把改不了代码的执行器显示成能交付代码。
+     */
+    @GetMapping("/platform-capabilities")
+    public ApiResponse<Map<String, Object>> platformCapabilities(HttpServletRequest request) {
+        SecurityContext ctx = (SecurityContext) request.getAttribute(SecurityContext.ATTR_NAME);
+        if (ctx == null) {
+            return ApiResponse.<Map<String, Object>>builder().code(401).message("请先登录").build();
+        }
+        boolean simulated = chainExecutor.simulated();
+        boolean tooled = chainExecutor.canModifyCode();
+        return ApiResponse.success(Map.of(
+                "name", HiSiPlatformWorker.PLATFORM_RUNTIME_NAME,
+                "executor", chainExecutor.name(),
+                "canDeliverCode", tooled || simulated,
+                "needsProjectCodeDir", tooled && !simulated,
+                "simulated", simulated,
+                "capability", chainExecutor.capability()));
     }
 
     /** 轮换长期令牌：旧令牌立即失效，返回新令牌（仅此一次可见）。 */

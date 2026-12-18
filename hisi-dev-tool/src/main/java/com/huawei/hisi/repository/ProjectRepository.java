@@ -76,7 +76,7 @@ public class ProjectRepository {
                 FROM sys_project p
                 WHERE p.visibility = ?
                    OR p.id IN (SELECT m.project_id FROM sys_project_member m
-                               WHERE m.user_id = ? AND m.status = 'APPROVED')
+                               WHERE m.user_id = ? AND m.status IN ('APPROVED', 'PENDING'))
                 ORDER BY p.created_at
                 """,
                 PROJECT_ROW_MAPPER, VISIBILITY_TEAM, userId);

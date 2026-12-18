@@ -3,6 +3,7 @@ package com.huawei.hisi.controller;
 import com.huawei.hisi.config.SecurityContext;
 import com.huawei.hisi.model.ApiResponse;
 import com.huawei.hisi.model.ProjectMember;
+import com.huawei.hisi.repository.AgentRepository;
 import com.huawei.hisi.repository.IssueRepository;
 import com.huawei.hisi.repository.ProjectRepository;
 import com.huawei.hisi.repository.RuntimeRepository;
@@ -31,7 +32,9 @@ class TeamTaskControllerTest {
     private IssueRepository issueRepository;
     private ProjectRepository projectRepository;
     private UserRepository userRepository;
+    private AgentRepository agentRepository;
     private TeamTaskController controller;
+    private JdbcTemplate jdbc;
 
     @BeforeEach
     void setUp() {
@@ -39,6 +42,7 @@ class TeamTaskControllerTest {
                 new SingleConnectionDataSource("jdbc:sqlite::memory:", "", "", true);
         dataSource.setDriverClassName("org.sqlite.JDBC");
         JdbcTemplate jdbc = new JdbcTemplate(dataSource);
+        this.jdbc = jdbc;
         for (String ddl : List.of(
                 """
                 CREATE TABLE team_task (
@@ -57,11 +61,68 @@ class TeamTaskControllerTest {
                 """)) {
             jdbc.execute(ddl);
         }
+        jdbc.execute("""
+                CREATE TABLE team_runtime (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, owner TEXT, name TEXT, version TEXT, token_hash TEXT,
+                    status TEXT NOT NULL DEFAULT 'ONLINE', last_seen_at INTEGER, token_expires_at INTEGER, location TEXT,
+                    created_at INTEGER DEFAULT (strftime('%s','now')))
+                """);
         runtimeRepository = new RuntimeRepository(jdbc);
         issueRepository = mock(IssueRepository.class);
         projectRepository = mock(ProjectRepository.class);
         userRepository = mock(UserRepository.class);
-        controller = new TeamTaskController(runtimeRepository, issueRepository, projectRepository, userRepository);
+        agentRepository = mock(AgentRepository.class);
+        controller = new TeamTaskController(runtimeRepository, issueRepository, projectRepository, userRepository, agentRepository);
+    }
+
+    private java.util.Map<?, ?> rowOfTask(Long taskId) {
+        for (Object row : (List<?>) controller.list(request("root", true), null, null).getData()) {
+            if (((Number) ((java.util.Map<?, ?>) row).get("taskId")).longValue() == taskId) {
+                return (java.util.Map<?, ?>) row;
+            }
+        }
+        throw new AssertionError("任务列表里没有任务 " + taskId);
+    }
+
+    @Test
+    @DisplayName("任务行带智能体名、执行位置名和排队原因（并发已满 / 马上开始 / 执行位置离线 / 智能体没了）；不在排队中的没有排队原因")
+    void taskRowsCarryAgentRuntimeAndQueueReason() {
+        RuntimeRepository.RuntimeRow platform = runtimeRepository.createRuntime("root", "platform-builtin", "7.0.0", "h", 0, "platform");
+        RuntimeRepository.RuntimeRow laptop = runtimeRepository.createRuntime("zhaolei", "赵雷的笔记本", "7.0.0", "h", 0, "local");
+        AgentRepository.Agent solo = new AgentRepository.Agent(5L, "root", "周报助手开发智能体", null, null, null,
+                "TEAM", platform.id(), 1, 1L, 1L);
+        when(agentRepository.findById(5L)).thenReturn(Optional.of(solo));
+        // 这个智能体并发上限是 1，已经有一个在平台上跑
+        RuntimeRepository.TaskRow running = runtimeRepository.createTask(5L, null, null);
+        long now = System.currentTimeMillis() / 1000;
+        assertTrue(runtimeRepository.claim(running.id(), platform.id(), now, now + 600));
+        runtimeRepository.setStatus(running.id(), RuntimeRepository.STATUS_RUNNING, null);
+        RuntimeRepository.TaskRow queued = runtimeRepository.createTask(5L, null, null);
+
+        java.util.Map<?, ?> runningRow = rowOfTask(running.id());
+        assertEquals("周报助手开发智能体", runningRow.get("agentName"));
+        assertEquals("platform-builtin", runningRow.get("runtimeName"));
+        assertEquals("", runningRow.get("queueReason"), "不在排队中的没有排队原因");
+        java.util.Map<?, ?> queuedRow = rowOfTask(queued.id());
+        assertEquals("周报助手开发智能体", queuedRow.get("agentName"));
+        assertEquals("platform-builtin", queuedRow.get("runtimeName"), "排队中的还没人认领：显示智能体绑定的执行位置");
+        assertTrue(String.valueOf(queuedRow.get("queueReason")).contains("同时最多跑 1 个任务"), String.valueOf(queuedRow.get("queueReason")));
+
+        runtimeRepository.setStatus(running.id(), RuntimeRepository.STATUS_SUCCEEDED, null);
+        assertEquals("排队中，马上开始", rowOfTask(queued.id()).get("queueReason"));
+
+        when(agentRepository.findById(6L)).thenReturn(Optional.of(new AgentRepository.Agent(6L, "root", "绑定笔记本的智能体",
+                null, null, null, "TEAM", laptop.id(), 1, 1L, 1L)));
+        RuntimeRepository.TaskRow onLaptop = runtimeRepository.createTask(6L, null, null);
+        assertTrue(String.valueOf(rowOfTask(onLaptop.id()).get("queueReason")).startsWith("等执行位置「赵雷的笔记本」来认领"));
+        runtimeRepository.markOffline(laptop.id());
+        assertEquals("执行位置「赵雷的笔记本」离线，它上线后才会开始", rowOfTask(onLaptop.id()).get("queueReason"));
+        assertEquals("赵雷的笔记本", rowOfTask(onLaptop.id()).get("runtimeName"));
+
+        RuntimeRepository.TaskRow orphan = runtimeRepository.createTask(99L, null, null);
+        java.util.Map<?, ?> orphanRow = rowOfTask(orphan.id());
+        assertEquals(null, orphanRow.get("agentName"));
+        assertTrue(String.valueOf(orphanRow.get("queueReason")).startsWith("智能体已不存在"));
     }
 
     private MockHttpServletRequest request(String username, boolean admin) {
@@ -128,10 +189,85 @@ class TeamTaskControllerTest {
                 new ProjectMember(1L, "p1", 7L, "alice", "MEMBER", "APPROVED", 1L)));
         when(projectRepository.findMember("p2", 7L)).thenReturn(Optional.empty());
 
-        ApiResponse<?> aliceList = controller.list(request("alice", false), null);
+        ApiResponse<?> aliceList = controller.list(request("alice", false), null, null);
         assertEquals(200, aliceList.getCode());
         assertEquals(1, ((List<?>) aliceList.getData()).size(), "alice 只见 p1 任务");
-        ApiResponse<?> rootList = controller.list(request("root", true), null);
+        ApiResponse<?> rootList = controller.list(request("root", true), null, null);
         assertEquals(2, ((List<?>) rootList.getData()).size(), "root 全员");
+        assertEquals(1, ((List<?>) controller.list(request("root", true), null, 11L).getData()).size(), "按 issue 过滤");
+    }
+
+    private java.util.Map<?, ?> rowOf(Long issueId) {
+        List<?> rows = (List<?>) controller.list(request("root", true), null, issueId).getData();
+        assertEquals(1, rows.size());
+        return (java.util.Map<?, ?>) rows.get(0);
+    }
+
+    @Test
+    @DisplayName("任务列表每行带阶段与进度：取转录里最后一条阶段消息，过程说明不算；失败有自己的状态名和原因")
+    void taskRowsCarryStageAndProgress() {
+        RuntimeRepository.TaskRow task = taskWithIssue(10L);
+        runtimeRepository.appendMessage(task.id(), 1, "evidence", "取证完成", false, null);
+        runtimeRepository.appendMessage(task.id(), 2, "plan", "方案", false, null);
+        runtimeRepository.appendMessage(task.id(), 3, "gate", "等待决策", false, null);
+        runtimeRepository.appendMessage(task.id(), 4, "progress", "读代码中", false, null);
+
+        java.util.Map<?, ?> row = rowOf(10L);
+
+        assertEquals(task.id().longValue(), ((Number) row.get("taskId")).longValue());
+        assertEquals("gate", row.get("stage"));
+        assertEquals("等待决策", row.get("stageLabel"));
+        assertEquals(35, row.get("progress"));
+        assertEquals(false, row.get("cancelRequested"));
+
+        runtimeRepository.setStatus(task.id(), RuntimeRepository.STATUS_FAILED, "LLM 产出无效（方案）");
+        java.util.Map<?, ?> failed = rowOf(10L);
+        assertEquals("failed", failed.get("stage"));
+        assertEquals("失败", failed.get("stageLabel"));
+        assertEquals("LLM 产出无效（方案）", failed.get("failureReason"));
+
+        taskWithIssue(12L);
+        java.util.Map<?, ?> fresh = rowOf(12L);
+        assertEquals("queued", fresh.get("stage"));
+        assertEquals("排队中", fresh.get("stageLabel"));
+        assertEquals(0, fresh.get("progress"));
+    }
+
+    @Test
+    @DisplayName("取消：排队中的直接取消；运行中的置取消请求位；已结束的 409；重试给失败任务重新排一个")
+    void cancelAndRetry() {
+        RuntimeRepository.TaskRow queued = taskWithIssue(null);
+        assertEquals(200, controller.cancel(request("root", true), queued.id()).getCode());
+        assertEquals(RuntimeRepository.STATUS_CANCELLED, runtimeRepository.findTaskById(queued.id()).orElseThrow().status());
+        assertEquals(403, controller.cancel(request("alice", false), queued.id()).getCode(), "无 issue 的任务成员无权操作");
+
+        RuntimeRepository.TaskRow running = taskWithIssue(null);
+        jdbc.update("UPDATE team_task SET status = 'running' WHERE id = ?", running.id());
+        assertEquals(200, controller.cancel(request("root", true), running.id()).getCode());
+        RuntimeRepository.TaskRow marked = runtimeRepository.findTaskById(running.id()).orElseThrow();
+        assertTrue(marked.cancelRequested(), "运行中的只置请求位，由运行时收尾");
+        assertEquals(RuntimeRepository.STATUS_RUNNING, marked.status());
+
+        assertEquals(409, controller.cancel(request("root", true), queued.id()).getCode(), "已取消的不能再取消");
+        assertEquals(409, controller.retry(request("root", true), running.id()).getCode(), "运行中的不能重试");
+
+        ApiResponse<?> retried = controller.retry(request("root", true), queued.id());
+        assertEquals(200, retried.getCode());
+        assertEquals(RuntimeRepository.STATUS_QUEUED, ((java.util.Map<?, ?>) retried.getData()).get("status"));
+        Long newId = ((Number) ((java.util.Map<?, ?>) retried.getData()).get("taskId")).longValue();
+        assertEquals(queued.id(), runtimeRepository.findTaskById(newId).orElseThrow().priorTaskId(), "新任务的 prior 指向原任务");
+        assertEquals(1L, runtimeRepository.findTaskById(newId).orElseThrow().agentId());
+    }
+
+    @Test
+    @DisplayName("同一个智能体在这个 issue 上已经有排队或运行中的任务时不重复排")
+    void retryIsRefusedWhileAnotherTaskIsBusy() {
+        RuntimeRepository.TaskRow first = taskWithIssue(20L);
+        jdbc.update("UPDATE team_task SET status = 'failed' WHERE id = ?", first.id());
+        assertEquals(200, controller.retry(request("root", true), first.id()).getCode(), "第一次重试：排上");
+        RuntimeRepository.TaskRow second = taskWithIssue(20L);
+        jdbc.update("UPDATE team_task SET status = 'cancelled' WHERE id = ?", second.id());
+        ApiResponse<?> refused = controller.retry(request("root", true), second.id());
+        assertEquals(409, refused.getCode(), "同一个智能体在这个 issue 上已经有排队中的任务");
     }
 }

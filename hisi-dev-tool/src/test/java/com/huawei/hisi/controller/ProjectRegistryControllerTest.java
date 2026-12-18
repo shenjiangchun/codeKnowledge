@@ -7,6 +7,7 @@ import com.huawei.hisi.model.ProjectMember;
 import com.huawei.hisi.repository.ProjectRepository;
 import com.huawei.hisi.repository.UserRepository;
 import com.huawei.hisi.repository.UserRepository.UserWithPassword;
+import com.huawei.hisi.service.NotificationService;
 import com.huawei.hisi.service.ProjectAccessService;
 import jakarta.servlet.http.HttpServletRequest;
 import org.junit.jupiter.api.BeforeEach;
@@ -30,6 +31,7 @@ class ProjectRegistryControllerTest {
     private ProjectRepository projectRepository;
     private UserRepository userRepository;
     private ProjectAccessService accessService;
+    private NotificationService notificationService;
     private ProjectRegistryController controller;
 
     private HttpServletRequest request;
@@ -39,7 +41,8 @@ class ProjectRegistryControllerTest {
         projectRepository = mock(ProjectRepository.class);
         userRepository = mock(UserRepository.class);
         accessService = mock(ProjectAccessService.class);
-        controller = new ProjectRegistryController(projectRepository, userRepository, accessService);
+        notificationService = mock(NotificationService.class);
+        controller = new ProjectRegistryController(projectRepository, userRepository, accessService, notificationService);
         request = mock(HttpServletRequest.class);
     }
 
