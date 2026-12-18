@@ -1,0 +1,140 @@
+PASS screen 01-workbench  — h1=工作台 docOverflowX=0 pageOverflowX=0 junk=0
+PASS screen 02-runs  — h1=工作台 docOverflowX=0 pageOverflowX=0 junk=0
+PASS screen 03-run-hold  — h1=修复运行 #26 docOverflowX=0 pageOverflowX=0 junk=0
+PASS screen 04-run-live  — h1=修复运行 #27 docOverflowX=0 pageOverflowX=0 junk=0
+PASS screen 05-run-done-openspec  — h1=修复运行 #25 docOverflowX=0 pageOverflowX=0 junk=0
+PASS screen 06-run-done-diff  — h1=修复运行 #25 docOverflowX=0 pageOverflowX=0 junk=0
+PASS screen 07-run-failed  — h1=修复运行 #21 docOverflowX=0 pageOverflowX=0 junk=0
+PASS screen 08-run-interrupted  — h1=修复运行 #24 docOverflowX=0 pageOverflowX=0 junk=0
+PASS screen 09-run-chat  — h1=修复运行 #26 docOverflowX=0 pageOverflowX=0 junk=0
+PASS screen 10-agent-session  — h1=工作台 docOverflowX=0 pageOverflowX=0 junk=0
+PASS screen 11-overview  — h1=项目洞察 docOverflowX=0 pageOverflowX=0 junk=0
+PASS screen 12-overview-notready  — h1=项目洞察 docOverflowX=0 pageOverflowX=0 junk=0
+PASS screen 13-arch  — h1=项目洞察 docOverflowX=0 pageOverflowX=0 junk=0
+PASS screen 14-graph  — h1=项目洞察 docOverflowX=0 pageOverflowX=0 junk=0
+PASS screen 15-deps-dsm  — h1=项目洞察 docOverflowX=0 pageOverflowX=0 junk=0
+PASS screen 16-deps-bridges  — h1=项目洞察 docOverflowX=0 pageOverflowX=0 junk=0
+PASS screen 17-deps-viol  — h1=项目洞察 docOverflowX=0 pageOverflowX=0 junk=0
+PASS screen 18-reports  — h1=问题诊断 docOverflowX=0 pageOverflowX=0 junk=0
+PASS screen 19-report  — h1=NullPointerException · java-spring-test docOverflowX=0 pageOverflowX=0 junk=0
+PASS screen 20-report-failed  — h1=NullPointerException · java-spring-test docOverflowX=0 pageOverflowX=0 junk=0
+PASS screen 21-search  — h1=问题诊断 docOverflowX=0 pageOverflowX=0 junk=0
+PASS screen 22-apm-debug  — h1=问题诊断 docOverflowX=0 pageOverflowX=0 junk=0
+PASS screen 23-apm-cases  — h1=问题诊断 docOverflowX=0 pageOverflowX=0 junk=0
+PASS screen 24-req-clarify  — h1=变更评估 docOverflowX=0 pageOverflowX=0 junk=0
+PASS screen 25-req-hitl-impact  — h1=变更评估 docOverflowX=0 pageOverflowX=0 junk=0
+PASS screen 26-req-hitl-impact-reject  — h1=变更评估 docOverflowX=0 pageOverflowX=0 junk=0
+PASS screen 27-req-hitl-impl  — h1=变更评估 docOverflowX=0 pageOverflowX=0 junk=0
+PASS screen 28-req-impl  — h1=变更评估 docOverflowX=0 pageOverflowX=0 junk=0
+PASS screen 29-req-plan  — h1=变更评估 docOverflowX=0 pageOverflowX=0 junk=0
+PASS screen 30-req-phase2  — h1=变更评估 docOverflowX=0 pageOverflowX=0 junk=0
+PASS screen 31-req-new  — h1=变更评估 docOverflowX=0 pageOverflowX=0 junk=0
+PASS screen 32-req-new-phase2  — h1=变更评估 docOverflowX=0 pageOverflowX=0 junk=0
+PASS screen 33-req-failed  — h1=变更评估 docOverflowX=0 pageOverflowX=0 junk=0
+PASS screen 34-merge  — h1=变更评估 docOverflowX=0 pageOverflowX=0 junk=0
+PASS screen 35-merge-diff  — h1=变更评估 docOverflowX=0 pageOverflowX=0 junk=0
+PASS screen 36-merge-tests  — h1=变更评估 docOverflowX=0 pageOverflowX=0 junk=0
+PASS screen 37-merge-new  — h1=变更评估 docOverflowX=0 pageOverflowX=0 junk=0
+PASS screen 38-admin-projects  — h1=平台管理 docOverflowX=0 pageOverflowX=0 junk=0
+PASS screen 39-admin-remote  — h1=平台管理 docOverflowX=0 pageOverflowX=0 junk=0
+PASS screen 40-admin-groups  — h1=平台管理 docOverflowX=0 pageOverflowX=0 junk=0
+PASS screen 41-admin-logs  — h1=平台管理 docOverflowX=0 pageOverflowX=0 junk=0
+PASS screen 42-admin-schedules  — h1=平台管理 docOverflowX=0 pageOverflowX=0 junk=0
+PASS screen 43-admin-skills  — h1=平台管理 docOverflowX=0 pageOverflowX=0 junk=0
+PASS screen 44-admin-kits  — h1=平台管理 docOverflowX=0 pageOverflowX=0 junk=0
+PASS screen 45-admin-prompts  — h1=平台管理 docOverflowX=0 pageOverflowX=0 junk=0
+PASS screen 46-admin-glossary  — h1=平台管理 docOverflowX=0 pageOverflowX=0 junk=0
+PASS screen 47-admin-settings  — h1=平台管理 docOverflowX=0 pageOverflowX=0 junk=0
+PASS screen 50-inbox  — h1=工作台 docOverflowX=0 pageOverflowX=0 junk=0
+PASS screen 51-tray  — h1=工作台 docOverflowX=0 pageOverflowX=0 junk=0
+PASS screen 52-item  — h1=工作台 docOverflowX=0 pageOverflowX=0 junk=0
+PASS screen 53-item-log-unverified  — h1=工作台 docOverflowX=0 pageOverflowX=0 junk=0
+PASS screen 54-assistant  — h1=项目洞察 docOverflowX=0 pageOverflowX=0 junk=0
+PASS screen 55-assistant-noproject  — h1=项目洞察 docOverflowX=0 pageOverflowX=0 junk=0
+PASS screen 56-project  — h1=项目洞察 docOverflowX=0 pageOverflowX=0 junk=0
+PASS screen 57-project-multi  — h1=项目洞察 docOverflowX=0 pageOverflowX=0 junk=0
+PASS screen 58-account  — h1=项目洞察 docOverflowX=0 pageOverflowX=0 junk=0
+PASS screen 59-arch-report  — h1=项目洞察 docOverflowX=0 pageOverflowX=0 junk=0
+PASS screen 60-arch-snap  — h1=项目洞察 docOverflowX=0 pageOverflowX=0 junk=0
+PASS screen 61-suggest  — h1=项目洞察 docOverflowX=0 pageOverflowX=0 junk=0
+PASS screen 62-log-detail  — h1=问题诊断 docOverflowX=0 pageOverflowX=0 junk=0
+PASS screen 63-rep-snap  — h1=问题诊断 docOverflowX=0 pageOverflowX=0 junk=0
+PASS screen 64-add-project  — h1=平台管理 docOverflowX=0 pageOverflowX=0 junk=0
+PASS screen 65-project-actions  — h1=平台管理 docOverflowX=0 pageOverflowX=0 junk=0
+PASS screen 66-log-config  — h1=平台管理 docOverflowX=0 pageOverflowX=0 junk=0
+PASS screen 67-schedule  — h1=平台管理 docOverflowX=0 pageOverflowX=0 junk=0
+PASS screen 68-palette  — h1=工作台 docOverflowX=0 pageOverflowX=0 junk=0
+PASS screen 69-workbench-empty  — h1=工作台 docOverflowX=0 pageOverflowX=0 junk=0
+PASS screen 70-workbench-noproject  — h1=工作台 docOverflowX=0 pageOverflowX=0 junk=0
+PASS screen 71-multi-scope-overview  — h1=项目洞察 docOverflowX=0 pageOverflowX=0 junk=0
+PASS screen 72-workbench-ignored  — h1=工作台 docOverflowX=0 pageOverflowX=0 junk=0
+PASS shots: no console/page errors
+PASS F1a 在途已满时点自动修复 → 提示排队而不是报错  — 在途修复已满：运行 #28 已排队，等一项结束后开始查看
+PASS F1b 新运行进入排队  — QUEUED
+PASS F1c 待办行显示排队中  — 排队中
+PASS F1d #27 做完后，排队的运行自动开始  — RUNNING
+PASS F1e 等你选方案：方案与证据同屏
+PASS F1f 驳回必须写理由  — 先写一句驳回理由，下一轮方案才会带上它
+PASS F1g 驳回后带着意见重新给方案
+PASS F1h 确认后一路跑到提交  — 已提交到修复分支，还没合入已运行 0 秒第 2 次迭代分支 fix/wb-r28-6658d52d
+PASS F1i 完成后有下一步：发起合入分析
+PASS F1j 已完成的运行能看逐行 diff
+PASS F1k 运行里的对话页签可以提问
+PASS F1l 发起合入分析 → 新建表单已带入修复分支
+PASS F2a 中断的运行有明确状态  — 后端重启时中断中断前已运行 1 小时 0 分第 1 次迭代分支 fix/wb-r24-31fbb159
+PASS F2b 在途已满时不能继续，说明原因  — 在途修复已满，先等一项结束或中止一项
+PASS F2c 腾出名额后可以从原阶段继续  — RUNNING
+PASS F3a 澄清问题是开放文本，没有选项
+PASS F3b 提交回答后说明会停下等确认  — 已收到，开始计算影响面；算完会停下来等你确认
+PASS F3c 影响面算完停在确认门  — WAITING_HITL/1/1
+PASS F3d 确认门上直接展示影响面
+PASS F3e 节点驳回必须写理由  — 先写一句驳回理由，节点会带着它重跑
+PASS F3f 驳回后同一节点重跑，并记下意见  — WAITING_HITL/1/1
+PASS F3g 批准影响面后，实现方案算完再停一次  — WAITING_HITL/2/2
+PASS F3h 可以直接编辑节点输出
+PASS F3i 批准实现方案后验证并完成  — DONE/3/3
+PASS F3j 技术方案不会自动生成，要单独点（完成后页头就有入口）
+PASS F3j2 技术方案页签始终可进，里面是生成按钮
+PASS F3k 生成后展示技术方案
+PASS F4a 逐文件 Diff 可切换
+PASS F4b 合入驳回必须写理由  — 先写一句驳回理由
+PASS F4c 确认结论
+PASS F4d 新建合入分析：按分支，结论待确认  — feature/order-export → release/1.2java-spring-test · 3 个文件 · +20 −2 · 0 秒前重新执行导出 Markdown
+PASS F4e 点历史行可以回看
+PASS F5a 报告列表可以按项目筛选  — 8 → 2
+PASS F5b 报告快照
+PASS F5c 删除报告
+PASS F5d「日志接入配置」落到项目接入的日志接入页签
+PASS F6a 顶栏显示选了几个项目  — 2 个项目
+PASS F6b 待办表按选中的范围过滤（两个项目共 10 条）  — 10
+PASS F6c 多项目时洞察页有「在看」切换
+PASS F6d 切换后看另一个项目（健康分随之变化）  — 体检上次架构诊断 2 小时前 · 会话 #238看架构问题64C 级5HTTP 入口6类12方法14调用关系健康分来自规则诊断；「值得先看」里的结论来自 AI 深度分析，已逐条查证。
+PASS F7a 已忽略的待办可以按状态筛出来并恢复
+PASS F7b 忽略后可撤销  — 已忽略这条待办撤销
+PASS F7c 忽略后余额减一
+PASS F7d 撤销后余额恢复
+PASS F8a 没选项目时说明要先选
+PASS F8b 助手不再声称能立待办或带页面上下文
+PASS F8c 选了项目后能看到带出处的问答  — 2
+PASS F8d 可以继续提问，并标明只读
+PASS F9a 重新分析后按钮短暂置灰
+PASS F10a APM 测试用例页签
+PASS F10b 依赖关系：违规与循环
+PASS F10c 头像菜单说明角色能做什么
+PASS F10d Ctrl K 搜到页面  — 9
+PASS flows: no console/page errors
+PASS narrow /workbench  — docOverflowX=0 pageOverflowX=0
+PASS narrow /workbench/run/26  — docOverflowX=0 pageOverflowX=0
+PASS narrow /workbench/agent-session  — docOverflowX=0 pageOverflowX=0
+PASS narrow /insight/graph  — docOverflowX=0 pageOverflowX=0
+PASS narrow /diagnose/search  — docOverflowX=0 pageOverflowX=0
+PASS narrow /diagnose/apm  — docOverflowX=0 pageOverflowX=0
+PASS narrow /diagnose/reports  — docOverflowX=0 pageOverflowX=0
+PASS narrow /change/requirement  — docOverflowX=0 pageOverflowX=0
+PASS narrow /change/merge  — docOverflowX=0 pageOverflowX=0
+PASS narrow /admin/projects  — docOverflowX=0 pageOverflowX=0
+PASS narrow /admin/settings  — docOverflowX=0 pageOverflowX=0
+PASS narrow 导航抽屉可打开
+PASS narrow: no console/page errors
+
+138/138 passed

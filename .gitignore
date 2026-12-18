@@ -77,3 +77,12 @@ gen_*.py
 HiSi-DevTool-AI4Coding.md
 RAM_CHAT_FIX_PATCH.md
 /.claude_snapshot/
+
+# 本机环境/工具目录与杂散产物（2026-12-18 清理：让 git gate 只拦真正的未提交改动）
+.zcode/
+node_modules/
+lib/
+.hisi-devtool/
+True
+~$*
+docs/用户旅程截图-2026-12*

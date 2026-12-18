@@ -1,0 +1,519 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-zcode-design>
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>HiSi DevTool · 团队原生平台 V4 原型</title>
+<meta name="description" content="HiSi 团队原生平台（v7.0 规格）可交互原型。示例数据，不连接任何服务。">
+<style>
+:root {
+  --bg: #f4f6f8; /* 内容区底色 */
+  --rail: #fafbfc; /* 导航栏底色 */
+  --surface: #ffffff; /* 卡片与顶栏 */
+  --surface-2: #f1f3f6; /* 表头、悬停、次级填充 */
+  --surface-3: #e4e8ee; /* 进度槽、分隔块 */
+  --fg: #15191f; /* 正文与标题（墨色） */
+  --fg-muted: #556070; /* 次级文字（白底 6.4:1） */
+  --fg-icon: #6f7a89; /* 承载信息的图标（白底 4.4:1） */
+  --ink: #2b3340; /* 进度条、计数的深色填充 */
+  --border: #e3e7ec; /* 装饰性分隔线 */
+  --border-strong: #7d8796; /* 控件边框（对白底 3.6:1） */
+  --accent: #2563eb; /* 主按钮、当前阶段（沿用产品蓝） */
+  --accent-text: #1d4ed8; /* 强调色的文字用深档 */
+  --accent-soft: #eaf1fe; /* 选中导航的底色 */
+  --accent-ring: rgba(37,99,235,.28); /* 输入聚焦环 */
+  --success: #137333; /* 已完成、已清零 */
+  --success-soft: #e8f5ec;
+  --warn: #9a5407; /* 等你确认、P1 */
+  --warn-soft: #fdf1df;
+  --danger: #b42318; /* 失败、P0 */
+  --danger-soft: #fdecea;
+  --font-sans: "Segoe UI Variable Text","Segoe UI","PingFang SC","HarmonyOS Sans SC","Microsoft YaHei UI","Microsoft YaHei","Noto Sans CJK SC","Source Han Sans SC",sans-serif;
+  --font-display: "Segoe UI Variable Display","Segoe UI","PingFang SC","HarmonyOS Sans SC","Microsoft YaHei UI","Microsoft YaHei","Noto Sans CJK SC",sans-serif;
+  --font-mono: "Cascadia Code","Cascadia Mono","JetBrains Mono","SFMono-Regular",Consolas,"Liberation Mono",Menlo,monospace;
+  --fs-12: 12px; /* 说明、标签 */
+  --fs-14: 14px; /* 正文、表格 */
+  --fs-17: 17px; /* 卡片组标题 */
+  --fs-20: 20px; /* 页面标题 */
+  --fs-24: 24px; /* 关键数字（洞察、诊断等页） */
+  --fs-29: 29px; /* 工作台首屏主数字（与 24 不同屏使用） */
+  --radius: 8px; /* 卡片 */
+  --radius-sm: 6px; /* 控件 */
+  --rail-w: 236px; /* 导航栏宽 */
+  --rail-w-c: 60px; /* 导航栏收起宽 */
+  --topbar-h: 52px; /* 顶栏高 */
+  --content-max: 1320px; /* 内容最大宽 */
+  --dur: 140ms; /* 控件过渡 */
+  --shadow-drawer: 0 12px 40px rgba(21,25,31,.18); /* 抽屉与浮层投影 */
+}
+html, body { height: 100%; }
+body { margin: 0; background: var(--bg); font-family: var(--font-sans); color: var(--fg); }
+#app { height: 100%; }
+/* V4 壳样式：图标轨 + 分组标签 + 顶栏 + 内容区（沿用 V3 令牌） */
+* { box-sizing: border-box; }
+#app { display: flex; }
+.rail { width: 52px; background: var(--rail); border-right: 1px solid var(--border); display: flex; flex-direction: column; align-items: center; padding: 10px 0; gap: 4px; flex: 0 0 auto; }
+.rail .logo { width: 30px; height: 30px; border-radius: 8px; background: var(--accent); color: #fff; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 14px; margin-bottom: 10px; }
+.rail .ri { width: 36px; height: 36px; border-radius: 8px; display: flex; align-items: center; justify-content: center; font-size: 17px; cursor: pointer; color: var(--fg-muted); }
+.rail .ri.on { background: var(--accent-soft); color: var(--accent-text); }
+.rail .ri:hover { background: var(--surface-2); }
+.groups { width: 176px; background: var(--rail); border-right: 1px solid var(--border); padding: 12px 8px; flex: 0 0 auto; overflow-y: auto; }
+.groups .gtitle { font-size: 11px; color: var(--fg-muted); margin: 10px 8px 4px; letter-spacing: .5px; }
+.groups .gi { padding: 7px 10px; border-radius: 7px; cursor: pointer; font-size: 13px; color: var(--fg); margin-bottom: 2px; }
+.groups .gi.on { background: var(--accent-soft); color: var(--accent-text); font-weight: 600; }
+.groups .gi:hover { background: var(--surface-2); }
+.main { flex: 1 1 auto; display: flex; flex-direction: column; min-width: 0; }
+.top { height: 52px; background: var(--surface); border-bottom: 1px solid var(--border); display: flex; align-items: center; gap: 12px; padding: 0 18px; flex: 0 0 auto; }
+.top .title { font-size: 15px; font-weight: 600; }
+.top .sp { flex: 1; }
+.chip { border: 1px solid var(--border-strong); border-radius: 999px; padding: 3px 10px; font-size: 12px; color: var(--fg); cursor: pointer; background: var(--surface); }
+.chip.on { background: var(--accent-soft); border-color: var(--accent); color: var(--accent-text); }
+.bell { position: relative; font-size: 16px; cursor: pointer; color: var(--fg-muted); width: 34px; height: 34px; display: flex; align-items: center; justify-content: center; border-radius: 8px; }
+.bell:hover { background: var(--surface-2); }
+.bell .dot { position: absolute; top: 6px; right: 7px; width: 8px; height: 8px; border-radius: 50%; background: var(--danger); }
+.avatar { width: 30px; height: 30px; border-radius: 50%; background: var(--ink); color: #fff; font-size: 12px; display: flex; align-items: center; justify-content: center; }
+.content { flex: 1 1 auto; overflow-y: auto; padding: 20px 24px; }
+.page { display: none; }
+.page.on { display: block; }
+.card { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 16px; }
+.kpis { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-bottom: 16px; }
+.kpi .num { font-size: 24px; font-weight: 700; }
+.kpi .lbl { font-size: 12px; color: var(--fg-muted); margin-top: 2px; }
+.kpi .sub { font-size: 11px; margin-top: 4px; }
+.h2 { font-size: 16px; font-weight: 600; margin: 0 0 12px; }
+.tbl { width: 100%; border-collapse: collapse; font-size: 13px; }
+.tbl th { text-align: left; color: var(--fg-muted); font-weight: 500; padding: 8px 10px; border-bottom: 1px solid var(--border); background: var(--surface-2); }
+.tbl td { padding: 9px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
+.tbl tr:hover td { background: var(--surface-2); }
+.tag { display: inline-block; border-radius: 5px; padding: 1px 7px; font-size: 11px; }
+.tag.st { background: var(--surface-2); color: var(--fg-muted); }
+.tag.log { background: #e8f0fe; color: #1a56c2; }
+.tag.rule { background: #fdf1df; color: var(--warn); }
+.tag.ai { background: #eae6fb; color: #5b3fb0; }
+.tag.p0 { background: var(--danger-soft); color: var(--danger); }
+.tag.p1 { background: var(--warn-soft); color: var(--warn); }
+.tag.ok { background: var(--success-soft); color: var(--success); }
+.btn { border: 1px solid var(--accent); background: var(--accent); color: #fff; border-radius: 7px; padding: 5px 12px; font-size: 12px; cursor: pointer; }
+.btn.ghost { background: var(--surface); color: var(--fg); border-color: var(--border-strong); }
+.btn:hover { opacity: .88; }
+.board { display: grid; grid-template-columns: repeat(5, 1fr); gap: 10px; }
+.board .col { background: var(--surface-2); border-radius: 8px; padding: 8px; min-height: 300px; }
+.board .colh { font-size: 12px; color: var(--fg-muted); padding: 4px 6px 8px; font-weight: 600; }
+.bcard { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; margin-bottom: 8px; cursor: pointer; font-size: 12.5px; }
+.bcard:hover { border-color: var(--accent); }
+.bcard .bid { color: var(--fg-muted); font-size: 11px; }
+.filters { display: flex; gap: 8px; margin-bottom: 12px; flex-wrap: wrap; }
+.filters .grp { display: flex; gap: 6px; align-items: center; }
+.filters .lbl { font-size: 12px; color: var(--fg-muted); }
+.modal-mask { position: fixed; inset: 0; background: rgba(10,14,20,.42); display: none; align-items: center; justify-content: center; z-index: 50; }
+.modal-mask.on { display: flex; }
+.modal { width: 440px; background: var(--surface); border-radius: 12px; padding: 18px; }
+.modal h3 { margin: 0 0 12px; font-size: 15px; }
+.row { display: flex; gap: 10px; align-items: center; }
+.toast { position: fixed; left: 50%; bottom: 28px; transform: translateX(-50%); background: var(--ink); color: #fff; border-radius: 8px; padding: 8px 16px; font-size: 13px; display: none; z-index: 60; }
+.toast.on { display: block; }
+.detail { display: grid; grid-template-columns: 1fr 320px; gap: 16px; }
+.comment { border-top: 1px solid var(--border); padding: 10px 0; }
+.comment .who { font-size: 12px; color: var(--fg-muted); margin-bottom: 4px; }
+.comment .who b { color: var(--fg); }
+.comment .body { font-size: 13px; line-height: 1.6; white-space: pre-wrap; }
+.gate { border: 1px dashed var(--warn); background: var(--warn-soft); border-radius: 8px; padding: 10px 12px; margin: 10px 0; font-size: 13px; }
+.gate .opt { display: flex; gap: 8px; margin-top: 8px; }
+.ev { background: var(--surface-2); border-radius: 8px; padding: 10px 12px; font-size: 12.5px; margin: 10px 0; }
+.ev b { display: block; margin-bottom: 4px; }
+.list-note { font-size: 12px; color: var(--fg-muted); margin-bottom: 10px; }
+
+</style>
+</head>
+<body>
+<div id="app"></div>
+<script>
+/* V4 示例数据（虚构，不连任何服务） */
+const NAV = [
+  { key: 'home', icon: '◎', title: '总览', items: ['首页', '技术债看板'] },
+  { key: 'work', icon: '◈', title: '协作', items: ['问题列表', '我的问题', '项目'] },
+  { key: 'rd', icon: '◇', title: '研发', items: ['代码图谱', '架构诊断', '合入分析', '日志分析'] },
+  { key: 'agent', icon: '◉', title: '智能体', items: ['Agent 管理', '运行时', '运行记录', '会话', '技能库'] },
+  { key: 'admin', icon: '☰', title: '管理', items: ['成员与角色', '项目接入', '平台设置', '用量统计'] },
+];
+const ISSUES = [
+  { id: 'DEV-231', title: '订单服务并发场景 NPE：getUser 未判空', src: 'log', sev: 'P0', st: 'in_progress', owner: '王工', proj: 'hiapm-order', loc: 'OrderService.java:87', root: 'getUser(userId) 对不存在的用户直接 NPE，聚合链路无兜底' },
+  { id: 'DEV-230', title: '跨服务调用链缺失降级路径标注', src: 'rule', sev: 'P1', st: 'todo', owner: '—', proj: 'hiapm-order', loc: 'CALLS_REMOTE 边 12 处', root: 'Feign 调用点未标注降级，规则 D-7' },
+  { id: 'DEV-229', title: '日志详情页轮询 undefined（keep-alive）', src: 'log', sev: 'P1', st: 'in_review', owner: '李工', proj: 'devtool-web', loc: 'LogDetail.vue:214', root: '组件失活后轮询未清，重进页面 undefined' },
+  { id: 'DEV-228', title: '架构诊断：方法级热点长期哑火', src: 'ai', sev: 'P1', st: 'todo', owner: '—', proj: 'devtool-core', loc: 'HotspotScorer.java', root: 'MethodNode.riskScore 从不写入，热点排序失真' },
+  { id: 'DEV-227', title: '知识图谱节点键混用路径分隔符', src: 'rule', sev: 'P2', st: 'backlog', owner: '—', proj: 'devtool-core', loc: 'KG 建键处', root: '正斜杠/反斜杠混用产生重复节点，规则 K-3' },
+  { id: 'DEV-226', title: '需求分析澄清轮被截断（stop=length）', src: 'log', sev: 'P2', st: 'done', owner: '赵工', proj: 'devtool-core', loc: 'PiClarifyLlmClient', root: '输出预算花在思考上，正文为空回退桩' },
+  { id: 'DEV-225', title: 'RAM 会话列表混入对话记录', src: 'ai', sev: 'P2', st: 'in_progress', owner: '王工', proj: 'devtool-core', loc: 'RamController:948', root: 'sessionId 为空的对话会话被一并列出' },
+  { id: 'DEV-224', title: '合入分析忽略测试目录的 className 提取', src: 'rule', sev: 'P3', st: 'backlog', owner: '—', proj: 'devtool-core', loc: 'src/test/**', root: '噪音告警，规则 M-2' },
+];
+const ISSUE_DETAIL = {
+  id: 'DEV-231', st: 'in_progress', pri: 'P0', owner: '王工', proj: 'hiapm-order', rep: 'root',
+  desc: '订单聚合链路在并发场景下偶发 500。链路：Controller → OrderService.getUser → 远程 Feign。',
+  evidence: { src: '日志分析', loc: 'OrderService.java:87', sev: 'P0', root: 'getUser(userId) 对不存在的用户直接 NPE；聚合链路无兜底，异常直通上游。', hits: '近 7 天 43 次 / 影响入口 3 个' },
+  subs: [
+    { t: '补 getUser 判空与降级值', st: 'todo' },
+    { t: '回归用例：不存在的用户', st: 'todo' },
+    { t: '聚合链路兜底与监控告警', st: 'todo' },
+  ],
+  deps: [{ t: 'DEV-229 日志详情页轮询修复', st: 'in_review' }],
+  comments: [
+    { who: 'system', name: 'HiSi 修复运行时', time: '今天 10:42', body: '方案就绪，三个候选：\nA. 判空 + 默认用户兜底（最小改动，2 处）\nB. 判空 + 熔断降级值（含监控，5 处）\nC. 判空 + 缓存预载（性能最优，改动 11 处）\n\n回复「确认 X」/「驳回：原因」/「追问：…」继续。\n详见运行详情 →' },
+    { who: 'member', name: '王工', time: '今天 11:02', body: '追问：B 的熔断阈值按什么口径定？' },
+    { who: 'system', name: 'HiSi 修复运行时', time: '今天 11:06', body: '按近 30 天 P99 时延的 2 倍，超阈值 5 次开启熔断，30s 半开探测。' },
+  ],
+};
+const AGENTS = [
+  { name: 'HiSi 修复 · 王工', model: 'deepseek-v4-pro', rt: '王工本机', st: 'online', mine: true },
+  { name: 'HiSi 修复 · 李工', model: 'deepseek-v4-pro', rt: '李工本机', st: 'online', mine: false },
+  { name: 'HiSi 修复 · 平台', model: 'deepseek-v4-pro', rt: '平台内置', st: 'online', mine: false, root: true },
+  { name: '代码评审 · Claude', model: 'claude-sonnet', rt: '王工本机', st: 'idle', mine: true },
+];
+const RUNTIMES = [
+  { name: '王工本机', owner: '王工', ver: '7.0.0-rc1', hb: '12s 前', tasks: 1, status: 'online' },
+  { name: '李工本机', owner: '李工', ver: '7.0.0-rc1', hb: '33s 前', tasks: 0, status: 'online' },
+  { name: '平台内置', owner: 'root', ver: '7.0.0-rc1', hb: '8s 前', tasks: 0, status: 'online', root: true },
+];
+const MEMBERS = [
+  { u: 'root', role: '全局管理员', proj: '全部', st: '启用' },
+  { u: 'wang', role: '项目负责人', proj: 'hiapm-order', st: '启用' },
+  { u: 'li', role: '成员', proj: 'devtool-web / hiapm-order', st: '启用' },
+  { u: 'zhao', role: '成员', proj: 'devtool-core', st: '启用' },
+  { u: 'qian', role: '成员', proj: 'devtool-core', st: '已禁用' },
+];
+const INBOX = [
+  { type: 'gate', t: '待我决策', txt: 'DEV-231 方案 A/B/C 等你确认', time: '今天 10:42', read: false },
+  { type: 'assign', t: '指派给我', txt: 'root 把 DEV-225 指派给你', time: '今天 09:18', read: false },
+  { type: 'fail', t: '运行失败', txt: 'DEV-228 修复运行第 3 轮失败（测试未通过）', time: '昨天 18:03', read: true },
+  { type: 'mr', t: 'MR 待评审', txt: 'DEV-229 的合并请求 #182 等待评审', time: '昨天 16:40', read: true },
+];
+const BOARD_COLS = ['backlog', 'todo', 'in_progress', 'in_review', 'done'];
+
+/* V4 页面模板（一）：总览首页、技术债看板、问题列表、收件箱 */
+const P_HOME = `
+<div class="kpis">
+  <div class="card kpi"><div class="num">228</div><div class="lbl">技术债待办</div><div class="sub tag warn">较上周 -9</div></div>
+  <div class="card kpi"><div class="num">3</div><div class="lbl">在途修复运行</div><div class="sub tag st">成员本机执行</div></div>
+  <div class="card kpi"><div class="num">2</div><div class="lbl">待我决策</div><div class="sub tag p1">DEV-231 · 方案确认</div></div>
+  <div class="card kpi"><div class="num">9</div><div class="lbl">本周清零</div><div class="sub tag ok">7 条经 MR 合并</div></div>
+</div>
+<div class="card" style="margin-bottom:14px">
+  <div class="h2">最近动态</div>
+  <table class="tbl"><tbody>
+    <tr><td class="tag ok">MR 合并</td><td>DEV-229 合并请求 #182 已合入，技术债清零</td><td style="color:var(--fg-muted);width:120px">昨天 16:52</td></tr>
+    <tr><td class="tag ai">运行</td><td>DEV-231 修复运行 #74 已到方案门，等待王工确认</td><td style="color:var(--fg-muted)">今天 10:42</td></tr>
+    <tr><td class="tag rule">规则</td><td>架构规则扫描新增 12 条待办（D-7 降级标注）</td><td style="color:var(--fg-muted)">今天 08:00</td></tr>
+    <tr><td class="tag log">日志</td><td>日志分析发现新缺陷：keep-alive 轮询 undefined</td><td style="color:var(--fg-muted)">昨天 15:10</td></tr>
+  </tbody></table>
+</div>
+<div class="row" style="gap:12px">
+  <div class="card" style="flex:1"><div class="h2">快捷入口</div>
+    <div class="row" style="gap:8px">
+      <button class="btn" data-nav="debt">派发技术债</button>
+      <button class="btn ghost" data-nav="agent">管理我的 Agent</button>
+      <button class="btn ghost" data-nav="inbox">查看收件箱</button>
+    </div>
+  </div>
+  <div class="card" style="flex:1"><div class="h2">我的运行时</div>
+    <div style="font-size:13px">王工本机 · <span class="tag ok">在线</span> · 版本 7.0.0-rc1 · 心跳 12s 前<br><span style="color:var(--fg-muted)">SDD 修复流水线：空闲；pi 自检自愈正常</span></div>
+  </div>
+</div>`;
+
+const P_DEBT = `
+<div class="kpis">
+  <div class="card kpi"><div class="num">228</div><div class="lbl">未清零</div><div class="sub tag st">含 3 条在途</div></div>
+  <div class="card kpi"><div class="num">9</div><div class="lbl">7 日清零</div><div class="sub tag ok">全部经 MR 合并</div></div>
+  <div class="card kpi"><div class="num">43</div><div class="lbl">日志来源</div><div class="sub tag log">近 7 天</div></div>
+  <div class="card kpi"><div class="num">4</div><div class="lbl">架构AI来源</div><div class="sub tag ai">待评估</div></div>
+</div>
+<div class="filters">
+  <div class="grp"><span class="lbl">来源</span><span class="chip on">全部</span><span class="chip">日志</span><span class="chip">架构规则</span><span class="chip">架构AI</span></div>
+  <div class="grp"><span class="lbl">状态</span><span class="chip on">全部</span><span class="chip">待处理</span><span class="chip">处理中</span><span class="chip">待评审</span></div>
+  <div class="grp"><span class="lbl">严重度</span><span class="chip on">全部</span><span class="chip">P0</span><span class="chip">P1</span></div>
+</div>
+<div class="card">
+<div class="h2">技术债（issue · 证据视角）</div>
+<table class="tbl">
+<thead><tr><th>标识</th><th>标题</th><th>来源</th><th>严重度</th><th>证据位置</th><th>状态</th><th>负责人</th><th></th></tr></thead>
+<tbody data-debt-rows></tbody>
+</table>
+</div>`;
+
+const P_ISSUES = `
+<div class="filters">
+  <div class="grp"><span class="chip on" data-view="list">列表</span><span class="chip" data-view="board">看板</span><span class="chip" data-view="table">表格</span></div>
+  <div class="grp"><span class="chip on">全部状态</span><span class="chip">我负责</span><span class="chip">项目：hiapm-order</span></div>
+</div>
+<div data-view-panel="list">
+<div class="card">
+<table class="tbl">
+<thead><tr><th>标识</th><th>标题</th><th>状态</th><th>优先级</th><th>负责人</th><th>项目</th></tr></thead>
+<tbody data-issue-rows></tbody>
+</table>
+</div>
+</div>
+<div data-view-panel="board" style="display:none">
+<div class="board" data-board></div>
+</div>
+<div data-view-panel="table" style="display:none">
+<div class="card"><div class="list-note">表格视图（列可配）：与列表同数据源，列 = 标识/标题/来源/严重度/位置/状态/负责人/更新时间。</div>
+<table class="tbl"><thead><tr><th>标识</th><th>标题</th><th>来源</th><th>严重度</th><th>位置</th><th>状态</th><th>负责人</th></tr></thead>
+<tbody data-issue-rows-wide></tbody></table>
+</div>
+</div>`;
+
+const P_INBOX = `
+<div class="card" style="max-width:760px">
+<div class="h2">收件箱 <span class="tag p1">2 未读</span></div>
+<div data-inbox-rows></div>
+</div>
+<div class="card" style="max-width:760px;margin-top:14px;font-size:12.5px;color:var(--fg-muted)">
+四类事件（待我决策 / 指派给我 / 运行失败 / MR 待评审）同时推送 WeLink。点击条目跳转对应 issue 或运行详情。
+</div>`;
+
+
+/* V4 页面模板（二）：issue 详情、智能体（Agent/运行时）、管理（成员角色）、研发占位 */
+const P_DETAIL = `
+<div class="detail">
+  <div>
+    <div class="card">
+      <div class="row" style="justify-content:space-between">
+        <div><span class="tag st" data-d-id></span> <span class="tag p0">P0</span> <span class="tag log">日志来源</span> <span style="font-size:15px;font-weight:600" data-d-title></span></div>
+        <button class="btn ghost" data-back>← 返回</button>
+      </div>
+      <div class="row" style="gap:16px;margin-top:10px;font-size:12.5px;color:var(--fg-muted)">
+        <span>负责人：<b style="color:var(--fg)" data-d-owner></b></span><span>项目：<b style="color:var(--fg)" data-d-proj></b></span><span>报告人：<b style="color:var(--fg)" data-d-rep></b></span>
+      </div>
+      <div style="font-size:13px;margin-top:12px;line-height:1.7" data-d-desc></div>
+      <div class="ev"><b>证据（来自分析引擎）</b><span data-d-ev></span></div>
+      <div class="h2" style="margin-top:14px">子任务</div>
+      <table class="tbl"><tbody data-d-subs></tbody></table>
+      <div class="h2" style="margin-top:14px">依赖</div>
+      <table class="tbl"><tbody data-d-deps></tbody></table>
+      <div class="gate" data-gate>
+        <b>等待决策</b>：方案评论已发布，决策人（触发者）回复后新运行自动续接；7 天未回复将再次提醒，不自动放行/取消。
+        <div class="opt"><button class="btn" data-gate-reply>回复「确认 A」</button><button class="btn ghost" data-gate-reply-reject>回复「驳回」</button><button class="btn ghost" data-gate-reply-ask>回复「追问」</button></div>
+      </div>
+    </div>
+  </div>
+  <div>
+    <div class="card"><div class="h2">评论与运行</div><div data-d-comments></div></div>
+    <div class="card" style="margin-top:14px"><div class="h2">状态流转</div>
+      <div style="font-size:12.5px;color:var(--fg-muted);line-height:2">成员可流转自己负责 issue 的常规状态；<br>跨列/指派/标签 = 项目负责人或管理员。</div>
+    </div>
+  </div>
+</div>`;
+
+const P_AGENT = `
+<div class="card" style="margin-bottom:14px"><div class="h2">Agent（谁触发 → 谁名下）</div>
+<div class="row" style="gap:12px;flex-wrap:wrap" data-agent-cards></div>
+<div class="list-note" style="margin-top:10px">@提及规则：成员可@自己名下 agent；负责人可@项目内任何 agent；root 可@全部（含平台内置运行时）。</div>
+</div>
+<div class="card"><div class="h2">运行时</div>
+<table class="tbl">
+<thead><tr><th>名称</th><th>属主</th><th>版本</th><th>心跳</th><th>任务</th><th>状态</th></tr></thead>
+<tbody data-rt-rows></tbody>
+</table>
+<div class="list-note" style="margin-top:10px">每人只能调起自己账号登记的运行时；平台内置运行时归属 root。协议 v1：心跳 15s / 判定离线 150s / 重连宽限 3h。</div>
+</div>`;
+
+const P_ADMIN = `
+<div class="card" style="margin-bottom:14px"><div class="h2">成员与角色</div>
+<div class="row" style="justify-content:flex-end;margin-bottom:10px"><button class="btn" data-invite>＋ 邀请成员（链接可绑定项目）</button></div>
+<table class="tbl">
+<thead><tr><th>账号</th><th>角色</th><th>项目</th><th>状态</th><th></th></tr></thead>
+<tbody data-member-rows></tbody>
+</table>
+<div class="list-note" style="margin-top:10px">邀请制：管理员创建用户或生成一次性邀请链接；被邀者设密码激活；无开放注册。角色 = 全局管理员 / 项目负责人 / 成员。</div>
+</div>
+<div class="card"><div class="h2">权限要点（v7.0）</div>
+<table class="tbl">
+<thead><tr><th>能力</th><th>root</th><th>项目负责人</th><th>成员</th></tr></thead>
+<tbody>
+<tr><td>用户 / 项目 / 角色管理</td><td class="tag ok">✓</td><td>本项目审批、列定义</td><td>—</td></tr>
+<tr><td>issue 读 / 写</td><td class="tag ok">✓</td><td>本项目全部</td><td>自己负责的 issue</td></tr>
+<tr><td>@agent 触发运行</td><td class="tag ok">全部</td><td>项目内任何 agent</td><td>自己名下 agent</td></tr>
+<tr><td>取消运行</td><td class="tag ok">✓</td><td class="tag ok">✓</td><td>自己触发的</td></tr>
+<tr><td>用量看板</td><td class="tag ok">全部</td><td>本项目</td><td>仅自己</td></tr>
+</tbody>
+</table>
+</div>`;
+
+const P_RD = `
+<div class="card" style="max-width:760px"><div class="h2">研发能力（既有页面，原样保留）</div>
+<div style="font-size:13px;line-height:2.1;color:var(--fg-muted)">
+· 代码图谱与跨服务调用链 —— 图谱数据保持纯读匿名（MCP 通道），与团队数据隔离<br>
+· 架构诊断 / 合入分析 / 日志分析 —— 排队执行，报告落技术债（自动成为 issue）<br>
+· 路径翻译层 —— projectId + 仓库相对路径 ↔ 规范路径，边界全链路校验
+</div></div>`;
+
+/* V4 交互逻辑：导航、视图切换、看板、详情、人工门、邀请/派发模拟 */
+window.addEventListener('error', ev => {
+  const d = document.createElement('div');
+  d.style.cssText = 'position:fixed;top:0;left:0;right:0;background:#fdecea;color:#b42318;font:12px monospace;padding:6px;z-index:99;white-space:pre-wrap;pointer-events:none';
+  d.textContent = 'JSERR: ' + (ev.error && ev.error.stack ? ev.error.stack : ev.message);
+  document.body.appendChild(d);
+});
+const el = s => document.querySelector(s);
+const esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const stTag = st => ({ backlog:'backlog', todo:'待处理', in_progress:'处理中', in_review:'待评审', done:'已清零' }[st] || st);
+const srcTag = s => ({ log:'日志', rule:'架构规则', ai:'架构AI' }[s] || s);
+const ST_CH = { backlog:'待排期', todo:'待处理', in_progress:'处理中', in_review:'待评审', done:'已清零' };
+
+const app = el('#app');
+app.innerHTML = `
+<div class="rail">
+  <div class="logo">H</div>
+  ${NAV.map((g,i)=>`<div class="ri ${i===0?'on':''}" data-rail="${g.key}" title="${g.title}">${g.icon}</div>`).join('')}
+</div>
+<div class="groups" data-groups></div>
+<div class="main">
+  <div class="top">
+    <div class="title" data-title>首页</div>
+    <div class="sp"></div>
+    <span class="chip">项目范围：hiapm-order ×2</span>
+    <div class="bell" data-nav="inbox">🔔<span class="dot"></span></div>
+    <div class="avatar">王</div>
+  </div>
+  <div class="content" data-content>
+    ${['home','debt','issues','detail','agent','admin','rd','inbox'].map(k=>`<div class="page ${k==='home'?'on':''}" data-page="${k}"></div>`).join('')}
+  </div>
+</div>
+<div class="modal-mask" data-mask>
+  <div class="modal" data-modal></div>
+</div>
+<div class="toast" data-toast></div>`;
+
+const pages = { home: P_HOME, debt: P_DEBT, issues: P_ISSUES, detail: P_DETAIL, agent: P_AGENT, admin: P_ADMIN, rd: P_RD, inbox: P_INBOX };
+Object.entries(pages).forEach(([k, h]) => el(`[data-page="${k}"]`).innerHTML = h);
+el('[data-page="debt"]').innerHTML = P_DEBT; // 确保债务页就位
+
+function toast(msg) { const t = el('[data-toast]'); t.textContent = msg; t.classList.add('on'); setTimeout(()=>t.classList.remove('on'), 1800); }
+
+function renderGroups(key) {
+  const g = NAV.find(n => n.key === key) || NAV[0];
+  el('[data-groups]').innerHTML = NAV.map(n => {
+    const items = n === g ? n.items.map(it => `<div class="gi ${it===g.items[0]?'on':''}" data-gi="${n.key}.${it}">${it}</div>`).join('') : '';
+    return `<div class="gtitle">${n.title}</div>${items}`;
+  }).join('');
+}
+
+function showPage(key, gi) {
+  document.querySelectorAll('[data-page]').forEach(p => p.classList.remove('on'));
+  el(`[data-page="${key}"]`).classList.add('on');
+  const titles = { home:'首页', debt:'技术债看板', issues:'问题列表', detail:'问题详情', agent:'智能体', admin:'成员与角色', rd:'研发', inbox:'收件箱' };
+  el('[data-title]').textContent = gi || titles[key] || key;
+  document.querySelectorAll('.ri').forEach(r => r.classList.toggle('on', r.dataset.rail === key));
+}
+
+function renderIssues() {
+  const rows = ISSUES.map(i => `<tr data-open="${i.id}" style="cursor:pointer"><td>${i.id}</td><td>${esc(i.title)}</td><td><span class="tag ${i.src}">${srcTag(i.src)}</span></td><td><span class="tag ${i.sev==='P0'?'p0':i.sev==='P1'?'p1':'st'}">${i.sev}</span></td><td style="color:var(--fg-muted)">${esc(i.loc)}</td><td>${stTag(i.st)}</td><td>${i.owner}</td><td><button class="btn ghost" data-dispatch="${i.id}">派发</button></td></tr>`).join('');
+  el('[data-debt-rows]').innerHTML = rows;
+  el('[data-issue-rows]').innerHTML = ISSUES.map(i => `<tr data-open="${i.id}" style="cursor:pointer"><td>${i.id}</td><td>${esc(i.title)}</td><td>${stTag(i.st)}</td><td><span class="tag ${i.sev==='P0'?'p0':'st'}">${i.sev}</span></td><td>${i.owner}</td><td>${i.proj}</td></tr>`).join('');
+  el('[data-issue-rows-wide]').innerHTML = ISSUES.map(i => `<tr data-open="${i.id}" style="cursor:pointer"><td>${i.id}</td><td>${esc(i.title)}</td><td><span class="tag ${i.src}">${srcTag(i.src)}</span></td><td>${i.sev}</td><td style="color:var(--fg-muted)">${esc(i.loc)}</td><td>${stTag(i.st)}</td><td>${i.owner}</td></tr>`).join('');
+  el('[data-board]').innerHTML = BOARD_COLS.map(c => `<div class="col"><div class="colh">${ST_CH[c]} · ${ISSUES.filter(i=>i.st===c).length}</div>${ISSUES.filter(i=>i.st===c).map(i=>`<div class="bcard" data-open="${i.id}"><div class="bid">${i.id} · ${srcTag(i.src)}</div>${esc(i.title)}</div>`).join('')}</div>`).join('');
+}
+
+function renderDetail() {
+  const d = ISSUE_DETAIL;
+  el('[data-d-id]').textContent = d.id; el('[data-d-title]').textContent = d.title;
+  el('[data-d-owner]').textContent = d.owner; el('[data-d-proj]').textContent = d.proj; el('[data-d-rep]').textContent = d.rep;
+  el('[data-d-desc]').textContent = d.desc;
+  el('[data-d-ev]').innerHTML = `<b>${esc(d.evidence.src)} · ${esc(d.evidence.loc)} · 严重度 ${d.evidence.sev}</b><br>${esc(d.evidence.root)}<br><span style="color:var(--fg-muted)">${esc(d.evidence.hits)}</span>`;
+  el('[data-d-subs]').innerHTML = d.subs.map(s=>`<tr><td>${esc(s.t)}</td><td>${stTag(s.st)}</td></tr>`).join('');
+  el('[data-d-deps]').innerHTML = d.deps.map(s=>`<tr><td>${esc(s.t)}</td><td>${stTag(s.st)}</td></tr>`).join('');
+  el('[data-d-comments]').innerHTML = d.comments.map(c=>`<div class="comment"><div class="who"><b>${c.name}</b> · ${c.time} ${c.who==='system'?'<span class="tag ai">运行 #74</span>':''}</div><div class="body">${esc(c.body)}</div></div>`).join('');
+}
+
+function renderAgent() {
+  el('[data-agent-cards]').innerHTML = AGENTS.map(a=>`<div class="card" style="width:230px"><div style="font-weight:600;font-size:13px">${a.name}</div><div style="font-size:12px;color:var(--fg-muted);margin:6px 0">模型 ${a.model} · 运行时 ${a.rt}</div><div><span class="tag ${a.st==='online'?'ok':'st'}">${a.st==='online'?'在线':'空闲'}</span>${a.mine?' <span class="tag st">我名下</span>':''}${a.root?' <span class="tag ai">root</span>':''}</div></div>`).join('');
+  el('[data-rt-rows]').innerHTML = RUNTIMES.map(r=>`<tr><td>${r.name}</td><td>${r.owner}</td><td style="color:var(--fg-muted)">${r.ver}</td><td style="color:var(--fg-muted)">${r.hb}</td><td>${r.tasks}</td><td><span class="tag ${r.status==='online'?'ok':'st'}">${r.status==='online'?'在线':'离线'}</span></td></tr>`).join('');
+}
+
+function renderAdmin() {
+  el('[data-member-rows]').innerHTML = MEMBERS.map(m=>`<tr><td>${m.u}</td><td>${m.role}</td><td>${m.proj}</td><td><span class="tag ${m.st==='启用'?'ok':'p0'}">${m.st}</span></td><td><button class="btn ghost">管理</button></td></tr>`).join('');
+}
+
+function renderInbox() {
+  el('[data-inbox-rows]').innerHTML = INBOX.map(n=>`<div class="comment" style="cursor:pointer" data-inbox="${n.txt}"><div class="who"><b>${n.t}</b> · ${n.time} ${n.read?'':'<span class="tag p1">未读</span>'}</div><div class="body">${esc(n.txt)}</div></div>`).join('');
+}
+
+function openDetail(id) {
+  const i = ISSUES.find(x=>x.id===id) || ISSUES[0];
+  ISSUE_DETAIL.id = i.id; ISSUE_DETAIL.title = i.title; ISSUE_DETAIL.st = i.st; ISSUE_DETAIL.owner = i.owner; ISSUE_DETAIL.proj = i.proj;
+  ISSUE_DETAIL.evidence = { src: srcTag(i.src), loc: i.loc, sev: i.sev, root: i.root, hits: '示例：近 7 天 43 次' };
+  ISSUE_DETAIL.comments = ISSUE_DETAIL.comments.length > 2 ? ISSUE_DETAIL.comments : [{who:'system',name:'HiSi 修复运行时',time:'今天 10:42',body:'方案就绪 A/B/C…（示例）\n回复「确认 X」/「驳回：原因」/「追问：…」继续。'},{who:'member',name:i.owner||'王工',time:'今天 11:02',body:'追问：B 的熔断阈值按什么口径定？'}];
+  ISSUE_DETAIL.id0 = id;
+  renderDetail(); showPage('detail');
+  const gate = el('[data-gate]');
+  gate.style.display = ISSUES.find(x=>x.id===id).st==='in_progress' ? 'block' : 'none';
+}
+
+document.addEventListener('click', e => {
+  const nav = e.target.closest('[data-nav]');
+  if (nav) { const k = nav.dataset.nav; showPage(k); if (k==='debt') renderIssues(); return; }
+  const rail = e.target.closest('[data-rail]');
+  if (rail) {
+    const map = { home:'home', work:'issues', rd:'rd', agent:'agent', admin:'admin' };
+    const k = map[rail.dataset.rail] || rail.dataset.rail;
+    renderGroups(rail.dataset.rail);
+    showPage(k);
+    if (k === 'issues' || k === 'debt') renderIssues();
+    return;
+  }
+  const gi = e.target.closest('[data-gi]');
+  if (gi) { const [key, item] = gi.dataset.gi.split('.');
+    if (key==='home' && item==='技术债看板') { showPage('debt', item); renderIssues(); }
+    else if (key==='work' && item==='问题列表') { showPage('issues', item); renderIssues(); }
+    else if (key==='agent') showPage('agent', item);
+    else if (key==='admin') showPage('admin', item);
+    else if (key==='work' && item==='我的问题') { showPage('issues', item); renderIssues(); }
+    else { showPage('home', item); }
+    return; }
+  const disp = e.target.closest('[data-dispatch]');
+  if (disp) {
+    el('[data-mask]').classList.add('on');
+    el('[data-modal]').innerHTML = `<h3>派发 ${disp.dataset.dispatch}</h3><div style="font-size:13px;line-height:2">指派给：<select data-m-agent><option>HiSi 修复 · 王工（我名下）</option><option>代码评审 · Claude（我名下）</option></select><br>触发后任务进入队列，由该 agent 绑定的运行时认领执行。</div><div class="row" style="justify-content:flex-end;margin-top:12px"><button class="btn ghost" data-close>取消</button><button class="btn" data-confirm>派发</button></div>`;
+    return;
+  }
+  const open = e.target.closest('[data-open]');
+  if (open) { openDetail(open.dataset.open); return; }
+  const back = e.target.closest('[data-back]');
+  if (back) { showPage('issues'); renderIssues(); return; }
+  const view = e.target.closest('[data-view]');
+  if (view) {
+    document.querySelectorAll('[data-view]').forEach(c=>c.classList.remove('on')); view.classList.add('on');
+    document.querySelectorAll('[data-view-panel]').forEach(p=>p.style.display='none');
+    el(`[data-view-panel="${view.dataset.view}"]`).style.display='block';
+    return;
+  }
+  const close = e.target.closest('[data-close]');
+  if (close) { el('[data-mask]').classList.remove('on'); return; }
+  const confirm = e.target.closest('[data-confirm]');
+  if (confirm) { el('[data-mask]').classList.remove('on'); toast('已派发：任务入队，运行时将认领执行（示例）'); return; }
+  const invite = e.target.closest('[data-invite]');
+  if (invite) {
+    el('[data-mask]').classList.add('on');
+    el('[data-modal]').innerHTML = `<h3>邀请成员</h3><div style="font-size:13px;line-height:2">邮箱/工号（示例，实际为邀请链接）：<input value="new.member@company.com" style="width:220px"><br>绑定项目：<select><option>hiapm-order</option><option>devtool-core</option><option>不绑定</option></select></div><div class="row" style="justify-content:flex-end;margin-top:12px"><button class="btn ghost" data-close>取消</button><button class="btn" data-confirm>生成邀请链接</button></div>`;
+    return;
+  }
+  const gr = e.target.closest('[data-gate-reply]');
+  if (gr) { toast('已回复「确认 A」：新运行将恢复现场并进入 Spec（示例）'); return; }
+  const grr = e.target.closest('[data-gate-reply-reject]');
+  if (grr) { toast('已回复「驳回」：方案会话将带反馈重出方案（示例）'); return; }
+  const gra = e.target.closest('[data-gate-reply-ask]');
+  if (gra) { toast('已回复「追问」：同一会话内回答后继续等待（示例）'); return; }
+  const ib = e.target.closest('[data-inbox]');
+  if (ib) { toast('跳转对应 issue / 运行详情（示例）'); return; }
+});
+
+renderGroups('home');
+renderIssues();
+renderDetail();
+renderAgent();
+renderAdmin();
+renderInbox();
+showPage('home');
+
+</script>
+</body>
+</html>
