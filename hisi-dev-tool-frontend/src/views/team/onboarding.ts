@@ -57,11 +57,11 @@ const PROJECT_DIFF =
 function codeStep(input: OnboardingInput): OnboardingStep {
   return {
     key: 'code',
-    title: '登记代码仓库和代码目录',
-    hint: '在「团队项目」里把仓库地址和服务器上的代码目录填上。智能体干活、分析代码都靠它；不登记的话，成员选不到仓库。',
+    title: '登记代码目录和基线分支',
+    hint: '在团队项目首页点「项目设置」，把服务器上的代码目录（git 仓库路径）填上。智能体读代码、写修复都靠它；不登记的话，唤醒智能体后开发阶段会失败。',
     done: input.hasProject && input.hasCodeLocation,
     action: '去登记',
-    to: '/admin/projects',
+    to: '/home',
   }
 }
 

@@ -257,6 +257,39 @@ const requestForm = reactive({ name: '', reason: '' })
 const submittingRequest = ref(false)
 const myRequests = ref<ProjectRequest[]>([])
 
+// ── 项目设置（管理员/负责人：登记代码目录与基线分支。P0-3：此前只有管理员页有入口，LEAD 被路由守卫拦死）──
+const settingsVisible = ref(false)
+const settingsForm = reactive({ canonicalRoot: '', gitBranchDefault: '' })
+const savingSettings = ref(false)
+
+function openProjectSettings() {
+  const p = teamStore.current
+  settingsForm.canonicalRoot = p?.canonicalRoot ?? ''
+  settingsForm.gitBranchDefault = p?.gitBranchDefault ?? ''
+  settingsVisible.value = true
+}
+
+async function saveProjectSettings() {
+  const p = teamStore.current
+  if (!p) return
+  savingSettings.value = true
+  try {
+    await teamApi.updateProject(p.id, {
+      name: p.name,
+      visibility: p.visibility,
+      canonicalRoot: settingsForm.canonicalRoot.trim(),
+      gitBranchDefault: settingsForm.gitBranchDefault.trim(),
+    })
+    ElMessage.success('项目设置已保存')
+    settingsVisible.value = false
+    await teamStore.load()
+  } catch (err: unknown) {
+    notifyApiError(err, '保存失败')
+  } finally {
+    savingSettings.value = false
+  }
+}
+
 async function loadMyRequests() {
   if (authStore.isAdmin) return
   try {
@@ -379,6 +412,9 @@ onActivated(() => {
       <div class="home-actions">
         <el-button v-if="project && teamStore.isMember" type="primary" data-testid="home-new-issue" @click="goPath('/team/issues?new=1')">
           新建 Issue
+        </el-button>
+        <el-button v-if="project && teamStore.canManage" data-testid="home-project-settings" @click="openProjectSettings">
+          项目设置
         </el-button>
         <el-button v-if="!authStore.isAdmin" data-testid="home-request-project" @click="openRequest">申请建项目</el-button>
         <el-button :data-testid="'home-inbox'" @click="goPath('/team/inbox')">
@@ -567,6 +603,24 @@ onActivated(() => {
     </div>
 
     <TeamProjectCreateDialog ref="createRef" @created="onCreated" />
+
+    <!-- 项目设置（管理员/负责人）：登记代码目录——智能体开发链在它上面干活 -->
+    <el-dialog v-model="settingsVisible" title="项目设置" width="min(520px, 100vw - 32px)" :close-on-click-modal="false">
+      <el-alert type="info" :closable="false" show-icon class="mb"
+        title="代码目录是智能体读代码、写修复分支的地方（本机上的 git 仓库路径，如 C:/repos/trade-system）。不登记时，唤醒智能体后开发阶段会失败。" />
+      <el-form label-position="top" @submit.prevent="saveProjectSettings">
+        <el-form-item label="代码目录（git 仓库路径）">
+          <el-input v-model="settingsForm.canonicalRoot" placeholder="如：C:/repos/trade-system（智能体在这里干活，需要是 git 仓库）" />
+        </el-form-item>
+        <el-form-item label="基线分支（留空 = master）">
+          <el-input v-model="settingsForm.gitBranchDefault" placeholder="如：develop" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="settingsVisible = false">取消</el-button>
+        <el-button type="primary" :loading="savingSettings" @click="saveProjectSettings">保存</el-button>
+      </template>
+    </el-dialog>
 
     <!-- 申请建项目（普通成员）：管理员审批后才能建 -->
     <el-dialog v-model="requestVisible" title="申请建项目" width="min(480px, 100vw - 32px)" :close-on-click-modal="false">
