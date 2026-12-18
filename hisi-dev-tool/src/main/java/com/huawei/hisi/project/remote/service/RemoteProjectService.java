@@ -267,7 +267,8 @@ public class RemoteProjectService {
             throw new RuntimeException("Project is not cloned: " + project.getCloneStatus());
         }
 
-        Path repoDir = resolveCloneDir(project.getLocalPath());
+        // 单一事实源：优先 DB 固化的 fullPath（克隆时写死），旧数据无 fullPath 才按 app.project_dir 推导
+        Path repoDir = resolveRepoDir(project);
         AuthType authType = AuthType.valueOf(project.getAuthType());
 
         try {
@@ -285,15 +286,32 @@ public class RemoteProjectService {
             }
 
             repository.updateLastSyncAt(id, Instant.now().getEpochSecond());
+            // 成功顺带清掉上一次的 clone_error，保持 clone_status=CLONED
+            repository.updateCloneStatus(id, "CLONED");
 
         } catch (Exception e) {
-            log.error("[Pull] Failed: {}, {}", project.getName(), e.getMessage(), e);
+            // 异步任务失败必须落库可观测：写 clone_error（保持 CLONED 可重试），而不是只打日志变僵尸任务
+            String errorDetail = extractRootCause(e);
+            repository.updatePullError(id, errorDetail);
+            log.error("[Pull] Failed: {}, {}", project.getName(), errorDetail, e);
             throw new RuntimeException("Pull failed: " + e.getMessage(), e);
         } finally {
             if (authType == AuthType.SSH_KEY) {
                 SshSessionFactory.setInstance(null);
             }
         }
+    }
+
+    /**
+     * 仓库目录解析：以 DB 固化 full_path 为单一事实源；
+     * 旧数据无 fullPath 才兜底按 app.project_dir/remote-repos/localPath 推导。
+     */
+    private Path resolveRepoDir(RemoteProject project) {
+        String fullPath = project.getFullPath();
+        if (fullPath != null && !fullPath.isBlank()) {
+            return Paths.get(fullPath);
+        }
+        return resolveCloneDir(project.getLocalPath());
     }
 
     /**

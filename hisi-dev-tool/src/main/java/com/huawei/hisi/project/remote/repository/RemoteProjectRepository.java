@@ -151,15 +151,28 @@ public class RemoteProjectRepository {
     }
 
     /**
-     * 根据路径查找远端项目（先精确匹配 full_path，再匹配 local_path）。
+     * 根据路径查找远端项目。
+     * 入参统一 PathUtils.normalize 归一化（Windows 反斜杠 → 正斜杠，与 DB 存储一致），
+     * 解决 getAbsolutePath() 反斜杠与 full_path 正斜杠不匹配的问题。
+     * 匹配顺序：full_path 精确 → local_path 精确 → local_path 末段（旧数据无 fullPath 时按目录名兜底）。
      */
     public Optional<RemoteProject> findByPath(String path) {
+        String normalized = PathUtils.normalize(path);
+        if (normalized.isEmpty()) {
+            return Optional.empty();
+        }
         List<RemoteProject> results = jdbcTemplate.query(
-            "SELECT * FROM remote_project WHERE full_path = ? LIMIT 1", ROW_MAPPER, path
+            "SELECT * FROM remote_project WHERE full_path = ? LIMIT 1", ROW_MAPPER, normalized
         );
         if (!results.isEmpty()) return Optional.of(results.get(0));
         results = jdbcTemplate.query(
-            "SELECT * FROM remote_project WHERE local_path = ? LIMIT 1", ROW_MAPPER, path
+            "SELECT * FROM remote_project WHERE local_path = ? LIMIT 1", ROW_MAPPER, normalized
+        );
+        if (!results.isEmpty()) return Optional.of(results.get(0));
+        int lastSlash = normalized.lastIndexOf('/');
+        String basename = lastSlash >= 0 ? normalized.substring(lastSlash + 1) : normalized;
+        results = jdbcTemplate.query(
+            "SELECT * FROM remote_project WHERE local_path = ? LIMIT 1", ROW_MAPPER, basename
         );
         return results.isEmpty() ? Optional.empty() : Optional.of(results.get(0));
     }
@@ -214,6 +227,15 @@ public class RemoteProjectRepository {
     public int updateCloneError(long id, String error) {
         return jdbcTemplate.update(
             "UPDATE remote_project SET clone_status = 'FAILED', clone_error = ? WHERE id = ?", error, id
+        );
+    }
+
+    /**
+     * 拉取失败：只写 clone_error，保持 clone_status=CLONED（区别于克隆失败，可重试）。
+     */
+    public int updatePullError(long id, String error) {
+        return jdbcTemplate.update(
+            "UPDATE remote_project SET clone_error = ? WHERE id = ?", error, id
         );
     }
 

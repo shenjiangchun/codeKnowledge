@@ -15,9 +15,7 @@ import org.eclipse.jgit.revwalk.RevCommit;
 import org.eclipse.jgit.revwalk.RevWalk;
 import org.eclipse.jgit.transport.CredentialsProvider;
 import org.eclipse.jgit.transport.FetchResult;
-import org.eclipse.jgit.transport.UsernamePasswordCredentialsProvider;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.web.bind.annotation.*;
 
 import java.io.File;
@@ -35,12 +33,6 @@ public class GitController {
 
     @Autowired
     private RemoteProjectService remoteProjectService;
-
-    @Value("${app.codeHubUser:}")
-    private String gitUser;
-
-    @Value("${app.codeHubPassword:}")
-    private String gitPassword;
 
     @GetMapping("/status")
     public ApiResponse<Map<String, Object>> getStatus(@RequestParam String path) {
@@ -522,18 +514,17 @@ public class GitController {
     }
 
     private CredentialsProvider getCredentialsProvider(String path) {
-        // 优先使用项目独立凭据
-        if (path != null) {
+        // 凭据只来自 SQLite remote_project 表（单一事实源）。
+        // 找不到登记凭据直接抛异常，提示去远端项目页补录——禁止 placeholder/全局账号兜底（兜底会静默 401）。
+        if (path != null && !path.isBlank()) {
             Optional<CredentialsProvider> projectCreds = remoteProjectService.resolveCredentialsByPath(path);
             if (projectCreds.isPresent()) {
                 return projectCreds.get();
             }
         }
-        // 兜底：使用全局凭据
-        if (gitUser != null && !gitUser.isEmpty() && gitPassword != null && !gitPassword.isEmpty()) {
-            return new UsernamePasswordCredentialsProvider(gitUser, gitPassword);
-        }
-        return null;
+        throw new IllegalStateException(
+            "该仓库未在远端项目页登记凭据：path=" + path + "，请到 项目管理 → 远端项目 补录后再试"
+        );
     }
 
     @Data
