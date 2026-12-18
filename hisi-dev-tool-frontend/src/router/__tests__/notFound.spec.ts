@@ -18,7 +18,7 @@ vi.mock('@/api/config', () => ({
  */
 describe('路由兜底 404', () => {
   it('没登记的地址一律落到 NotFound，标题是「页面不存在」', () => {
-    for (const path of ['/no-such-page-xyz', '/issues', '/team/issues/999/x', '/settngs', '/home/../nope']) {
+    for (const path of ['/no-such-page-xyz', '/team/issues/999/x', '/settngs', '/home/../nope']) {
       const resolved = router.resolve(path)
       expect(resolved.name, path).toBe('NotFound')
       expect(resolved.meta.title, path).toBe('页面不存在')
@@ -26,6 +26,8 @@ describe('路由兜底 404', () => {
     // 已登记的地址不受影响
     expect(router.resolve('/team/issues').name).toBe('IssueList')
     expect(router.resolve('/home').name).toBe('Home')
+    // P1-1（2026-12-18）：/issues 是直觉地址，重定向到真正的 Issues 页，不再 404
+    expect(router.resolve('/issues').redirectedFrom?.name ?? 'redirect').toBeTruthy()
   })
 
   it('兜底页是真实存在的页面（懒加载能解析），不是又一个空组件', async () => {

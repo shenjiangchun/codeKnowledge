@@ -109,13 +109,13 @@ watch(() => authStore.isLoggedIn, (v) => {
       <kbd>Ctrl K</kbd>
     </button>
 
-    <button class="tb-btn" type="button" @click="inboxOpen = true">
+    <button class="tb-btn" type="button" title="待确认中心：只统计与你和你的项目有关、需要你处理的事项" @click="inboxOpen = true">
       <el-icon><Bell /></el-icon>
       <span class="lbl">待确认</span>
       <span v-if="pendingCount > 0" class="count warn">{{ pendingCount }}</span>
     </button>
 
-    <button class="tb-btn" type="button" @click="trayOpen = true">
+    <button class="tb-btn" type="button" title="运行托盘：进行中/排队中的任务（按归属过滤）" @click="trayOpen = true">
       <el-icon><Loading /></el-icon>
       <span class="lbl">运行中</span>
       <span v-if="runningCount > 0" class="count">{{ runningCount }}</span>

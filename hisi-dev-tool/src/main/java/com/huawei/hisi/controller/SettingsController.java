@@ -369,6 +369,15 @@ public class SettingsController {
         if (s == null || !s.contains("${")) {
             return s;
         }
+        // 嵌套占位符（如 ${HISI_RUNTIME_WORKDIR:${user.home}/...}）逐轮展开，最多 3 轮
+        String current = s;
+        for (int round = 0; round < 3 && current.contains("${"); round++) {
+            current = expandOnce(current);
+        }
+        return current;
+    }
+
+    private static String expandOnce(String s) {
         java.util.regex.Matcher m = java.util.regex.Pattern
                 .compile("\\$\\{([A-Za-z0-9_.]+)(?::([^}]*))?}").matcher(s);
         StringBuffer sb = new StringBuffer();
