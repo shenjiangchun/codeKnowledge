@@ -3,13 +3,22 @@
  * RAM SessionListPage — 需求分析大师历史会话列表.
  * Route: /ram
  */
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
-import { listRamSessions, type SessionSummary } from '@/api/ram'
+import { listRamSessions, ramNodeLabel, type SessionSummary } from '@/api/ram'
+import { analysisEmptyText } from '@/api/analysisAccess'
+import { useAuthStore } from '@/stores/auth'
 import { formatEpoch } from '@/utils/formatEpoch'
 
+/**
+ * 需求分析的历史会话列表。
+ * 空状态按身份区分（v7 试用 P37）：创建分析是管理员才能做的事，成员看到的是「谁能创建」，
+ * 而不是一句点不动的「点击创建新分析」。
+ */
 const router = useRouter()
+const authStore = useAuthStore()
+const emptyText = computed(() => analysisEmptyText('ram-demand', authStore.isAdmin))
 
 const sessions = ref<SessionSummary[]>([])
 const loading = ref(false)
@@ -65,9 +74,17 @@ function formatTime(ts: number | string | null): string {
   return formatEpoch(ts)
 }
 
+/** 列表里的摘要：过长的需求描述截短 */
 function truncate(s: string | null, max = 80): string {
   if (!s) return '—'
-  return s.length > max ? s.slice(0, max) + '...' : s
+  return s.length > max ? s.slice(0, max) + '…' : s
+}
+
+/** 还没跑完的会话：当前走到哪个节点（后端按状态和事件推断，这里换成中文名） */
+function currentNodeText(s: SessionSummary): string {
+  if (!s.currentNode || s.status === 'DONE') return ''
+  const label = ramNodeLabel(s.currentNode)
+  return label === '—' ? '' : `当前：${label}`
 }
 </script>
 
@@ -79,7 +96,7 @@ function truncate(s: string | null, max = 80): string {
         <p class="rs-sub">从需求描述到影响面、实现方案与验证的多智能体流水线</p>
       </div>
       <div class="rs-actions">
-        <el-button v-write type="primary" size="small" @click="gotoNew">创建新分析</el-button>
+        <el-button type="primary" size="small" @click="gotoNew">创建新分析</el-button>
       </div>
     </header>
     <!-- V3 分组页签：需求分析（本页）/ 项目现状（精准定位） -->
@@ -97,7 +114,7 @@ function truncate(s: string | null, max = 80): string {
       <div v-if="loading" class="loading-hint">加载中...</div>
 
       <div v-else-if="sessions.length === 0" class="empty-hint">
-        暂无历史会话，点击「创建新分析」开始
+        {{ emptyText }}
       </div>
 
       <div v-else class="session-cards">
@@ -114,8 +131,8 @@ function truncate(s: string | null, max = 80): string {
           </div>
           <div class="card-meta">
             <el-tag size="small" :type="statusTagType(s.status)">{{ statusLabel(s.status) }}</el-tag>
+            <span v-if="currentNodeText(s)" class="card-node">{{ currentNodeText(s) }}</span>
             <span class="card-time">{{ formatTime(s.updatedAt || s.createdAt) }}</span>
-            <span v-if="s.sessionId" class="card-sid">#{{ s.sessionId.slice(0, 8) }}</span>
           </div>
         </div>
       </div>
@@ -204,9 +221,10 @@ function truncate(s: string | null, max = 80): string {
   color: var(--el-text-color-secondary);
   white-space: nowrap;
 }
-.card-sid {
+
+.card-node {
   font-size: 12px;
-  color: var(--el-text-color-placeholder);
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  color: var(--el-text-color-regular);
+  white-space: nowrap;
 }
 </style>

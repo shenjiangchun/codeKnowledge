@@ -44,6 +44,8 @@ request.interceptors.request.use(
     if (token) {
       config.headers.Authorization = `Bearer ${token}`
     }
+    // 发出时有没有 token：401 处理用来区分「匿名请求的预期 401」和「token 过期的真 401」
+    ;(config as AxiosRequestConfig & { _anon?: boolean })._anon = !token
     return config
   },
   (error: AxiosError) => {
@@ -56,6 +58,80 @@ interface EnhancedAxiosError extends AxiosError {
   validationErrors?: ValidationError[]
 }
 
+/**
+ * 401 的提示与登录框按时间窗去重。
+ * 未登录打开首页时，页面上各模块的请求会一起 401——以前每个请求各弹一条「请先登录」，一次就是 5 条。
+ * 现在同一时间窗内只处理第一个 401：只提示一次、只弹一次登录框；窗口过去之后再来的 401 才重新提示。
+ *
+ * 匿名请求（发出时还没 token）的 401 是预期行为，不算错误：不弹错误 toast。
+ * 登录那一刻首页各模块可能已用空 token 把请求发出去（2026-12-16 角色复测：登录成功后连弹 4 条「请先登录」），
+ * 这些请求的 401 一律静默；还没登录的话只把登录框静默拉出来（首访自动弹框就靠这里）。
+ */
+const UNAUTHORIZED_WINDOW_MS = 3000
+let lastUnauthorizedAt = 0
+
+function handleUnauthorized(message: string | undefined, wasAnon: boolean) {
+  if (wasAnon) {
+    import('@/stores/auth').then(({ useAuthStore }) => {
+      const authStore = useAuthStore()
+      if (!authStore.isLoggedIn && !authStore.showLoginDialog) {
+        authStore.showLoginDialog = true
+      }
+    })
+    return
+  }
+  const now = Date.now()
+  if (now - lastUnauthorizedAt < UNAUTHORIZED_WINDOW_MS) return
+  lastUnauthorizedAt = now
+  ElMessage({
+    type: 'warning',
+    message: message || '登录已过期，请重新登录',
+    duration: 5000,
+    showClose: true
+  })
+  // 延迟导入避免循环依赖
+  import('@/stores/auth').then(({ useAuthStore }) => {
+    const authStore = useAuthStore()
+    authStore.showLoginDialog = true
+  })
+}
+
+/**
+ * 「服务器配置保存成功」的监听。
+ * 设置页保存配置用的是 api/settings.ts 里的 saveServerConfig（POST /settings/config）。
+ * 别的地方想知道「配置刚被改过」（例如「在看项目」抽屉：项目目录在配置里，改了之后扫描缓存要作废），
+ * 不去改那个接口文件和设置页，而是由请求层认出「这次保存成功了」再通知。返回取消监听的函数。
+ */
+type ServerConfigSavedListener = () => void
+const serverConfigSavedListeners = new Set<ServerConfigSavedListener>()
+
+/** 这次请求是不是「保存服务器配置」：POST /settings/config（带不带 /api 前缀、带不带查询串都认） */
+export function isServerConfigSave(config: Pick<AxiosRequestConfig, 'method' | 'url'> | undefined): boolean {
+  if (!config) return false
+  if ((config.method ?? '').toLowerCase() !== 'post') return false
+  const path = (config.url ?? '').split('?')[0].replace(/\/+$/, '')
+  return /(^|\/)settings\/config$/.test(path)
+}
+
+export function onServerConfigSaved(listener: ServerConfigSavedListener): () => void {
+  serverConfigSavedListeners.add(listener)
+  return () => {
+    serverConfigSavedListeners.delete(listener)
+  }
+}
+
+function notifyServerConfigSaved(config: AxiosRequestConfig | undefined) {
+  if (!isServerConfigSave(config)) return
+  for (const listener of [...serverConfigSavedListeners]) {
+    try {
+      listener()
+    } catch (err) {
+      // 一个监听者出错不影响其它的，也不影响这次请求的返回
+      console.error('配置保存成功的监听出错:', err)
+    }
+  }
+}
+
 // 响应拦截器
 request.interceptors.response.use(
   (response: AxiosResponse) => {
@@ -65,6 +141,7 @@ request.interceptors.response.use(
     if (data && typeof data.code === 'number') {
       // ApiResponse 结构：{ code: 200, message: "success", data: ... }
       if (data.code === 200) {
+        notifyServerConfigSaved(response.config)
         return data.data
       }
       // code 不是 200，视为业务错误
@@ -75,6 +152,7 @@ request.interceptors.response.use(
     }
 
     // 非 ApiResponse 格式（直接返回数据，如 ResponseEntity<T>）
+    notifyServerConfigSaved(response.config)
     return data
   },
   (error: EnhancedAxiosError) => {
@@ -113,20 +191,9 @@ request.interceptors.response.use(
         return Promise.reject(error)
       }
 
-      // 处理 401 — 未登录或 token 过期
+      // 处理 401 — 未登录或 token 过期（同一时间窗内只提示一次、只弹一次登录框；匿名请求静默）
       if (status === 401) {
-        const msg = apiResponse?.message || '登录已过期，请重新登录'
-        ElMessage({
-          type: 'warning',
-          message: msg,
-          duration: 5000,
-          showClose: true
-        })
-        // 延迟导入避免循环依赖
-        import('@/stores/auth').then(({ useAuthStore }) => {
-          const authStore = useAuthStore()
-          authStore.showLoginDialog = true
-        })
+        handleUnauthorized(apiResponse?.message, Boolean((error.config as AxiosRequestConfig & { _anon?: boolean })?._anon))
         return Promise.reject(error)
       }
 

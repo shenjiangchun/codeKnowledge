@@ -30,7 +30,10 @@ import TechPlanOutputView from '@/components/ram/TechPlanOutputView.vue'
 import type { DagNodeKey } from '@/components/ram/dagModel'
 import { useRamSession } from '@/composables/useRamSession'
 import { useDagEventHandler } from '@/composables/useDagEventHandler'
-import { executeTechPlan, getRamHealth, getRamSession, rerunFromNode, listClarifyRounds, rerunFromRound, type ClarifyRoundSummary } from '@/api/ram'
+import {
+  executeTechPlan, getRamHealth, getRamSession, rerunFromNode, listClarifyRounds, rerunFromRound, VERIFY_REWORK_KIND,
+  type ClarifyRoundSummary,
+} from '@/api/ram'
 import { exportRamSessionMd } from '@/api/ram'
 import { downloadBlob } from '@/utils/download'
 import { useRamStore } from '@/stores/ram'
@@ -78,10 +81,71 @@ const STATUS_META: Record<string, { label: string; type: 'primary' | 'success' |
   failed: { label: '失败', type: 'danger' },
   aborted: { label: '已中止', type: 'info' }
 }
-const statusMeta = computed(() => STATUS_META[session.status.value] ?? { label: session.status.value, type: 'info' })
+const statusMeta = computed(() => {
+  if (session.status.value === 'confirm' && verifyGate.value) {
+    return { label: '校验未通过，待返工', type: 'warning' as const }
+  }
+  return STATUS_META[session.status.value] ?? { label: session.status.value, type: 'info' as const }
+})
 const showClarify = ref<boolean>(false)
 const showClarifyAlert = ref<boolean>(false)  // Controls clarify alert bar instead of auto-popup
 const showConfirm = ref<boolean>(false)
+
+// ── 校验门（P04）：末尾校验判 pass=false，自动带着阻塞项把实现方案返工一次后仍没过 ──
+// 这时后端停在人工门 WAITING_HITL（hitlNodeName = verify），HITL 载荷多带 kind / title / blockers / attempt。
+// verify 的 output 是 checks / pass / blockers，按普通节点确认卡渲染会是一堆看不懂的字段，所以单独做一张卡。
+const verifyGate = computed(() =>
+  session.hitlGate.value?.kind === VERIFY_REWORK_KIND ? session.hitlGate.value : null)
+const gateRejecting = ref(false)
+const gateFeedback = ref('')
+const gateError = ref('')
+const gateBusy = ref(false)
+
+// 挂上校验门就弹这张卡（刷新页面重进会话时也要弹）
+watch(verifyGate, (gate) => {
+  if (!gate) return
+  gateRejecting.value = false
+  gateFeedback.value = ''
+  gateError.value = ''
+  showConfirm.value = true
+}, { immediate: true })
+
+async function onGateApprove(): Promise<void> {
+  gateBusy.value = true
+  try {
+    await onConfirmAction('approve')
+  } finally {
+    gateBusy.value = false
+  }
+}
+
+/** 「驳回并填写意见」：第一次点展开意见框，填了再点才提交（意见必填，后端会把它转成实现方案的返工） */
+async function onGateReject(): Promise<void> {
+  if (!gateRejecting.value) {
+    gateRejecting.value = true
+    return
+  }
+  const text = gateFeedback.value.trim()
+  if (!text) {
+    gateError.value = '驳回时必须写意见：实现方案要照着它返工'
+    return
+  }
+  gateError.value = ''
+  gateBusy.value = true
+  try {
+    await onConfirmAction('reject', text)
+    gateRejecting.value = false
+  } finally {
+    gateBusy.value = false
+  }
+}
+
+/** 「从实现方案重跑」：不等校验门，直接从 implement 重做（和节点上的「从此节点重跑」同一条路） */
+async function onGateRerun(): Promise<void> {
+  await onRerunFromNode('implement')
+  session.hitlGate.value = null
+  showConfirm.value = false
+}
 
 // Clarify rounds history
 const clarifyRounds = ref<ClarifyRoundSummary[]>([])
@@ -518,7 +582,7 @@ onBeforeUnmount(() => {
       </span>
       <div class="topbar-spacer" />
       <el-button
-        v-write
+       
         v-if="canReopenClarify"
         type="warning"
         size="small"
@@ -528,14 +592,14 @@ onBeforeUnmount(() => {
         继续澄清
       </el-button>
       <el-button
-        v-write
+       
         v-if="canReopenConfirm"
         type="warning"
         size="small"
         plain
         @click="showConfirm = true"
       >
-        继续确认
+        {{ verifyGate ? '处理校验返工' : '继续确认' }}
       </el-button>
       <span v-if="impactPayload || canTriggerTechPlan" class="topbar-divider" />
       <el-button
@@ -549,7 +613,7 @@ onBeforeUnmount(() => {
         查看图谱
       </el-button>
       <el-button
-        v-write
+       
         v-if="canTriggerTechPlan"
         type="success"
         size="small"
@@ -559,7 +623,7 @@ onBeforeUnmount(() => {
         生成技术方案
       </el-button>
       <span class="topbar-divider" />
-      <el-button v-write size="small" text :disabled="session.status.value !== 'running'" @click="onAbort">
+      <el-button size="small" text :disabled="session.status.value !== 'running'" @click="onAbort">
         中止
       </el-button>
       <el-button size="small" text :loading="exportingMd" @click="handleExportMd">
@@ -577,7 +641,7 @@ onBeforeUnmount(() => {
       <template #title>
         <div class="clarify-alert-content">
           <span>需要澄清：分析器需要更多信息才能继续。</span>
-          <el-button v-write type="primary" size="small" @click="showClarify = true; showClarifyAlert = false">
+          <el-button type="primary" size="small" @click="showClarify = true; showClarifyAlert = false">
             打开
           </el-button>
         </div>
@@ -593,7 +657,7 @@ onBeforeUnmount(() => {
         <header class="detail-header">
           <h2>{{ detailTitle }}</h2>
           <el-button
-            v-write
+           
             v-if="canRerun(activeNode)"
             size="small"
             type="warning"
@@ -624,7 +688,7 @@ onBeforeUnmount(() => {
           <div v-else-if="activeNode === 'tech_plan' && !techPlanOutputData" class="detail-techplan-prompt">
             <template v-if="canTriggerTechPlan">
               <p>验证阶段已完成，可以生成技术方案。</p>
-              <el-button v-write type="success" :loading="techPlanTriggering" @click="onTriggerTechPlan">
+              <el-button type="success" :loading="techPlanTriggering" @click="onTriggerTechPlan">
                 生成技术方案
               </el-button>
             </template>
@@ -650,7 +714,7 @@ onBeforeUnmount(() => {
                 <div class="round-header">
                   <el-tag size="small" effect="plain">第 {{ round.roundNo }} 轮</el-tag>
                   <el-button
-                    v-write
+                   
                     v-if="session.status.value !== 'running'"
                     size="small"
                     type="warning"
@@ -707,13 +771,66 @@ onBeforeUnmount(() => {
     />
 
     <ConfirmModal
-      v-if="authStore.isAdmin"
+      v-if="authStore.isAdmin && !verifyGate"
       :schema="session.hitlSchema.value"
       :visible="showConfirm"
       @confirm="onConfirmAction"
       @cancel="onConfirmCancel"
       @update:visible="(v: boolean) => (showConfirm = v)"
     />
+
+    <!-- 校验门：校验未通过、自动返工一次仍没过，等决策人接受 / 驳回 / 重跑（不按普通节点确认卡渲染） -->
+    <el-dialog
+      v-if="authStore.isAdmin && verifyGate"
+      :model-value="showConfirm"
+      :title="verifyGate.title || '校验未通过，需要返工'"
+      width="min(560px, 100vw - 32px)"
+      :close-on-click-modal="false"
+      data-test="verify-rework-gate"
+      @update:model-value="(v: boolean) => (showConfirm = v)"
+    >
+      <div class="gate-lead">
+        <el-tag type="warning" size="small">第 {{ verifyGate.attempt ?? '—' }} 次校验</el-tag>
+        <el-tag v-if="verifyGate.autoReworkDone" type="info" size="small" effect="plain">已自动返工过一次</el-tag>
+      </div>
+      <p class="gate-text">
+        实现方案已经带着下面的阻塞项自动重做过一次，校验仍然没有通过。
+        可以带着这些已知问题继续，也可以写意见打回重做，或者直接从「实现方案」重跑。
+      </p>
+      <h4 class="gate-sub">阻塞项（{{ verifyGate.blockers?.length ?? 0 }} 项）</h4>
+      <ul v-if="verifyGate.blockers?.length" class="gate-blockers">
+        <li v-for="(b, i) in verifyGate.blockers" :key="i">{{ b }}</li>
+      </ul>
+      <p v-else class="gate-empty">后端没有给出具体的阻塞项；完整的校验结果在「校验」节点里。</p>
+      <template v-if="gateRejecting">
+        <el-input
+          v-model="gateFeedback"
+          type="textarea"
+          :rows="3"
+          maxlength="2000"
+          placeholder="必须写：哪里不行、要怎么改。这段意见会作为驳回理由交给「实现方案」重做"
+        />
+        <p v-if="gateError" class="gate-error">{{ gateError }}</p>
+      </template>
+      <template #footer>
+        <el-button type="warning" plain :loading="rerunning" :disabled="gateBusy" @click="onGateRerun">从实现方案重跑</el-button>
+        <el-button :disabled="gateBusy" @click="showConfirm = false">稍后处理</el-button>
+        <el-button
+          v-if="!gateRejecting"
+          type="danger"
+          plain
+          :loading="gateBusy"
+          :disabled="rerunning"
+          @click="onGateReject"
+        >驳回并填写意见</el-button>
+        <el-button
+          type="primary"
+          :loading="gateBusy"
+          :disabled="rerunning"
+          @click="gateRejecting ? onGateReject() : onGateApprove()"
+        >{{ gateRejecting ? '提交驳回意见' : '确认接受（带着已知问题继续）' }}</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -787,6 +904,40 @@ onBeforeUnmount(() => {
   justify-content: space-between;
   gap: 16px;
   width: 100%;
+}
+
+/* 校验门卡片 */
+.gate-lead {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.gate-text {
+  margin: 0 0 10px;
+  line-height: 1.7;
+}
+.gate-sub {
+  margin: 10px 0 6px;
+  font-size: 14px;
+}
+.gate-blockers {
+  margin: 0;
+  padding-left: 20px;
+  line-height: 1.8;
+}
+.gate-blockers li {
+  word-break: break-word;
+}
+.gate-empty {
+  margin: 0;
+  color: var(--el-text-color-secondary);
+  font-size: 13px;
+}
+.gate-error {
+  margin: 6px 0 0;
+  color: var(--el-color-danger);
+  font-size: 12px;
 }
 
 .dag-section {

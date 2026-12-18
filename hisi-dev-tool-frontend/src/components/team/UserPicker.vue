@@ -3,11 +3,13 @@ import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import type { SelectInstance } from 'element-plus'
 import { peopleApi, type Person } from '@/api/people'
 import { collapseSelect } from '@/utils/select'
+import { usePeopleNames } from '@/views/team/usePeopleNames'
 import UserAvatar from './UserAvatar.vue'
 
 /**
- * 成员选择器（v7.0 体验补全）：下拉 + 远程模糊搜索（用户名子串 / 精确 id），
+ * 成员选择器（v7.0 体验补全）：下拉 + 远程模糊搜索（用户名 / 姓名子串 / 精确 id），
  * 头像 + 姓名 + 角色/状态标签——取代「请输入用户 ID」这种手输。
+ * 有姓名的候选显示成「赵雷（zhaolei）」：v-model 的值仍然是用户 id，身份判断仍然用用户名。
  *
  * - v-model：单选为用户 id 字符串（清空为 null），多选为字符串数组
  * - excludeIds：这些人在下拉里置灰并打上 excludeLabel（如「已在小队」）
@@ -26,7 +28,7 @@ const props = withDefaults(defineProps<{
   preferIds?: (string | number)[]
   preferLabel?: string
   /** 父组件已经拿到的人（如项目成员清单）：不必等搜索也能显示——通讯录人多时项目成员未必在默认结果里 */
-  knownPeople?: { id: string | number; username: string; role?: string; status?: string }[]
+  knownPeople?: { id: string | number; username: string; displayName?: string; role?: string; status?: string }[]
   disabled?: boolean
 }>(), {
   modelValue: undefined, multiple: false, placeholder: '输入姓名搜索成员', width: '100%', limit: 20,
@@ -37,6 +39,13 @@ const emit = defineEmits<{
   (e: 'update:modelValue', v: string | null | string[]): void
   (e: 'change', v: string | null | string[]): void
 }>()
+
+const names = usePeopleNames()
+
+/** 有姓名时选项文字是「赵雷（zhaolei）」：选中后输入框里显示的也是它 */
+function optionLabel(p: Person): string {
+  return p.displayName?.trim() ? `${p.displayName.trim()}（${p.username}）` : p.username
+}
 
 const results = ref<Person[]>([])
 const loading = ref(false)
@@ -56,6 +65,8 @@ const preferSet = computed(() => new Set(props.preferIds.map(String)))
 
 function put(rows: Person[]) {
   rows.forEach(r => known.set(String(r.id), r))
+  // 这里见过的人（带姓名）顺手记进全站共用的姓名缓存：Issue、小队等页面显示这些人时不必再查
+  names.prime(rows)
 }
 
 let seq = 0
@@ -169,12 +180,16 @@ function onUpdate(v: unknown) {
       v-for="p in displayOptions"
       :key="String(p.id)"
       :value="String(p.id)"
-      :label="p.username"
+      :label="optionLabel(p)"
       :disabled="excludeSet.has(String(p.id))"
     >
       <span class="up-opt">
-        <UserAvatar :name="p.username" :size="20" />
-        <span class="up-name">{{ p.username }}</span>
+        <UserAvatar :name="p.displayName || p.username" :size="20" />
+        <span class="up-name">
+          <span v-if="p.displayName" class="up-display">{{ p.displayName }}</span>
+          <span v-if="p.displayName" class="up-sep">·</span>
+          <span :class="p.displayName ? 'up-username' : ''">{{ p.username }}</span>
+        </span>
         <span v-if="preferSet.has(String(p.id))" class="up-tag ok">{{ preferLabel }}</span>
         <span v-if="p.role === 'ADMIN'" class="up-tag">管理员</span>
         <span v-if="p.status !== 'ACTIVE'" class="up-tag warn">待激活</span>
@@ -201,6 +216,18 @@ function onUpdate(v: unknown) {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.up-username {
+  color: var(--color-text-muted);
+}
+
+/* 姓名与用户名之间的分隔点：以前两个词直接并排同色，读起来像粘连的一个词（2026-12-16 复测） */
+.up-sep {
+  flex: none;
+  margin: 0 2px;
+  color: var(--color-text-muted);
+  opacity: 0.7;
 }
 
 .up-tag {

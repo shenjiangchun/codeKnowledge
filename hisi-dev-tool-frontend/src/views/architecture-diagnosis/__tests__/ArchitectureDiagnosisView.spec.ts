@@ -199,4 +199,89 @@ describe('ArchitectureDiagnosisView history snapshot flow', () => {
 
     expect(wrapper.find('.score-number').text().trim()).toBe('99')
   })
+
+  /** 带源码扫描和新鲜度字段的报告（旧报告没有这些字段） */
+  function reportWithSourceScan() {
+    const report: Record<string, any> = reportOf(63, 'C')
+    report.freshnessSummary = '图谱构建于 2026-11-01 10:00，图谱落后于代码'
+    report.staleGraphItemsFiltered = 51
+    report.staleGraphExamples = ['com.hisi.old.OldController']
+    report.sourceScan = {
+      applicable: true, scannedFiles: 120, parseFailures: 1, kotlinFilesSkipped: 0, classCount: 300,
+      controllerCount: 40, violatingControllerCount: 12, layerViolationCount: 57,
+      oversizedClassCount: 1, packageCycleCount: 1, classCycleCount: 1,
+      thresholds: { oversizedClassMaxLines: 1500, oversizedClassMaxMethods: 60 },
+    }
+    report.chapters.module = { cycles: [], sourcePackageCycles: { items: [{ message: '包级循环依赖：com.a ⇄ com.b', level: 'PACKAGE', size: 2 }] } }
+    report.chapters.class = {
+      controllerLayerViolations: { items: [
+        { className: 'com.a.OrderController', kindLabel: '仓库', dependsOn: 'OrderRepository', viaLabel: '字段', member: 'repo', line: 31 },
+      ] },
+      oversizedClasses: { items: [{ className: 'com.a.BigService', lines: 2100, methodCount: 80, reasons: ['行数 2100 ≥ 1500', '方法数 80 ≥ 60'] }] },
+      sourceClassCycles: { items: [{ message: '类级循环依赖：A ⇄ B', size: 2 }] },
+    }
+    return report
+  }
+
+  it('shows graph freshness, the source-scan line and the three source-scan tables', { timeout: 20000 }, async () => {
+    localStorage.setItem('hisi-selected-projects', JSON.stringify([{ name: 'A', path: '/a' }]))
+    getSnapshotsMock.mockResolvedValue({ snapshots: [snapshot(7, 63, 'C')], total: 1 })
+    getSnapshotReportMock.mockResolvedValue(reportWithSourceScan())
+
+    const wrapper = mount(ArchitectureDiagnosisView, { global: { plugins: [ElementPlus, pinia], directives: { write: createWriteDirective(pinia) } } })
+    await flushPromises()
+    await nextTick()
+
+    // 图谱落后于代码：黄色横幅，写明过滤了多少条
+    const banner = wrapper.find('[data-testid="arch-freshness"]')
+    expect(banner.exists()).toBe(true)
+    // el-alert 的根是 transition，测试环境里被 stub 掉了：配色类名在里层的 .el-alert 上
+    expect(banner.find('.el-alert').classes('el-alert--warning')).toBe(true)
+    expect(banner.text()).toContain('图谱落后于代码')
+    expect(banner.text()).toContain('已过滤 51 条')
+
+    expect(wrapper.find('[data-testid="arch-source-scan"]').text()).toContain('控制器直连数据层 57 处（12 / 40 个控制器）')
+    expect(wrapper.find('[data-testid="arch-source-scan"]').text()).toContain('1 个文件解析不了')
+
+    // 图谱没给环 → 源码扫出的包级循环单独列出
+    expect(wrapper.find('[data-testid="arch-source-package-cycles"]').text()).toContain('com.a ⇄ com.b')
+    const layer = wrapper.find('[data-testid="arch-controller-layer-violations"]').text()
+    expect(layer).toContain('OrderController')
+    expect(layer).toContain('OrderRepository')
+    expect(layer).toContain('字段 repo（第 31 行）')
+    const oversized = wrapper.find('[data-testid="arch-oversized-classes"]').text()
+    expect(oversized).toContain('BigService')
+    expect(oversized).toContain('行数 2100 ≥ 1500；方法数 80 ≥ 60')
+    expect(wrapper.find('[data-testid="arch-source-class-cycles"]').text()).toContain('类级循环依赖：A ⇄ B')
+  })
+
+  it('does not list source package cycles twice when the graph gave none and the backend merged them', { timeout: 20000 }, async () => {
+    localStorage.setItem('hisi-selected-projects', JSON.stringify([{ name: 'A', path: '/a' }]))
+    getSnapshotsMock.mockResolvedValue({ snapshots: [snapshot(7, 63, 'C')], total: 1 })
+    const report = reportWithSourceScan()
+    report.chapters.module.cycles = [{ message: '包级循环依赖：com.a ⇄ com.b', level: 'PACKAGE', size: 2, source: 'source-scan' }]
+    getSnapshotReportMock.mockResolvedValue(report)
+
+    const wrapper = mount(ArchitectureDiagnosisView, { global: { plugins: [ElementPlus, pinia], directives: { write: createWriteDirective(pinia) } } })
+    await flushPromises()
+    await nextTick()
+
+    expect(wrapper.find('[data-testid="arch-source-package-cycles"]').exists()).toBe(false)
+    expect(wrapper.text()).toContain('包级循环依赖：com.a ⇄ com.b')
+  })
+
+  it('old reports without the new fields show no freshness banner and no source-scan block', { timeout: 20000 }, async () => {
+    localStorage.setItem('hisi-selected-projects', JSON.stringify([{ name: 'A', path: '/a' }]))
+    getSnapshotsMock.mockResolvedValue({ snapshots: [snapshot(7, 88, 'B')], total: 1 })
+    getSnapshotReportMock.mockResolvedValue(reportOf(88, 'B'))
+
+    const wrapper = mount(ArchitectureDiagnosisView, { global: { plugins: [ElementPlus, pinia], directives: { write: createWriteDirective(pinia) } } })
+    await flushPromises()
+    await nextTick()
+
+    expect(wrapper.find('[data-testid="arch-freshness"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="arch-source-scan"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="arch-oversized-classes"]').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('控制器直连数据层')
+  })
 })

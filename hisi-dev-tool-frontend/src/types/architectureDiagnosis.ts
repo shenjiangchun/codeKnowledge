@@ -65,6 +65,26 @@ export interface ReportChapters {
   method: Record<string, unknown>
 }
 
+/** 源码扫描小结：分层违规 / 循环依赖 / 超大类三项直接从源码算，不依赖图谱 */
+export interface SourceScanSummary {
+  /** 目录可读且是 Java 仓库才是 true；false 时这三项没有查 */
+  applicable: boolean
+  scannedFiles: number
+  parseFailures: number
+  kotlinFilesSkipped: number
+  classCount: number
+  controllerCount: number
+  violatingControllerCount: number
+  layerViolationCount: number
+  oversizedClassCount: number
+  packageCycleCount: number
+  classCycleCount: number
+  thresholds: {
+    oversizedClassMaxLines: number
+    oversizedClassMaxMethods: number
+  }
+}
+
 /** 诊断报告 */
 export interface DiagnosisReport {
   healthScore: number
@@ -75,6 +95,18 @@ export interface DiagnosisReport {
   layerOrder: string[]
   projectPaths: string[]
   generatedAt: string
+  // ── 以下为后补的字段：旧报告 / 旧快照里没有 ──
+  /** 图谱构建于某时 / 某提交 → 代码当前提交；一行文字 */
+  freshnessSummary?: string
+  /** 键名与项目现状的 freshness 一致（graph_commit / code_commit / stale_classes …） */
+  freshness?: Record<string, unknown>
+  /** 已过滤的过期图谱条目数（类在当前源码里已经不存在），过滤掉的不计分 */
+  staleGraphItemsFiltered?: number
+  staleGraphExamples?: string[]
+  packageNamesBackfilled?: number
+  sourceScan?: SourceScanSummary
+  /** 报告开头的几行（后端拼好的） */
+  reportHeader?: string[]
 }
 
 /** 快照历史项 */

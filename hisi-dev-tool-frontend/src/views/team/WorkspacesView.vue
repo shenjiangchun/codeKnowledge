@@ -24,7 +24,7 @@
       <el-button v-if="isAdmin" type="primary" @click="openCreate">新建第一个工作区</el-button>
     </el-empty>
 
-    <el-dialog v-model="createVisible" title="新建工作区" width="380px">
+    <el-dialog v-model="createVisible" title="新建工作区" width="min(380px, 100vw - 32px)">
       <el-form label-position="top" @submit.prevent="create">
         <el-form-item label="名称">
           <el-input v-model="form.name" placeholder="如：交易平台线" autofocus @keyup.enter="create" />
@@ -36,7 +36,7 @@
       </template>
     </el-dialog>
 
-    <el-dialog v-model="bindVisible" title="绑定项目到工作区" width="420px">
+    <el-dialog v-model="bindVisible" title="绑定项目到工作区" width="min(420px, 100vw - 32px)">
       <el-select v-model="bindProjectId" placeholder="选择团队项目" filterable style="width: 100%">
         <el-option v-for="p in projects" :key="p.id" :value="p.id" :label="p.name" />
       </el-select>

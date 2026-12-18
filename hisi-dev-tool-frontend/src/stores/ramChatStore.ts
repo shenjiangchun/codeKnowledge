@@ -2,6 +2,16 @@ import { defineStore } from 'pinia'
 import { ref } from 'vue'
 import { ramChatApi, type SessionSummary, type ChatEvent, type CreateSessionResponse } from '@/api/ramChat'
 
+/**
+ * 事件类型归一成大写。
+ * 同一类事件有两种写法：WebSocket 实时推的是小写下划线（assistant_delta / checkpoint / turn_interrupted / error），
+ * 历史事件接口给的是大写枚举名（ASSISTANT_DELTA / CHECKPOINT / …）。以前只认大写，
+ * 而 appendEvent 只会被 WebSocket 调用——「正在输出」靠 WebSocket 永远置不上真，输入框里的「停止」按钮出不来。
+ */
+export function normalizeEventType(type: string | null | undefined): string {
+  return (type ?? '').trim().toUpperCase()
+}
+
 export const useRamChatStore = defineStore('ramChat', () => {
   const sessions = ref<SessionSummary[]>([])
   const currentSessionId = ref<string | null>(null)
@@ -48,12 +58,16 @@ export const useRamChatStore = defineStore('ramChat', () => {
   }
 
   function appendEvent(event: ChatEvent) {
-    switch (event.type) {
+    // 大小写都认：WebSocket 推小写，历史事件接口给大写
+    switch (normalizeEventType(event.type)) {
       case 'ASSISTANT_DELTA':
         isStreaming.value = true
         break
+      // 一轮结束的三种方式：正常收尾、被打断、出错。出错也算结束——
+      // 否则一轮失败后会一直停在「正在输出」，下一条消息会走错通道（被当成「插进当前这一轮」）
       case 'CHECKPOINT':
       case 'TURN_INTERRUPTED':
+      case 'ERROR':
         isStreaming.value = false
         break
     }

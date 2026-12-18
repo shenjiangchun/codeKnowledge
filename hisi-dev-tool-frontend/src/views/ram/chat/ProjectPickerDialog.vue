@@ -6,6 +6,7 @@ import { listRemoteProjects } from '@/api/remote-project'
 import type { RemoteProject } from '@/types/remote-project'
 import type { GitRepositoryInfo } from '@/types/callchain'
 import { ElMessage } from 'element-plus'
+import { emptyProjectCandidatesHint } from '@/api/project'
 
 const props = defineProps<{ modelValue: boolean }>()
 const emit = defineEmits<{
@@ -16,6 +17,8 @@ const emit = defineEmits<{
 const store = useRamChatStore()
 const visible = ref(props.modelValue)
 const projects = ref<Array<{ path: string; name: string }>>([])
+/** 正在取项目清单：这期间不显示「没有可选的代码仓库」 */
+const loadingProjects = ref(false)
 const selectedPaths = ref<string[]>([])
 const creating = ref(false)
 
@@ -38,6 +41,7 @@ watch(visible, (val) => {
 })
 
 async function loadProjects() {
+  loadingProjects.value = true
   try {
     const [localResult, remoteResult] = await Promise.allSettled([
       projectApi.scanGitRepos() as Promise<unknown>,
@@ -62,6 +66,8 @@ async function loadProjects() {
     projects.value = [...cloned, ...dedupedLocal]
   } catch (e) {
     console.error('[ProjectPicker] load projects failed', e)
+  } finally {
+    loadingProjects.value = false
   }
 }
 
@@ -84,25 +90,37 @@ async function create() {
 </script>
 
 <template>
-  <el-dialog v-model="visible" title="新建 RAM 对话" width="540px">
+  <!-- 宽度跟着屏幕走：手机上写死的 540px 会出屏 -->
+  <el-dialog v-model="visible" title="新建会话" width="min(540px, 100vw - 32px)">
     <el-form label-width="80px">
       <el-form-item label="选择项目">
-        <el-select
-          v-model="selectedPaths"
-          multiple
-          collapse-tags
-          collapse-tags-tooltip
-          filterable
-          placeholder="请选择项目（可多选）"
-          style="width: 100%"
-        >
-          <el-option
-            v-for="p in projects"
-            :key="p.path"
-            :label="p.name || p.path"
-            :value="p.path"
-          />
-        </el-select>
+        <div class="picker-body">
+          <el-select
+            v-model="selectedPaths"
+            multiple
+            collapse-tags
+            collapse-tags-tooltip
+            filterable
+            :loading="loadingProjects"
+            placeholder="请选择项目（可多选）"
+            style="width: 100%"
+          >
+            <el-option
+              v-for="p in projects"
+              :key="p.path"
+              :label="p.name || p.path"
+              :value="p.path"
+            />
+          </el-select>
+          <!-- 候选为空：说清楚原因、该找谁。关掉重新打开这个对话框就会重新扫描 -->
+          <div
+            v-if="projects.length === 0 && !loadingProjects"
+            class="empty-hint"
+            data-testid="project-candidates-empty"
+          >
+            {{ emptyProjectCandidatesHint() }}关掉这个对话框再打开，就会重新扫描。
+          </div>
+        </div>
       </el-form-item>
     </el-form>
     <template #footer>
@@ -111,3 +129,17 @@ async function create() {
     </template>
   </el-dialog>
 </template>
+
+<style scoped>
+.picker-body {
+  width: 100%;
+  min-width: 0;
+}
+
+.empty-hint {
+  margin-top: 6px;
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
+  line-height: 1.6;
+}
+</style>

@@ -2,7 +2,7 @@
   <div class="glossary-page">
     <div class="page-header">
       <div>
-        <h2>术语管理</h2>
+        <h2>术语库</h2>
         <p>配置项目术语对照表，LLM 生成语义描述时将自动遵守术语规范</p>
       </div>
       <el-button v-write type="primary" @click="openCreateDialog">
@@ -12,7 +12,8 @@
     </div>
 
     <el-card shadow="never">
-      <el-table :data="terms" v-loading="loading" empty-text="暂无术语，点击「新增术语」添加" stripe>
+      <!-- 空状态别对看不到按钮的成员喊「点击新增」（2026-12-16 角色复测） -->
+      <el-table :data="terms" v-loading="loading" :empty-text="isAdmin ? '暂无术语，点击「新增术语」添加' : '暂无术语'" stripe>
         <el-table-column prop="term" label="术语" width="180">
           <template #default="{ row }">
             <el-tag type="success" effect="plain">{{ row.term }}</el-tag>
@@ -71,14 +72,17 @@
 </template>
 
 <script setup lang="ts">
-import { ref, onMounted } from 'vue'
+import { ref, computed, onMounted } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Plus, Right } from '@element-plus/icons-vue'
 import { glossaryApi } from '@/api/glossary'
 import { useAppStore } from '@/stores/app'
+import { useAuthStore } from '@/stores/auth'
 import type { GlossaryTerm } from '@/types/glossary'
 
 const appStore = useAppStore()
+const authStore = useAuthStore()
+const isAdmin = computed(() => authStore.isAdmin)
 const terms = ref<GlossaryTerm[]>([])
 const loading = ref(false)
 const dialogVisible = ref(false)

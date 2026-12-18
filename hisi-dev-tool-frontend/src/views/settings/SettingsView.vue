@@ -4,7 +4,7 @@
       <template #header>
         <div class="card-header">
           <span>系统设置</span>
-          <div class="header-actions">
+          <div class="header-actions" v-if="!forbidden">
             <el-button v-write type="primary" @click="saveConfig" :loading="saving">
               <el-icon><Check /></el-icon>
               保存
@@ -17,7 +17,14 @@
         </div>
       </template>
 
-      <el-skeleton :rows="8" animated v-if="loading && !configLoaded" />
+      <el-result
+        v-if="forbidden"
+        icon="warning"
+        title="仅管理员可以查看和修改系统设置"
+        sub-title="你当前的账号是普通成员。需要调整配置，请联系管理员。"
+      />
+
+      <el-skeleton :rows="8" animated v-else-if="loading && !configLoaded" />
 
       <el-form v-else label-width="200px" label-position="right">
         <!-- 服务配置 -->
@@ -35,7 +42,13 @@
           <el-input v-model="form.neo4jUsername" />
         </el-form-item>
         <el-form-item label="密码">
-          <el-input v-model="form.neo4jPassword" type="password" show-password />
+          <div class="secret-field">
+            <el-input v-model="form.neo4jPassword" type="password" show-password />
+            <!-- 后端不回密钥原值：已保存过的显示成 ******，不改就原样带回、后端沿用原值 -->
+            <div class="field-hint" v-if="form.neo4jPassword === SECRET_MASK">
+              已保存过密码（出于安全不显示原值）；不修改就保持原样
+            </div>
+          </div>
         </el-form-item>
 
         <!-- ==================== 向量生成模型（Embedding） ==================== -->
@@ -214,7 +227,7 @@
 import { ref, reactive, onMounted } from 'vue'
 import { ElMessage } from 'element-plus'
 import { Check, Refresh } from '@element-plus/icons-vue'
-import { getProxySettings, getServerConfig, saveProxySettings, saveServerConfig } from '@/api/settings'
+import { getProxySettings, getServerConfig, saveProxySettings, saveServerConfig, SECRET_MASK } from '@/api/settings'
 
 // ==================== 预置供应商 ====================
 
@@ -289,6 +302,8 @@ const loading = ref(false)
 const saving = ref(false)
 const savingProxy = ref(false)
 const configLoaded = ref(false)
+/** 读配置被拒（403）：服务配置只有管理员能看，页面换成说明而不是一堆空表单。 */
+const forbidden = ref(false)
 
 const embeddingPresetKey = ref('custom')
 const textPresetKey = ref('custom')
@@ -504,7 +519,13 @@ const loadConfig = async () => {
     mapToForm(rawConfig)
     configLoaded.value = true
   } catch (err) {
-    ElMessage.error('加载配置失败')
+    const status = (err as { response?: { status?: number } })?.response?.status
+    if (!isElectron && status === 403) {
+      // 拦截器已经提示过「仅管理员可执行此操作」，这里只把页面换成说明
+      forbidden.value = true
+    } else {
+      ElMessage.error('加载配置失败')
+    }
   } finally {
     loading.value = false
   }
@@ -583,15 +604,29 @@ const restartBackend = async () => {
   }
 }
 
-onMounted(() => {
-  loadConfig()
-  loadProxy()
+onMounted(async () => {
+  await loadConfig()
+  // 服务配置都读不到（不是管理员）就不必再读代理设置了，免得多弹一次「仅管理员」
+  if (!forbidden.value) {
+    loadProxy()
+  }
 })
 </script>
 
 <style scoped>
 .settings-view {
   padding: 20px;
+}
+
+.secret-field {
+  width: 100%;
+}
+
+.field-hint {
+  margin-top: 4px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--el-text-color-secondary);
 }
 
 .card-header {

@@ -70,6 +70,10 @@
         </div>
       </div>
 
+      <!-- 图太大被截断：后端在预算上限处停下，不是完整调用链 -->
+      <el-alert v-if="analysisDirection === 'downstream' && truncated" type="warning" :closable="false" show-icon class="truncated-alert"
+        title="调用链太大，只展开了前 600 个节点：把深度调小、换一个更具体的起点，或关掉「带出跨服务调用」再看。" />
+
       <!-- 向上查询：展示根入口列表 -->
       <div v-if="analysisDirection === 'upstream' && upstreamEntries.length > 0" class="upstream-section">
         <div class="section-header">
@@ -218,6 +222,8 @@ const upstreamServices = ref<string[]>([])
 const hasQueried = ref(false)
 const maxDepth = ref<number>(5)
 const mergedGraph = ref<MergedGraph | null>(null)
+/** 下游调用树里有没有被后端预算截断的（2026-12-16 角色复测：大调用树一次查询挂死十几分钟） */
+const truncated = ref(false)
 /** 沿跨服务弱依赖边展开：别的微服务隔着 Feign / Dubbo / HTTP / MQ 调进来的入口 / 调出去的方法也带出来 */
 const crossService = ref(true)
 
@@ -266,6 +272,7 @@ const loadDependencyGraph = async () => {
 
   loading.value = true
   hasQueried.value = true
+  truncated.value = false
   upstreamEntries.value = []
   upstreamServices.value = []
   chainData.value = null
@@ -325,17 +332,20 @@ const loadDependencyGraph = async () => {
 
       const graphResults: { entryFqn: string; data: CallChainGraphData }[] = []
       const rootChildren: ChainNode[] = []
+      let anyTruncated = false
       for (let i = 0; i < results.length; i++) {
         const result = results[i]
         const method = entryMethods.value[i]
         const { className, methodName } = splitFqn(method)
         if (result && Array.isArray(result.data?.nodes) && result.data.nodes.length > 0) {
+          if (result.data.truncated === true) anyTruncated = true
           graphResults.push(result)
           rootChildren.push(buildSubtreeFromCalleesTree(result.data, method))
         } else {
           rootChildren.push({ name: methodName, className, methodSignature: method, children: [] })
         }
       }
+      truncated.value = anyTruncated
       chainData.value = { name: '入口方法', className: '', children: rootChildren }
 
       if (graphResults.length > 1) {
@@ -419,6 +429,20 @@ const buildSubtreeFromCalleesTree = (graph: any, rootFqn: string): ChainNode => 
     }
   }
 
+  // 环回边会让树形渲染无限递归——大项目高扇出方法（247 节点）实测爆栈「Maximum call stack size exceeded」
+  // （2026-12-17 大项目复测）。树视图按「第一次到达」剪枝：已在祖先路径上的节点不再展开，
+  // 环在流程图（FlowDag）里仍以虚线回边完整呈现，这里只为让树可渲染。
+  const expanded = new Set<ChainNode>([root])
+  const prune = (node: ChainNode) => {
+    node.children = (node.children || []).filter(c => {
+      if (expanded.has(c)) return false
+      expanded.add(c)
+      prune(c)
+      return true
+    })
+  }
+  prune(root)
+
   return root
 }
 
@@ -478,7 +502,7 @@ const handleAIAnalysis = async () => {
     )
 
     router.push({ name: 'RamChat' })
-    ElMessage.success('分析完成，可在 Agent 会话里继续追问')
+    ElMessage.success('分析完成，可在「会话」里继续追问')
   } catch (error) {
     ElMessage.error('创建分析会话失败')
   } finally {
@@ -549,6 +573,9 @@ onMounted(() => {
 </script>
 
 <style scoped>
+.truncated-alert {
+  margin-bottom: 12px;
+}
 .card-header {
   display: flex;
   align-items: center;

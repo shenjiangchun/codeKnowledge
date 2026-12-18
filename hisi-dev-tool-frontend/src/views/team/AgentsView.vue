@@ -11,10 +11,18 @@
       <el-table-column label="模型" width="140">
         <template #default="{ row }">{{ row.model || '默认' }}</template>
       </el-table-column>
-      <el-table-column label="执行位置" width="150">
+      <el-table-column label="执行位置" width="190">
         <template #default="{ row }">
-          <span class="rt">
-            <el-icon><Monitor /></el-icon>{{ runtimeName(row.runtimeId) }}
+          <span class="rt" :title="runtimeCell(row.runtimeId, runtimeNameOrNull(row.runtimeId), platform).title">
+            <el-icon><Monitor /></el-icon>
+            <span>{{ runtimeCell(row.runtimeId, runtimeNameOrNull(row.runtimeId), platform).text }}</span>
+            <el-tag
+              v-if="runtimeCell(row.runtimeId, runtimeNameOrNull(row.runtimeId), platform).note"
+              size="small"
+              effect="plain"
+              :type="runtimeCell(row.runtimeId, runtimeNameOrNull(row.runtimeId), platform).tag"
+              class="rt-tag"
+            >{{ runtimeCell(row.runtimeId, runtimeNameOrNull(row.runtimeId), platform).note }}</el-tag>
           </span>
         </template>
       </el-table-column>
@@ -64,10 +72,25 @@
           <el-input v-model="form.instructions" type="textarea" :rows="4" placeholder="系统指令" />
         </el-form-item>
         <el-form-item label="执行位置（运行时）">
-          <el-select v-model="form.runtimeId" clearable placeholder="不选 = 平台内置运行时" style="width: 100%">
+          <el-select v-model="form.runtimeId" placeholder="平台内置运行时（默认）" style="width: 100%">
+            <!-- 不选 = 平台内置运行时：把它列成第一个选项，选了什么都写得明明白白 -->
+            <el-option value="" :label="`平台内置运行时（默认）${platformCopy.deliverText ? ' · ' + platformShort : ''}`" />
             <el-option v-for="r in runtimes" :key="String(r.id)" :value="String(r.id)"
               :label="`${r.name}（${r.owner} · ${r.status === 'ONLINE' ? '在线' : '离线'} · ${locationLabel(r.location)}）`" />
           </el-select>
+          <!-- 平台内置执行位置能做什么、不能做什么（P10 / F17） -->
+          <div v-if="!form.runtimeId" class="cap-note">
+            <p>
+              <el-tag size="small" effect="plain" :type="platformCopy.tag">平台内置运行时</el-tag>
+              {{ platformCopy.deliverText }}
+            </p>
+            <p v-if="platformCopy.capability" class="muted">{{ platformCopy.capability }}</p>
+            <p v-if="platformCopy.warning" class="cap-warn">
+              {{ platformCopy.warning }}
+              <router-link to="/admin/projects" class="link">去登记代码目录</router-link>
+            </p>
+          </div>
+          <p v-else class="muted">在成员电脑上接入的运行时执行：那台电脑离线时，任务会一直排队。</p>
         </el-form-item>
         <el-form-item label="技能绑定">
           <el-select ref="skillSelect" v-model="form.skillNames" multiple filterable :reserve-keyword="false"
@@ -108,14 +131,16 @@
 </template>
 
 <script setup lang="ts">
-import { nextTick, onMounted, reactive, ref } from 'vue'
+import { computed, nextTick, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox, type SelectInstance } from 'element-plus'
 import { Monitor } from '@element-plus/icons-vue'
 import { agentApi, type AgentItem } from '@/api/agent'
-import { teamOpsApi, type PluginRow, type RuntimeRow, type SkillRow } from '@/api/team-ops'
+import { teamOpsApi, type PlatformCapabilities, type PluginRow, type RuntimeRow, type SkillRow } from '@/api/team-ops'
 import { useAuthStore } from '@/stores/auth'
+import { useTeamStore } from '@/stores/team'
 import { collapseSelect } from '@/utils/select'
 import { useCreateHandoff } from '@/composables/useShell'
+import { platformCapabilityCopy, runtimeCell } from '@/views/team/agentRuntime'
 import TeamPageHeader from '@/components/team/TeamPageHeader.vue'
 
 /**
@@ -123,13 +148,17 @@ import TeamPageHeader from '@/components/team/TeamPageHeader.vue'
  * - 原来只能新建不能改：补上「编辑」（指令/模型/执行位置/技能/插件都能改）
  * - 新建时选的插件此前被后端忽略：改为创建后立即绑定插件名单
  * - 列表显示执行位置与技能；非所有者只读并说明原因
+ * - 执行位置留空 = 平台内置运行时（P10 / F17）：写清楚它能做什么；改不了代码的不显示成「可以交付代码」
  */
 const authStore = useAuthStore()
+const teamStore = useTeamStore()
 
 const agents = ref<AgentItem[]>([])
 const runtimes = ref<RuntimeRow[]>([])
 const skills = ref<SkillRow[]>([])
 const plugins = ref<PluginRow[]>([])
+/** 平台内置执行位置的能力说明 */
+const platform = ref<PlatformCapabilities | null>(null)
 const loading = ref(false)
 const dialogVisible = ref(false)
 const saving = ref(false)
@@ -139,6 +168,18 @@ const pluginSelect = ref<SelectInstance>()
 const form = reactive({
   name: '', instructions: '', model: '', access: 'OWNER', maxConcurrent: 1,
   runtimeId: '' as string, skillNames: [] as string[], pluginNames: [] as string[],
+})
+
+const platformCopy = computed(() => platformCapabilityCopy(platform.value, {
+  projectHasCodeDir: Boolean(teamStore.current?.canonicalRoot),
+  projectName: teamStore.current?.name,
+}))
+const platformShort = computed(() => {
+  const cap = platform.value
+  if (!cap) return ''
+  if (cap.canDeliverCode === false) return '不能交付代码'
+  if (cap.canDeliverCode === true) return cap.simulated ? '模拟执行' : '可交付代码'
+  return ''
 })
 
 /** 技能 / 插件是多选：每选一项就收起下拉（和成员选择器一致），候选多时下拉层不会盖住底部的「创建」 */
@@ -161,12 +202,14 @@ async function load() {
 
 async function loadOptions() {
   try {
-    const [r, s, p] = await Promise.all([
+    const [r, s, p, cap] = await Promise.all([
       teamOpsApi.listRuntimes(), teamOpsApi.listSkills(), teamOpsApi.listPlugins(),
+      teamOpsApi.platformCapabilities().catch(() => null),
     ])
     runtimes.value = r
     skills.value = s
     plugins.value = p
+    platform.value = cap
   } catch {
     /* 选项加载失败不阻塞表单 */
   }
@@ -278,11 +321,12 @@ async function handleDelete(agent: AgentItem) {
   }
 }
 
-function runtimeName(runtimeId: string | number | null) {
-  if (runtimeId == null || runtimeId === '') return '平台内置'
+/** 绑定的运行时的名字；留空、或绑的是平台内置那台，都返回 null（= 平台内置） */
+function runtimeNameOrNull(runtimeId: string | number | null): string | null {
+  if (runtimeId == null || runtimeId === '') return null
   const hit = runtimes.value.find(r => String(r.id) === String(runtimeId))
-  // 平台内置那台运行时在库里的名字就叫 platform-builtin：列表里显示「平台内置」，和没绑定时一个说法
-  if (!hit || hit.location === 'platform') return '平台内置'
+  // 平台内置那台运行时在库里的名字就叫 platform-builtin：和没绑定时一个说法
+  if (!hit || hit.location === 'platform') return null
   return hit.name
 }
 
@@ -310,6 +354,36 @@ onMounted(() => {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+}
+
+.rt-tag {
+  margin-left: 2px;
+}
+
+.cap-note {
+  width: 100%;
+  margin-top: 6px;
+  padding: 8px 10px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  font-size: var(--fs-12);
+  line-height: 1.6;
+}
+
+.cap-note p {
+  margin: 0;
+}
+
+.cap-note p + p {
+  margin-top: 4px;
+}
+
+.cap-warn {
+  color: var(--color-warn);
+}
+
+.link {
+  margin-left: 6px;
 }
 
 .tag {

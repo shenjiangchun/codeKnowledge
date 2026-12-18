@@ -1,25 +1,37 @@
 <script setup lang="ts">
-import { computed, onActivated, onMounted, ref, watch } from 'vue'
+import { computed, onActivated, onMounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { Check } from '@element-plus/icons-vue'
 import { agentApi, type AgentItem } from '@/api/agent'
 import { inboxApi, type InboxItem } from '@/api/inbox'
 import { issueApi, type TeamIssue } from '@/api/issue'
-import { teamApi, type TeamMember } from '@/api/team'
+import { teamApi, type TeamMember, type ProjectRequest } from '@/api/team'
 import { teamOpsApi, type DocRow, type RuntimeRow, type SquadRow, type TaskRow } from '@/api/team-ops'
+import {
+  canCancelTask, queuedTaskHint, taskProgress, taskStatusLabel, taskStatusTagType,
+} from '@/api/taskStatus'
+import { notifyApiError } from '@/api/apiError'
 import { useAuthStore } from '@/stores/auth'
 import { useAppStore } from '@/stores/app'
 import { useTeamStore } from '@/stores/team'
 import { useShell } from '@/composables/useShell'
+import { ISSUE_STATUSES, priorityLabel, priorityTagType, statusLabel, statusTagType } from '@/views/team/issueText'
+import { buildOnboardingSteps, type OnboardingInput, type OnboardingStep } from '@/views/team/onboarding'
+import { activeTasks, isMyIssue, summarizeMyOpenIssues, type ProjectIssues } from '@/views/team/homeSummary'
+import { projectRequestStatusLabel, projectRequestTagType } from '@/views/team/projectRequests'
+import { usePeopleNames } from '@/views/team/usePeopleNames'
 import { NAV_GROUPS, type NavItem } from '@/components/layout/nav'
 import UserAvatar from '@/components/team/UserAvatar.vue'
 import TeamProjectCreateDialog from '@/components/team/TeamProjectCreateDialog.vue'
 
+/** 状态分布条用的状态名；列表、抽屉用的是同一份（views/team/issueText） */
+const STATUSES = ISSUE_STATUSES
+
 /**
  * 首页总览（v7.0 体验补全）：登录后的落地页。回答三个问题——
- * ① 我是第一次用，该从哪开始？（上手清单，按真实数据判断哪步没做）
- * ② 有什么等我处理？（我负责的 issue / 未读 / 等我决策 / 进行中的任务）
+ * ① 我是第一次用，该从哪开始？（上手清单，按**角色**和本人数据判断哪步没做）
+ * ② 有什么等我处理？（我负责的 issue / 未读 / 等我决策 / 进行中的智能体任务；多项目成员跨项目汇总）
  * ③ 这个平台能干什么？（按导航分组的能力入口卡片，每张一句话）
  * 取代原先一登录就落到技术债清零表（243 条 P0）的体验。
  */
@@ -27,6 +39,7 @@ const router = useRouter()
 const authStore = useAuthStore()
 const appStore = useAppStore()
 const teamStore = useTeamStore()
+const names = usePeopleNames()
 const { projectOpen, pendingCreate } = useShell()
 
 const ready = ref(false)
@@ -39,30 +52,19 @@ const inbox = ref<InboxItem[]>([])
 const squads = ref<SquadRow[]>([])
 const docs = ref<DocRow[]>([])
 const createRef = ref<InstanceType<typeof TeamProjectCreateDialog> | null>(null)
+/** 我加入的每个项目的 issue（多项目成员的跨项目汇总用；单项目时只有当前项目） */
+const issueGroups = ref<ProjectIssues[]>([])
 
 const project = computed(() => teamStore.current)
+const joinedProjectCount = computed(() => issueGroups.value.length)
+const multiProject = computed(() => joinedProjectCount.value > 1)
 const roleLabel = computed(() => {
   if (authStore.isAdmin) return '管理员'
   if (teamStore.canManage) return '项目负责人'
   if (teamStore.isMember) return '项目成员'
   return '尚未加入该项目'
 })
-
-const STATUSES = [
-  { value: 'backlog', label: '待规划' },
-  { value: 'todo', label: '待办' },
-  { value: 'in_progress', label: '进行中' },
-  { value: 'in_review', label: '评审中' },
-  { value: 'done', label: '已完成' },
-]
-const PRIORITY: Record<string, string> = { low: '低', medium: '中', high: '高', urgent: '紧急' }
-const STATUS_TAG: Record<string, 'success' | 'warning' | 'danger' | 'info' | 'primary'> = {
-  done: 'success', in_progress: 'primary', in_review: 'warning', backlog: 'info', todo: 'danger',
-}
-const PRIO_TAG: Record<string, 'success' | 'warning' | 'danger' | 'info'> = {
-  urgent: 'danger', high: 'warning', medium: 'info', low: 'success',
-}
-const statusText = (s: string) => STATUSES.find(x => x.value === s)?.label ?? s
+const myName = computed(() => authStore.displayNameOrUsername)
 
 const settled = <T,>(r: PromiseSettledResult<T>, fallback: T): T => (r.status === 'fulfilled' ? r.value : fallback)
 
@@ -76,15 +78,23 @@ async function load() {
     const pid = teamStore.currentId
     const none = <T,>() => Promise.resolve([] as T[])
     // 各块互不拖累：某个接口没权限/失败不该让整页空白
-    const [m, a, r, t, i, n, s, d] = await Promise.allSettled([
+    const [m, a, r, t, n, s, d, ms] = await Promise.allSettled([
       pid ? teamApi.listMembers(pid) : none<TeamMember>(),
       agentApi.list(),
       teamOpsApi.listRuntimes(),
       teamOpsApi.listTasks(),
-      pid ? issueApi.list(pid) : none<TeamIssue>(),
       inboxApi.list(),
       pid ? teamOpsApi.listSquads(pid) : none<SquadRow>(),
       pid ? teamOpsApi.listDocs(pid) : none<DocRow>(),
+      teamApi.listMyMemberships(),
+    ])
+    // 我加入的（已批准）项目：逐个取 issue，首页上跨项目汇总（P40）
+    const approved = new Set(settled(ms, [] as TeamMember[]).filter(x => x.status === 'APPROVED').map(x => x.projectId))
+    const joined = teamStore.projects.filter(p => approved.has(p.id))
+    const others = joined.filter(p => p.id !== pid)
+    const [currentList, ...otherLists] = await Promise.all([
+      pid ? issueApi.list(pid).catch(() => [] as TeamIssue[]) : Promise.resolve([] as TeamIssue[]),
+      ...others.map(p => issueApi.list(p.id).catch(() => [] as TeamIssue[])),
     ])
     ready.value = true
     // 加载期间用户切了项目：这批结果已过期，丢弃（切换本身会触发一次新的加载）
@@ -93,17 +103,23 @@ async function load() {
     agents.value = settled(a, [])
     runtimes.value = settled(r, [])
     tasks.value = settled(t, [])
-    issues.value = settled(i, [])
+    issues.value = currentList
     inbox.value = settled(n, [])
     squads.value = settled(s, [])
     docs.value = settled(d, [])
+    issueGroups.value = [
+      ...(pid ? [{ projectId: pid, projectName: project.value?.name ?? '', issues: currentList }] : []),
+      ...others.map((p, i) => ({ projectId: p.id, projectName: p.name, issues: otherLists[i] ?? [] })),
+    ]
+    names.ensure(currentList.flatMap(i => [i.assigneeName, i.reporter]).filter((x): x is string => Boolean(x)))
+    names.ensure(docs.value.map(d => d.author))
   } finally {
     loadingCount.value -= 1
     loadedFor = teamStore.currentId
   }
 }
 
-// ── 上手清单 ──
+// ── 上手清单：按角色给步骤 ──
 const ONBOARD_KEY = computed(() => `hisi-onboard-hidden:${authStore.username ?? ''}`)
 const onboardingHidden = ref(localStorage.getItem(ONBOARD_KEY.value) === '1')
 const showOnboarding = computed({
@@ -117,84 +133,167 @@ const showOnboarding = computed({
   },
 })
 
-const memberRuntimes = computed(() => runtimes.value.filter(r => r.location !== 'platform'))
-
-interface Step {
-  key: string
-  title: string
-  hint: string
-  done: boolean
-  action: string
-  to?: string
-  run?: () => void
-}
-
-const steps = computed<Step[]>(() => {
-  const admin = authStore.isAdmin
+const onboardingInput = computed<OnboardingInput>(() => {
+  const me = authStore.username
   const approved = members.value.filter(m => m.status === 'APPROVED')
-  return [
-    {
-      key: 'project',
-      title: admin ? '建一个团队项目' : '加入一个团队项目',
-      // 成员不用自己建项目：说清楚「加入之后能得到什么」就够了
-      hint: admin
-        ? '团队项目管人、issue 和协作，成员、小队、文档都挂在它下面；和顶栏的「分析项目」（代码仓库）是两回事。'
-        : '指派给你的 issue、小队、文档都在团队项目里；和顶栏的「分析项目」（代码仓库）是两回事。',
-      done: !!teamStore.current && (admin || teamStore.isMember),
-      action: admin ? '新建团队项目' : '去申请加入',
-      to: admin ? undefined : '/admin/projects',
-      run: admin ? () => createRef.value?.open() : undefined,
-    },
-    {
-      key: 'members',
-      title: admin ? '把同事加进项目' : '项目里有同事',
-      hint: admin
-        ? '同事还没账号就先在「成员账号」建号，把邀请链接发给对方；再到「团队项目 → 成员管理」任命，或批准对方的加入申请。'
-        : '项目负责人或管理员在「团队项目 → 成员管理」里把同事加进来，这一步不用你操作。',
-      done: approved.length >= 2 || (!admin && teamStore.isMember),
-      action: '管理项目成员',
-      to: '/admin/projects',
-    },
-    {
-      key: 'agents',
-      title: '配置一个智能体',
-      hint: '智能体 = 模型 + 指令 + 技能 + 执行位置。配好之后，issue 才能交给它去做。',
-      done: agents.value.length > 0,
-      action: '去配置',
-      to: '/team/agents?new=1',
-    },
-    {
-      key: 'runtime',
-      title: '让成员的电脑接入运行时',
-      hint: '运行时是成员电脑上替智能体执行任务的程序。平台内置运行时已可用；要用自己的电脑，到「运行时」按注册指引操作。',
-      done: memberRuntimes.value.length > 0,
-      action: '查看注册指引',
-      to: '/team/runtimes',
-    },
-    {
-      key: 'issues',
-      title: '发起第一个 Issue',
-      hint: '在 Issues 里建单并指派给成员；存量问题可以从技术债看板一键派发成 issue。',
-      done: issues.value.length > 0,
-      action: '去建单',
-      to: '/team/issues?new=1',
-    },
-  ]
+  return {
+    isAdmin: authStore.isAdmin,
+    isLead: teamStore.membership?.status === 'APPROVED' && teamStore.membership.role === 'LEAD',
+    isMember: teamStore.isMember,
+    hasProject: Boolean(teamStore.current),
+    approvedMemberCount: approved.length,
+    ownAgentCount: agents.value.filter(a => a.owner === me).length,
+    usableAgentCount: agents.value.length,
+    memberRuntimeCount: runtimes.value.filter(r => r.location !== 'platform').length,
+    issueCount: issues.value.length,
+    myIssueCount: issues.value.filter(i => isMyIssue(i, me)).length,
+    myDocCount: docs.value.filter(d => d.author === me).length,
+    hasCodeLocation: Boolean(project.value?.canonicalRoot || project.value?.codehubUrl),
+  }
 })
+
+const steps = computed<OnboardingStep[]>(() => buildOnboardingSteps(onboardingInput.value))
 const doneCount = computed(() => steps.value.filter(s => s.done).length)
+/** 清单总标题：管理员/负责人的话术是「团队跑起来」，普通成员是自己的上手进度（2026-12-16 角色复测：新人被灌创始人话术） */
+const onboardingHeadline = computed(() => {
+  if (steps.value.length && doneCount.value === steps.value.length) return '全部就绪，可以开始协作了。'
+  const base = `照着做 ${doneCount.value}/${steps.value.length} 步`
+  return (authStore.isAdmin || teamStore.membership?.role === 'LEAD') ? `${base}，团队就能跑起来。` : `${base}，你就能在团队里干起活来。`
+})
+
+/** 没完成的步骤点击：弹出新建团队项目对话框，或者跳到对应页面 */
+function runStep(s: OnboardingStep) {
+  if (s.open === 'create-project') {
+    createRef.value?.open()
+    return
+  }
+  if (s.to) goPath(s.to)
+}
 
 // ── 我的工作 ──
-function isMine(i: TeamIssue) {
-  if (i.assigneeName) return i.assigneeName === authStore.username
-  return !i.assigneeId && i.reporter === authStore.username
-}
-const myOpen = computed(() => issues.value.filter(i => isMine(i) && i.status !== 'done')
-  .sort((a, b) => Number(b.priority === 'urgent') - Number(a.priority === 'urgent')))
+/** 我负责的未完成 issue，跨项目汇总（紧急的在前） */
+const myOpen = computed(() => summarizeMyOpenIssues(issueGroups.value, authStore.username))
 const unread = computed(() => inbox.value.filter(i => !i.readAt).length)
 const pendingDecisions = computed(() => inbox.value.filter(i => i.type === 'DECISION_PENDING' && !i.readAt).length)
-const runningTasks = computed(() => tasks.value.filter(t => ['running', 'queued', 'dispatched'].includes(String(t.status).toLowerCase())))
+/** 进行中的智能体任务（不是 issue）：排队中 / 运行中的 */
+const activeTaskRows = computed(() => activeTasks(tasks.value))
 const openCount = computed(() => issues.value.filter(i => i.status !== 'done').length)
 const countOf = (status: string) => issues.value.filter(i => i.status === status).length
+
+// ── 智能体任务：名字、执行位置、取消 ──
+const agentById = computed(() => new Map(agents.value.map(a => [String(a.id), a])))
+const runtimeById = computed(() => new Map(runtimes.value.map(r => [String(r.id), r])))
+const issueById = computed(() => {
+  const m = new Map<string, TeamIssue>()
+  for (const g of issueGroups.value) for (const i of g.issues) m.set(String(i.id), i)
+  return m
+})
+
+function agentName(t: TaskRow): string {
+  if (t.agentId == null || t.agentId === '') return '默认智能体'
+  // 后端在任务行上直接给了名字（2026-12-15）；老后端没给时才去智能体列表里对
+  if (t.agentName) return t.agentName
+  return agentById.value.get(String(t.agentId))?.name ?? `智能体 #${t.agentId}`
+}
+
+/** 执行位置的名字；平台内置（或没绑运行时）返回 null */
+function runtimeName(t: TaskRow): string | null {
+  if (t.runtimeId == null || t.runtimeId === '') return null
+  const hit = runtimeById.value.get(String(t.runtimeId))
+  return hit && hit.location !== 'platform' ? hit.name : null
+}
+
+function taskHint(t: TaskRow): string {
+  return queuedTaskHint(t, runtimeName(t)) || t.failureReason || ''
+}
+
+/** 任务对应的 issue：显示项目内序号和标题；看不到 issue 时只写编号 */
+function taskIssue(t: TaskRow): { id: string; projectId: string; title: string; ref: string } | null {
+  if (t.issueId == null || t.issueId === '') return null
+  const hit = issueById.value.get(String(t.issueId))
+  return {
+    id: String(t.issueId),
+    projectId: hit?.projectId ?? '',
+    title: hit?.title ?? '',
+    ref: hit ? `#${hit.identifier}` : `Issue #${t.issueId}`,
+  }
+}
+
+async function openTaskIssue(t: TaskRow) {
+  const target = taskIssue(t)
+  if (!target) return
+  if (target.projectId && target.projectId !== teamStore.currentId
+    && teamStore.projects.some(p => p.id === target.projectId)) {
+    teamStore.setCurrent(target.projectId)
+  }
+  teamStore.requestOpenIssue(target.id)
+  goPath('/team/issues')
+}
+
+const cancelling = ref<string | null>(null)
+async function cancelTask(t: TaskRow) {
+  cancelling.value = t.taskId
+  try {
+    await teamOpsApi.cancelTask(t.taskId)
+    ElMessage.success(String(t.status).toLowerCase() === 'queued' ? '已取消' : '已请求取消，等执行位置停下')
+    tasks.value = await teamOpsApi.listTasks().catch(() => tasks.value)
+  } catch (err: unknown) {
+    notifyApiError(err, '取消失败')
+  } finally {
+    cancelling.value = null
+  }
+}
+
+function formatTime(ts: number | string | null | undefined): string {
+  if (!ts) return ''
+  const n = Number(ts)
+  if (!Number.isFinite(n)) return ''
+  return new Date(n < 1e12 ? n * 1000 : n).toLocaleString()
+}
+
+// ── 申请建项目（普通成员；管理员直接新建）──
+const requestVisible = ref(false)
+const requestForm = reactive({ name: '', reason: '' })
+const submittingRequest = ref(false)
+const myRequests = ref<ProjectRequest[]>([])
+
+async function loadMyRequests() {
+  if (authStore.isAdmin) return
+  try {
+    myRequests.value = await teamApi.listProjectRequests()
+  } catch {
+    myRequests.value = []
+  }
+}
+
+function openRequest() {
+  requestForm.name = ''
+  requestForm.reason = ''
+  requestVisible.value = true
+  loadMyRequests()
+}
+
+const myPendingRequests = computed(() => myRequests.value.filter(r => r.status === 'PENDING'))
+
+async function submitRequest() {
+  const name = requestForm.name.trim()
+  if (!name) {
+    ElMessage.warning('请输入项目名称')
+    return
+  }
+  submittingRequest.value = true
+  try {
+    await teamApi.submitProjectRequest({ name, reason: requestForm.reason.trim() })
+    ElMessage.success('已提交，等待管理员审批；结果会在收件箱通知你')
+    requestVisible.value = false
+    await loadMyRequests()
+  } catch (err: unknown) {
+    // 已经提过（后端 409）等：按后端给的话提示
+    notifyApiError(err, '提交失败')
+  } finally {
+    submittingRequest.value = false
+  }
+}
 
 // ── 能力入口 ──
 const CAPABILITY_GROUPS = ['insight', 'diagnose', 'change', 'automation', 'debt', 'knowledge']
@@ -232,12 +331,21 @@ function goPath(to: string) {
   router.push(path)
 }
 
-function openIssue(i: TeamIssue) {
+/** 点我负责的 issue：它可能在别的项目里，先切到那个项目再打开 */
+function openIssue(i: TeamIssue & { projectName?: string }) {
+  if (i.projectId && i.projectId !== teamStore.currentId
+    && teamStore.projects.some(p => p.id === i.projectId)) {
+    teamStore.setCurrent(i.projectId)
+  }
   teamStore.requestOpenIssue(i.id)
   goPath('/team/issues')
 }
 
-async function onCreated() {
+/** 建完团队项目：切到新项目并告诉人下一步（以前没有任何反馈） */
+async function onCreated(created: { id: string; name: string }) {
+  await teamStore.refresh()
+  teamStore.setCurrent(created.id)
+  ElMessage.success(`团队项目「${created.name}」已创建，你是项目负责人。下一步：「团队项目 → 成员管理」把同事加进来`)
   await load()
 }
 
@@ -256,12 +364,13 @@ onActivated(() => {
   <div class="home" v-loading="!ready">
     <header class="home-head">
       <div class="home-hello">
-        <UserAvatar :name="authStore.username ?? ''" :size="40" />
+        <UserAvatar :name="myName" :size="40" />
         <div class="home-hello-text">
-          <h1>你好，{{ authStore.username }}</h1>
+          <h1>你好，{{ myName }}</h1>
           <p class="home-sub" data-testid="home-project">
             <template v-if="project">
               团队项目 <b>{{ project.name }}</b> · {{ roleLabel }}
+              <template v-if="multiProject"> · 你加入了 {{ joinedProjectCount }} 个项目</template>
             </template>
             <template v-else>还没有加入团队项目——从下面的上手清单第一步开始。</template>
           </p>
@@ -271,6 +380,7 @@ onActivated(() => {
         <el-button v-if="project && teamStore.isMember" type="primary" data-testid="home-new-issue" @click="goPath('/team/issues?new=1')">
           新建 Issue
         </el-button>
+        <el-button v-if="!authStore.isAdmin" data-testid="home-request-project" @click="openRequest">申请建项目</el-button>
         <el-button :data-testid="'home-inbox'" @click="goPath('/team/inbox')">
           收件箱<span v-if="unread" class="btn-count">{{ unread }}</span>
         </el-button>
@@ -278,16 +388,16 @@ onActivated(() => {
     </header>
 
     <div class="home-grid">
-      <!-- 上手清单 -->
+      <!-- 上手清单：管理员 / 项目负责人 / 普通成员看到的不是同一份 -->
       <section v-if="showOnboarding" class="card ob" data-testid="onboarding">
         <div class="card-head">
           <div class="card-title">
             <h2>开始使用</h2>
             <p class="card-sub">
-              {{ doneCount === steps.length ? '全部就绪，可以开始协作了。' : `照着做 ${doneCount}/${steps.length} 步，团队就能跑起来。` }}
+              {{ onboardingHeadline }}
             </p>
           </div>
-          <el-progress class="ob-progress" :percentage="Math.round((doneCount / steps.length) * 100)" :show-value="false" />
+          <el-progress v-if="steps.length" class="ob-progress" :percentage="Math.round((doneCount / steps.length) * 100)" :show-value="false" />
           <el-button text size="small" @click="showOnboarding = false">收起</el-button>
         </div>
         <ol class="ob-steps">
@@ -308,7 +418,7 @@ onActivated(() => {
               <p>{{ s.hint }}</p>
             </div>
             <span v-if="s.done" class="ob-done">已完成</span>
-            <el-button v-else size="small" type="primary" plain @click="s.run ? s.run() : s.to && goPath(s.to)">
+            <el-button v-else size="small" type="primary" plain @click="runStep(s)">
               {{ s.action }}
             </el-button>
           </li>
@@ -323,7 +433,7 @@ onActivated(() => {
         <div class="card-head">
           <div class="card-title">
             <h2>我的工作</h2>
-            <p class="card-sub">指派给你的、等你拍板的、正在跑的，都在这里。</p>
+            <p class="card-sub">指派给你的、等你拍板的、智能体正在跑的，都在这里。<template v-if="multiProject">（已汇总你加入的全部项目）</template></p>
           </div>
           <el-link type="primary" @click="goPath('/team/inbox')">全部通知</el-link>
         </div>
@@ -338,23 +448,50 @@ onActivated(() => {
             <b :class="{ warn: pendingDecisions }">{{ pendingDecisions }}</b><span>等我决策</span>
           </el-link>
           <el-link class="stat" @click="goPath('/team/sessions')">
-            <b>{{ runningTasks.length }}</b><span>进行中的任务</span>
+            <b>{{ activeTaskRows.length }}</b><span>进行中的任务</span>
           </el-link>
         </div>
         <ul v-if="myOpen.length" class="mini-list" data-testid="my-issues">
-          <li v-for="i in myOpen.slice(0, 6)" :key="String(i.id)">
+          <li v-for="i in myOpen" :key="`${i.projectId}:${i.id}`">
             <span class="mini-hash">#{{ i.identifier }}</span>
             <el-link type="primary" class="mini-title" :title="i.title" @click="openIssue(i)">{{ i.title }}</el-link>
-            <el-tag size="small" :type="STATUS_TAG[i.status] ?? 'info'">{{ statusText(i.status) }}</el-tag>
-            <el-tag size="small" :type="PRIO_TAG[i.priority] ?? 'info'" effect="plain">{{ PRIORITY[i.priority] ?? i.priority }}</el-tag>
+            <el-tag v-if="multiProject && i.projectName" size="small" effect="plain">{{ i.projectName }}</el-tag>
+            <el-tag size="small" :type="statusTagType(i.status)">{{ statusLabel(i.status) }}</el-tag>
+            <el-tag size="small" :type="priorityTagType(i.priority)" effect="plain">{{ priorityLabel(i.priority) }}</el-tag>
           </li>
         </ul>
         <p v-else class="empty-line">
           {{ project ? '没有指派给你的未完成 issue。' : '加入团队项目后，指派给你的 issue 会出现在这里。' }}
         </p>
+
+        <!-- 进行中的智能体任务：排队中的写清楚为什么还没开始，可以取消（P24） -->
+        <template v-if="activeTaskRows.length">
+          <p class="sub-title">智能体任务</p>
+          <ul class="task-list" data-testid="active-tasks">
+            <li v-for="t in activeTaskRows" :key="t.taskId" class="task-row">
+              <div class="task-head">
+                <el-tag size="small" :type="taskStatusTagType(t.status)">{{ taskStatusLabel(t.status) }}</el-tag>
+                <b class="task-agent">{{ agentName(t) }}</b>
+                <span v-if="t.stageLabel && t.stageLabel !== taskStatusLabel(t.status)" class="muted">阶段：{{ t.stageLabel }}</span>
+                <el-link v-if="taskIssue(t)" type="primary" class="task-issue" :title="taskIssue(t)?.title" @click="openTaskIssue(t)">
+                  {{ taskIssue(t)?.ref }}<template v-if="taskIssue(t)?.title"> {{ taskIssue(t)?.title }}</template>
+                </el-link>
+                <span class="spring" />
+                <span class="muted">{{ formatTime(t.createdAt) }}</span>
+                <el-button v-if="canCancelTask(t)" size="small" text type="danger" :loading="cancelling === t.taskId" @click="cancelTask(t)">取消</el-button>
+              </div>
+              <el-progress
+                v-if="taskProgress(t) !== null"
+                :percentage="taskProgress(t) ?? 0"
+                :stroke-width="6"
+              />
+              <p v-if="taskHint(t)" class="task-hint">{{ taskHint(t) }}</p>
+            </li>
+          </ul>
+        </template>
       </section>
 
-      <!-- 团队项目概况 -->
+      <!-- 团队项目概况（当前项目） -->
       <section v-if="project" class="card" data-testid="project-pulse">
         <div class="card-head">
           <div class="card-title">
@@ -430,6 +567,31 @@ onActivated(() => {
     </div>
 
     <TeamProjectCreateDialog ref="createRef" @created="onCreated" />
+
+    <!-- 申请建项目（普通成员）：管理员审批后才能建 -->
+    <el-dialog v-model="requestVisible" title="申请建项目" width="min(480px, 100vw - 32px)" :close-on-click-modal="false">
+      <el-alert type="info" :closable="false" show-icon class="mb" title="团队项目由管理员创建。写下项目名称和理由，管理员会在收件箱收到通知；通过后你会成为项目负责人。" />
+      <el-form label-position="top" @submit.prevent="submitRequest">
+        <el-form-item label="项目名称">
+          <el-input v-model="requestForm.name" placeholder="如：交易系统" maxlength="100" />
+        </el-form-item>
+        <el-form-item label="理由（为什么要建这个项目）">
+          <el-input v-model="requestForm.reason" type="textarea" :rows="3" placeholder="例如：网关小组 5 个人要用这个项目管 Issue 和文档" />
+        </el-form-item>
+      </el-form>
+      <div v-if="myPendingRequests.length" class="my-requests">
+        <p class="sub-title">你提交过、还在等审批的申请：</p>
+        <div v-for="r in myPendingRequests" :key="String(r.id)" class="request-row">
+          <b>{{ r.name }}</b>
+          <el-tag size="small" :type="projectRequestTagType(r.status)">{{ projectRequestStatusLabel(r.status) }}</el-tag>
+          <span class="muted">{{ formatTime(r.createdAt) }}</span>
+        </div>
+      </div>
+      <template #footer>
+        <el-button @click="requestVisible = false">取消</el-button>
+        <el-button type="primary" :loading="submittingRequest" :disabled="!requestForm.name.trim()" @click="submitRequest">提交申请</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -477,6 +639,7 @@ onActivated(() => {
   display: flex;
   align-items: center;
   gap: 8px;
+  flex-wrap: wrap;
 }
 
 .home-actions .el-button + .el-button {
@@ -699,6 +862,84 @@ onActivated(() => {
   margin: 12px 0 0;
   font-size: var(--fs-12);
   color: var(--color-text-muted);
+}
+
+/* ── 智能体任务 ── */
+.sub-title {
+  margin: 14px 0 6px;
+  font-size: var(--fs-12);
+  font-weight: 600;
+  color: var(--color-text-muted);
+}
+
+.task-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.task-row {
+  padding: 8px 10px;
+  margin-bottom: 6px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+}
+
+.task-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 4px;
+}
+
+.task-agent {
+  font-size: var(--fs-14);
+}
+
+.task-issue {
+  min-width: 0;
+  justify-content: flex-start;
+  font-size: var(--fs-12);
+}
+
+.task-issue :deep(.el-link__inner) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 260px;
+}
+
+.task-hint {
+  margin: 4px 0 0;
+  font-size: var(--fs-12);
+  line-height: 1.6;
+  color: var(--color-text-muted);
+}
+
+.spring {
+  flex: 1;
+}
+
+.muted {
+  font-size: 12px;
+  color: var(--color-text-muted);
+}
+
+.mb {
+  margin-bottom: 12px;
+}
+
+.my-requests {
+  margin-top: 4px;
+}
+
+.request-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 0;
+  border-top: 1px solid var(--color-border);
 }
 
 /* ── 状态分布条 ── */

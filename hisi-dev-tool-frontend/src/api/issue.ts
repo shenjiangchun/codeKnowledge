@@ -252,5 +252,21 @@ export const issueApi = {
 
   createLabel(projectId: string, name: string, color: string): Promise<TeamLabel> {
     return request.post(`/team/projects/${projectId}/issues/labels`, { name, color })
+  },
+
+  /**
+   * 认领（v7 试用 P12）：issue 还没有负责人时，项目成员把自己设为负责人。
+   * 已被别人认领时后端返回 409，界面按 message 提示。
+   */
+  claim(projectId: string, issueId: number | string): Promise<TeamIssue> {
+    return request.post(`/team/projects/${projectId}/issues/${issueId}/claim`)
+  },
+
+  /**
+   * 现在就交给智能体（v7 试用 P25）：不等唤醒规则，立即为这条 issue 创建一个智能体任务。
+   * agentId 用智能体列表接口返回的 id；instruction 是可选的一句话说明。
+   */
+  dispatch(projectId: string, issueId: number | string, payload: { agentId: string; instruction?: string }): Promise<{ taskId: string; status?: string }> {
+    return request.post(`/team/projects/${projectId}/issues/${issueId}/dispatch`, payload)
   }
 }

@@ -18,6 +18,7 @@ import { Loading } from '@element-plus/icons-vue'
 import { renderMarkdown } from '@/utils/markdown'
 import { getStatusReport, startPhase2V2Analysis } from '@/api/ram'
 import { useRamSession } from '@/composables/useRamSession'
+import { readFreshnessBanner, stripFreshnessPreamble } from './freshness'
 
 const route = useRoute()
 const router = useRouter()
@@ -52,7 +53,9 @@ const isFailed = computed(() => status.value === 'FAILED' || (report.value?.['su
 
 const markdownReport = computed(() => {
   const md = report.value?.['markdown_report']
-  return typeof md === 'string' && md.trim() ? md.trim() : null
+  const text = typeof md === 'string' && md.trim() ? md.trim() : null
+  // 后端把新鲜度结论也写在了正文第一行；页面上已经有提示条（旧报告没有 freshness、不显示提示条时正文照旧）
+  return text && freshnessBanner.value ? stripFreshnessPreamble(text) : text
 })
 
 const question = computed(() => {
@@ -83,6 +86,12 @@ const recommendations = computed(() => {
 })
 
 const canStartPhase2 = computed(() => isSuccess.value && markdownReport.value != null)
+
+/**
+ * 报告正文上方的「数据新鲜度」提示：这份报告读的图谱是哪次构建的、和代码当前提交对不对得上。
+ * 旧报告里没有 freshness，这时是 null，整块不显示。
+ */
+const freshnessBanner = computed(() => readFreshnessBanner(report.value))
 
 // Track processed seq for SSE event dedup
 let processedSeq = 0
@@ -296,7 +305,7 @@ async function onStartPhase2(): Promise<void> {
               {{ isSuccess ? '已完成' : isFailed ? '失败' : '运行中' }}
             </el-tag>
             <el-button
-              v-write
+             
               v-if="canStartPhase2"
               type="primary"
               size="small"
@@ -345,6 +354,42 @@ async function onStartPhase2(): Promise<void> {
 
       <!-- Success: show report -->
       <div v-else-if="report && isSuccess" class="report-container">
+        <!-- 数据新鲜度：图谱过期时是警告色，一致时是普通说明。只提示，不替使用者决定要不要重建图谱 -->
+        <el-alert
+          v-if="freshnessBanner"
+          class="freshness-banner"
+          :class="`is-${freshnessBanner.kind}`"
+          :type="freshnessBanner.kind === 'fresh' ? 'info' : 'warning'"
+          :closable="false"
+          show-icon
+          data-testid="freshness-banner"
+        >
+          <template #title>
+            <span class="freshness-title">{{ freshnessBanner.title }}</span>
+            <span v-if="freshnessBanner.summary" class="freshness-summary">{{ freshnessBanner.summary }}</span>
+          </template>
+          <div class="freshness-body">
+            <dl class="freshness-meta">
+              <dt>图谱构建时间</dt>
+              <dd>{{ freshnessBanner.graphTime || '未记录' }}<template v-if="freshnessBanner.graphBranch">（{{ freshnessBanner.graphBranch }}）</template></dd>
+              <dt>图谱对应的提交</dt>
+              <dd><code v-if="freshnessBanner.graphCommit">{{ freshnessBanner.graphCommit }}</code><template v-else>未记录</template></dd>
+              <dt>代码当前提交</dt>
+              <dd>
+                <code v-if="freshnessBanner.codeCommit">{{ freshnessBanner.codeCommit }}</code><template v-else>读不到</template>
+                <template v-if="freshnessBanner.codeCommitTime">（{{ freshnessBanner.codeCommitTime }}）</template>
+              </dd>
+            </dl>
+            <!-- 入口清单里属于「源码中已不存在的类」的那些已经被过滤掉：这里说明过滤了多少，免得用户以为入口就这么少 -->
+            <p v-if="freshnessBanner.filteredCount > 0" class="freshness-filtered" data-testid="freshness-filtered">
+              已过滤 {{ freshnessBanner.filteredCount }} 个所属类已不存在的入口<template v-if="freshnessBanner.filteredExamples.length">，例如：{{ freshnessBanner.filteredExamples.join('、') }}</template>
+            </p>
+            <p v-if="freshnessBanner.kind !== 'fresh'" class="freshness-note">
+              下面的入口和调用关系都来自这份图谱，涉及已经删除或已经改动的代码时，结论可能不准。
+            </p>
+          </div>
+        </el-alert>
+
         <div v-if="markdownReport" class="markdown-section">
           <div class="markdown-content" v-html="renderMarkdown(markdownReport)"></div>
         </div>
@@ -409,7 +454,7 @@ async function onStartPhase2(): Promise<void> {
     <el-dialog
       v-model="showPhase2Dialog"
       title="精确位置分析"
-      width="500px"
+      width="min(500px, 100vw - 32px)"
     >
       <el-form label-position="top">
         <el-form-item label="分析问题" required>
@@ -423,7 +468,7 @@ async function onStartPhase2(): Promise<void> {
       </el-form>
       <template #footer>
         <el-button @click="showPhase2Dialog = false">取消</el-button>
-        <el-button v-write type="primary" :loading="phase2Submitting" @click="onStartPhase2">
+        <el-button type="primary" :loading="phase2Submitting" @click="onStartPhase2">
           开始精确分析
         </el-button>
       </template>
@@ -435,6 +480,74 @@ async function onStartPhase2(): Promise<void> {
 .status-page {
   padding: 16px;
 }
+
+/* ── 数据新鲜度提示 ── */
+.freshness-banner {
+  margin-bottom: 16px;
+}
+
+.freshness-banner :deep(.el-alert__title) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+  line-height: 1.6;
+}
+
+.freshness-title {
+  flex: none;
+  font-weight: 600;
+}
+
+.freshness-summary {
+  font-weight: 400;
+}
+
+.freshness-body {
+  margin-top: 6px;
+  line-height: 1.7;
+}
+
+.freshness-meta {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 2px 12px;
+  margin: 0;
+}
+
+.freshness-meta dt {
+  opacity: 0.75;
+}
+
+.freshness-meta dd {
+  margin: 0;
+  min-width: 0;
+}
+
+.freshness-meta code {
+  font-family: var(--font-mono);
+  word-break: break-all;
+}
+
+.freshness-filtered,
+.freshness-note {
+  margin: 6px 0 0;
+}
+
+.freshness-note {
+  opacity: 0.8;
+}
+
+@media (max-width: 720px) {
+  .freshness-meta {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .freshness-meta dd {
+    margin-bottom: 4px;
+  }
+}
+
 .card-header {
   display: flex;
   align-items: center;

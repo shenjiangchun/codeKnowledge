@@ -54,7 +54,7 @@ const routes: RouteRecordRaw[] = [
     name: 'PromptConfig',
     component: () => import('@/views/prompt-config/PromptConfig.vue'),
     meta: {
-      title: '提示词配置'
+      title: '提示词'
     }
   },
   {
@@ -62,7 +62,7 @@ const routes: RouteRecordRaw[] = [
     name: 'Glossary',
     component: () => import('@/views/glossary/GlossaryView.vue'),
     meta: {
-      title: '术语管理'
+      title: '术语库'
     }
   },
   {
@@ -86,7 +86,7 @@ const routes: RouteRecordRaw[] = [
     name: 'KnowledgeGraph',
     component: () => import('@/views/knowledge-graph/KnowledgeGraphView.vue'),
     meta: {
-      title: '知识图谱分析',
+      title: '代码图谱',
       fullBleed: true
     }
   },
@@ -119,7 +119,7 @@ const routes: RouteRecordRaw[] = [
     name: 'KgSkillsKit',
     component: () => import('@/views/kg-skills-kit/KgSkillsKit.vue'),
     meta: {
-      title: 'KG Skills 套件'
+      title: 'KG 套件'
     }
   },
   {
@@ -138,14 +138,15 @@ const routes: RouteRecordRaw[] = [
     path: '/ram/new',
     name: 'RamInput',
     component: () => import('@/views/ram/InputPage.vue'),
-    // v6.0 team-platform：只有写操作的页面（发起分析）仅管理员可进，入口按钮也按角色隐藏
-    meta: { title: '新建需求分析', requiresAdmin: true }
+    // v7 拍板①（2026-12-17）：发起分析 = 管理员/负责人/成员均可（后端 AdminOnlyInterceptor 已放行 POST /api/ram/**）；
+    // 此处不再挂 requiresAdmin——具体数据归属由控制器按项目裁决
+    meta: { title: '新建需求分析' }
   },
   {
     path: '/ram/status/new',
     name: 'RamStatusInput',
     component: () => import('@/views/ram/StatusInputPage.vue'),
-    meta: { title: '新建项目现状分析', requiresAdmin: true }
+    meta: { title: '新建项目现状分析' }
   },
   {
     path: '/ram/draft/:sid',
@@ -175,13 +176,13 @@ const routes: RouteRecordRaw[] = [
     path: '/ram/chat',
     name: 'RamChat',
     component: () => import('@/views/ram/RamChatView.vue'),
-    meta: { title: 'Agent 会话' }
+    meta: { title: '会话' }
   },
   {
     path: '/ram/chat/:sid',
     name: 'RamChatSession',
     component: () => import('@/views/ram/RamChatView.vue'),
-    meta: { title: 'Agent 会话' }
+    meta: { title: '会话' }
   },
   {
     path: '/merge-analysis',
@@ -193,7 +194,7 @@ const routes: RouteRecordRaw[] = [
     path: '/merge-analysis/new',
     name: 'MergeAnalysisInput',
     component: () => import('@/views/merge-analysis/InputPage.vue'),
-    meta: { title: '新建合入分析', requiresAdmin: true }
+    meta: { title: '新建合入分析' }
   },
   {
     path: '/merge-analysis/diff',
@@ -293,7 +294,7 @@ const routes: RouteRecordRaw[] = [
     path: '/team/sessions',
     name: 'Sessions',
     component: () => import('@/views/team/SessionsView.vue'),
-    meta: { title: '任务会话' }
+    meta: { title: '任务' }
   },
   {
     // 用量看板（v7.0 M2.4/M4.3 补齐）：summary + 按天趋势
@@ -321,7 +322,7 @@ const routes: RouteRecordRaw[] = [
     path: '/team/skills',
     name: 'TeamSkills',
     component: () => import('@/views/team/SkillsView.vue'),
-    meta: { title: '技能库' }
+    meta: { title: '团队技能库' }
   },
   {
     // 小队（v7.0 M5.3 补齐）
@@ -342,7 +343,7 @@ const routes: RouteRecordRaw[] = [
     path: '/team/seats',
     name: 'Seats',
     component: () => import('@/views/team/SeatsView.vue'),
-    meta: { title: '席位' }
+    meta: { title: '席位配额' }
   },
   {
     // 多工作区（v7.0 M5.8 补齐）
@@ -357,6 +358,13 @@ const routes: RouteRecordRaw[] = [
     name: 'Webhooks',
     component: () => import('@/views/team/WebhookView.vue'),
     meta: { title: 'Webhook' }
+  },
+  {
+    // 兜底 404：必须是最后一条。没登记的地址以前是一片空白，现在给出说明和「回到首页」
+    path: '/:pathMatch(.*)*',
+    name: 'NotFound',
+    component: () => import('@/views/NotFoundView.vue'),
+    meta: { title: '页面不存在' }
   },
 ]
 

@@ -22,7 +22,7 @@ import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { useAppStore } from '@/stores/app'
 import { startStatusAnalysis } from '@/api/ram'
-import { projectApi } from '@/api/project'
+import { emptyProjectCandidatesHint, projectApi } from '@/api/project'
 import { listRemoteProjects } from '@/api/remote-project'
 import { projectGroupApi, type ProjectGroup } from '@/api/projectGroup'
 import type { GitRepositoryInfo } from '@/types/callchain'
@@ -268,8 +268,9 @@ async function onSubmit(): Promise<void> {
             <el-icon :size="14"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="14" height="14"><path fill="currentColor" d="M512 64a448 448 0 1 1 0 896 448 448 0 0 1 0-896m-55.808 536.384-99.52-99.584a38.4 38.4 0 1 0-54.336 54.336l126.72 126.72a38.272 38.272 0 0 0 54.336 0l262.4-262.464a38.4 38.4 0 1 0-54.336-54.336z"/></svg></el-icon>
             <span>已选 {{ projectPaths.length }} 个项目</span>
           </div>
-          <div v-if="projects.length === 0 && groups.length === 0 && !loadingProjects" class="empty-hint">
-            未扫描到 Git 仓库，可点击「更多选择方式」手动输入路径，或在「分析项目」中克隆/添加项目。
+          <!-- 候选为空：说清楚原因、该找谁 -->
+          <div v-if="projects.length === 0 && groups.length === 0 && !loadingProjects" class="empty-hint" data-testid="project-candidates-empty">
+            {{ emptyProjectCandidatesHint({ canManualPath: true }) }}
           </div>
 
           <!-- R-14: Advanced options collapsed by default -->

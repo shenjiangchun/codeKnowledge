@@ -18,10 +18,12 @@ import {
   confirmRamNode,
   getRamSession,
   getRamSessionEvents,
+  parseHitlGate,
   ramStreamUrl,
   resumeRamSession,
   startRamSession,
-  submitRamClarify
+  submitRamClarify,
+  type RamHitlGate,
 } from '@/api/ram'
 import { mintSseTicket, ticketPathOf, withTicket } from '@/api/sse-ticket'
 import type { ClarifySchema, HitlSchema, RamCostSnapshot, RamEvent, RamStatus } from '@/types/ram'
@@ -33,6 +35,11 @@ export interface UseRamSessionReturn {
   cost: ComputedRef<RamCostSnapshot>
   clarifyQuestions: Ref<ClarifySchema | null>
   hitlSchema: Ref<HitlSchema | null>
+  /**
+   * 挂着的人工门的摘要（2026-12-15）：普通节点确认只有 nodeName；
+   * kind === 'verify_rework' 的是末尾校验没过的校验门，带 blockers / attempt，页面要单独做一张卡。
+   */
+  hitlGate: Ref<RamHitlGate | null>
   start: (rawInput: string, projectPath: string) => Promise<string>
   submitClarify: (answers: Record<string, unknown>) => Promise<void>
   submitConfirm: (
@@ -63,6 +70,7 @@ export function useRamSession(): UseRamSessionReturn {
   const status: Ref<RamStatus> = ref('idle')
   const clarifyQuestions: Ref<ClarifySchema | null> = ref(null)
   const hitlSchema: Ref<HitlSchema | null> = ref(null)
+  const hitlGate: Ref<RamHitlGate | null> = ref(null)
   const tokens = ref(0)
   const usd = ref(0)
   // Highest seq we have already processed. Survives stream re-opens (clarify /
@@ -155,6 +163,8 @@ export function useRamSession(): UseRamSessionReturn {
           nodeName: typeof payload['nodeName'] === 'string' ? (payload['nodeName'] as string) : '',
           output: (payload['output'] ?? {}) as Record<string, unknown>
         }
+        // 校验门（kind = verify_rework）比普通节点确认多带阻塞项和第几次校验
+        hitlGate.value = parseHitlGate(payload)
         status.value = 'confirm'
         dbg('status -> confirm', hitlSchema.value)
         tearDown()
@@ -231,6 +241,7 @@ export function useRamSession(): UseRamSessionReturn {
     events.value = []
     clarifyQuestions.value = null
     hitlSchema.value = null
+    hitlGate.value = null
     tokens.value = 0
     usd.value = 0
     lastSeq.value = 0
@@ -280,6 +291,7 @@ export function useRamSession(): UseRamSessionReturn {
       editedOutput
     })
     hitlSchema.value = null
+    hitlGate.value = null
     status.value = 'running'
     await openStream(sessionId.value)
   }
@@ -317,6 +329,7 @@ export function useRamSession(): UseRamSessionReturn {
     events.value = []
     clarifyQuestions.value = null
     hitlSchema.value = null
+    hitlGate.value = null
     tokens.value = 0
     usd.value = 0
     lastSeq.value = 0
@@ -338,6 +351,10 @@ export function useRamSession(): UseRamSessionReturn {
           status.value = 'error'
         } else if (s === 'ABORTED') {
           status.value = 'aborted'
+        }
+        // 还挂着的人工门：以会话信息为准（带 kind / blockers / attempt，校验门靠它认出来）
+        if (sessionInfo.hitlPending && sessionInfo.hitlGate) {
+          hitlGate.value = sessionInfo.hitlGate
         }
       }
 
@@ -374,6 +391,7 @@ export function useRamSession(): UseRamSessionReturn {
               nodeName: typeof payload['nodeName'] === 'string' ? (payload['nodeName'] as string) : '',
               output: (payload['output'] ?? {}) as Record<string, unknown>
             }
+            if (!hitlGate.value) hitlGate.value = parseHitlGate(payload)
           }
           // Terminal events take precedence — break early
           if (ev.type === 'RUN_COMPLETED') { break }
@@ -431,6 +449,7 @@ export function useRamSession(): UseRamSessionReturn {
     cost,
     clarifyQuestions,
     hitlSchema,
+    hitlGate,
     start,
     submitClarify,
     submitConfirm,

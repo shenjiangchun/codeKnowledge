@@ -21,7 +21,6 @@
           </div>
         </div>
       </div>
-
       <el-table
         v-loading="remoteLoading"
         :data="remoteEdges"
@@ -61,39 +60,54 @@
       </el-table>
     </el-card>
 
-    <!-- Statistics Cards -->
-    <el-row :gutter="16" class="stats-row">
-      <el-col :span="4">
-        <el-card shadow="hover">
-          <el-statistic title="总桥接数" :value="stats.totalBridges" />
-        </el-card>
-      </el-col>
-      <el-col :span="4">
-        <el-card shadow="hover">
-          <el-statistic title="Feign 调用" :value="stats.feignCount" />
-        </el-card>
-      </el-col>
-      <el-col :span="4">
-        <el-card shadow="hover">
-          <el-statistic title="HTTP 调用" :value="stats.httpCount" />
-        </el-card>
-      </el-col>
-      <el-col :span="4">
-        <el-card shadow="hover">
-          <el-statistic title="MQ 消息" :value="stats.mqCount" />
-        </el-card>
-      </el-col>
-      <el-col :span="4">
-        <el-card shadow="hover">
-          <el-statistic title="Mapper" :value="stats.mapperCount" />
-        </el-card>
-      </el-col>
-      <el-col :span="4">
-        <el-card shadow="hover">
-          <el-statistic title="JPA" :value="stats.jpaCount" />
-        </el-card>
-      </el-col>
-    </el-row>
+    <!--
+      桥接统计：项目内部的 CALLS 边里带 bridgeType 的那部分（Feign / HTTP / MQ / Mapper / JPA / AOP），
+      和上面「跨服务调用」表（CALLS_REMOTE，打到别的微服务的出站调用）是两批不同的数据。
+      以前两组数放在同一个页签里又不说明，容易被当成「统计写 0、下面却列着 70 行」。
+    -->
+    <el-card shadow="never" class="section-card stats-card">
+      <template #header>
+        <div class="table-header">
+          <div>
+            <span>项目内的桥接调用</span>
+            <span class="section-hint">当前项目内部经由 Feign / HTTP / MQ / Mapper / JPA / AOP 的调用；和上面的跨服务调用不是同一批数据</span>
+          </div>
+        </div>
+      </template>
+      <el-row :gutter="16" class="stats-row">
+        <el-col :span="4">
+          <el-card shadow="hover">
+            <el-statistic title="总桥接数" :value="stats.totalBridges" />
+          </el-card>
+        </el-col>
+        <el-col :span="4">
+          <el-card shadow="hover">
+            <el-statistic title="Feign 调用" :value="stats.feignCount" />
+          </el-card>
+        </el-col>
+        <el-col :span="4">
+          <el-card shadow="hover">
+            <el-statistic title="HTTP 调用" :value="stats.httpCount" />
+          </el-card>
+        </el-col>
+        <el-col :span="4">
+          <el-card shadow="hover">
+            <el-statistic title="MQ 消息" :value="stats.mqCount" />
+          </el-card>
+        </el-col>
+        <el-col :span="4">
+          <el-card shadow="hover">
+            <el-statistic title="Mapper" :value="stats.mapperCount" />
+          </el-card>
+        </el-col>
+        <el-col :span="4">
+          <el-card shadow="hover">
+            <el-statistic title="JPA" :value="stats.jpaCount" />
+          </el-card>
+        </el-col>
+      </el-row>
+      <el-alert v-if="statsMismatch" type="warning" :closable="false" show-icon :title="statsMismatch" />
+    </el-card>
 
     <!-- External Service Calls -->
     <el-card v-if="externalServices.length > 0" class="section-card">
@@ -131,11 +145,11 @@
       </div>
     </el-card>
 
-    <!-- Bridge Relationships Table -->
+    <!-- Bridge Relationships Table：和上面的桥接统计是同一个口径（按类型逐个取，再合并） -->
     <el-card class="section-card">
       <template #header>
         <div class="table-header">
-          <span>桥接关系列表</span>
+          <span>桥接关系列表（{{ filteredBridges.length }} 行）</span>
           <el-select
             v-model="filterType"
             placeholder="按类型筛选"
@@ -212,6 +226,7 @@
 import { ref, computed, watch, onMounted } from 'vue'
 import { ElMessage } from 'element-plus'
 import { knowledgeGraphApi, type BridgeStats, type CrossServiceEdge } from '@/api/knowledgeGraph'
+import { bridgeStatsMismatch, protocolConfidenceCards } from '../utils/crossServiceStats'
 
 interface Props {
   projectPath: string
@@ -223,12 +238,12 @@ const props = defineProps<Props>()
 // ── 跨服务弱依赖边（CALLS_REMOTE） ──
 
 const remoteEdges = ref<CrossServiceEdge[]>([])
-const remoteStats = ref<Array<{ protocol: string; confidence: string; count: number }>>([])
 const remoteLoading = ref(false)
 const relinking = ref(false)
 
+/** 协议 × 置信度卡片：直接在下面表格用的那批边上数，和表格永远同一口径（P38） */
 const remoteStatCards = computed(() =>
-  remoteStats.value.map(s => ({ ...s, label: `${s.protocol}-${s.confidence}` })),
+  protocolConfidenceCards(remoteEdges.value).map(s => ({ ...s, label: `${s.protocol}-${s.confidence}` })),
 )
 
 function confidenceTagType(confidence: string | undefined): 'success' | 'primary' | 'warning' | 'info' {
@@ -249,12 +264,9 @@ function dirName(path: string | undefined): string {
 async function loadRemoteEdges(): Promise<void> {
   remoteLoading.value = true
   try {
-    const [edges, stats] = await Promise.all([
-      knowledgeGraphApi.getCrossServiceEdges(props.projectPaths ?? []),
-      knowledgeGraphApi.getCrossServiceStats(),
-    ])
+    // 只取边明细：卡片从这批边里数出来（以前另调一个全局统计接口，不按项目过滤，和表格口径不一致）
+    const edges = await knowledgeGraphApi.getCrossServiceEdges(props.projectPaths ?? [])
     remoteEdges.value = (edges ?? []) as unknown as CrossServiceEdge[]
-    remoteStats.value = (stats ?? []) as unknown as Array<{ protocol: string; confidence: string; count: number }>
   } catch (error) {
     console.error('[CrossServiceBridge] Failed to load cross-service edges:', error)
   } finally {
@@ -274,7 +286,7 @@ async function relinkNow(): Promise<void> {
     await loadRemoteEdges()
   } catch (error) {
     console.error('[CrossServiceBridge] relink failed:', error)
-    ElMessage.error('重算失败')
+    ElMessage.error(error instanceof Error && error.message ? error.message : '重算失败')
   } finally {
     relinking.value = false
   }
@@ -319,6 +331,9 @@ const filteredBridges = computed(() => {
   if (!filterType.value) return bridges.value
   return bridges.value.filter(b => b.bridgeType === filterType.value)
 })
+
+/** 统计卡片和桥接列表按理总是相等（后端同一个查询条件）；不相等就提示一句，不让人猜哪个是真的（加载途中不提示） */
+const statsMismatch = computed(() => (loading.value ? '' : bridgeStatsMismatch(stats.value, bridges.value.length)))
 
 function getBridgeTagType(type: string): 'primary' | 'success' | 'warning' | 'danger' | 'info' {
   const map: Record<string, 'primary' | 'success' | 'warning' | 'danger' | 'info'> = {
@@ -474,7 +489,11 @@ onMounted(() => {
 }
 
 .stats-row {
-  margin-bottom: 16px;
+  margin-bottom: 12px;
+}
+
+.stats-card :deep(.el-card__body) {
+  padding-top: 12px;
 }
 
 .stats-row :deep(.el-card) {

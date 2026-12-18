@@ -6,6 +6,18 @@ export interface FileDiff {
   patch: string
 }
 
+/** 合并冲突结论：试合并一次看有没有文本冲突；判定不了（不是 Git 仓库、分支找不到等）如实写原因 */
+export interface MergeConflict {
+  /** NONE 无冲突 / CONFLICT 有冲突 / UNKNOWN 无法判定 */
+  status: 'NONE' | 'CONFLICT' | 'UNKNOWN'
+  conflictCount: number
+  conflictFiles: string[]
+  /** 只有 UNKNOWN 才有 */
+  reason?: string
+  /** 给人看的一句话结论 */
+  summary?: string
+}
+
 export interface DiffResult {
   sourceBranch: string
   targetBranch: string
@@ -13,6 +25,8 @@ export interface DiffResult {
   totalAdditions: number
   totalDeletions: number
   files: FileDiff[]
+  /** 旧会话没有这个字段 */
+  mergeConflict?: MergeConflict | null
 }
 
 export interface AffectedEntryPoint {
@@ -51,6 +65,23 @@ export interface ImpactResult {
   affectedServices?: string[]
   /** 受影响的 HTTP 入口被哪些前端调用点调用（跨层边 CALLS_BACKEND 带出） */
   affectedFrontendCallers?: FrontendCaller[]
+  // ── 以下为后补的字段：旧会话的事件里没有，读回来是 undefined / null ──
+  /** 合并冲突结论（取自 diff 结果） */
+  mergeConflict?: MergeConflict | null
+  /** 将被移除的接口：所属的类被这次合并删掉了，合并后不复存在，不需要为它们做回归 */
+  removedEntryPoints?: AffectedEntryPoint[] | null
+  removedEntryCount?: number
+  /** 给人看的一句说明：这些接口合并后不复存在，不需要为它们做回归 */
+  removedEntryNote?: string | null
+  /** 图谱构建于某时 / 某提交 → 代码当前提交；一行文字 */
+  freshnessSummary?: string | null
+  /** 受影响入口里，所属的类在当前源码里已经不存在、被过滤掉的个数 */
+  staleEntryPointsFiltered?: number
+  /** 被过滤掉的过期入口举例（类.方法 + 动词 路径） */
+  staleEntryPointExamples?: string[] | null
+  staleClassExamples?: string[] | null
+  /** 报告开头的几行（后端拼好的）：数据新鲜度、合并冲突结论、将被移除的接口、已过滤的过期入口 */
+  reportHeader?: string[] | null
 }
 
 /** 受影响的前端调用点（跨层边 CALLS_BACKEND 带出）。 */
@@ -101,6 +132,20 @@ export interface TestScopeResult {
   crossServiceEntryCount?: number
   /** 模型没覆盖、按冒烟用例兜底的入口数 */
   degradedEntryCount?: number
+  // ── 回归建议按主题归并（后补的字段，旧会话里没有）──
+  /** 归并成功后的分组：regressionSuggestions 是这些组平铺开来的清单。归并没做或没成功时为空，按平铺清单显示 */
+  suggestionTopics?: SuggestionTopic[] | null
+  /** 归并之前的建议清单；归并没做时为 null */
+  suggestionsBeforeConsolidation?: string[] | null
+  suggestionsConsolidated?: boolean
+  /** 一句说明：已由模型按主题归并：N 条 → M 条；没做成时写原因 */
+  suggestionConsolidationNote?: string | null
+}
+
+/** 回归建议的一个主题 */
+export interface SuggestionTopic {
+  topic: string
+  suggestions: string[]
 }
 
 export interface MergeAnalysisEvent {

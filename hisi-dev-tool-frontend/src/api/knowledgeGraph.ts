@@ -371,6 +371,8 @@ export interface CallChainGraphData {
   /** 图里出现过的微服务 */
   services?: string[]
   remoteEdgeCount?: number
+  /** 图太大被预算截断：提示调小深度或换个起点 */
+  truncated?: boolean
 }
 
 /** 一条跨服务弱依赖边（/cross-service/edges） */

@@ -155,7 +155,7 @@ onMounted(async () => {
 
       <div class="action-bar">
         <el-button @click="handleBack">上一步</el-button>
-        <el-button v-write type="primary" :loading="starting" @click="handleStartAnalysis">
+        <el-button type="primary" :loading="starting" @click="handleStartAnalysis">
           开始分析
         </el-button>
       </div>

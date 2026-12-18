@@ -81,3 +81,24 @@ export interface ConfirmResponse {
   readonly accepted: boolean
   readonly nextSeq: number
 }
+
+/**
+ * 项目现状报告里的「图谱新鲜度」：报告读的图谱是哪次构建的、对应哪个提交，和代码当前提交对不对得上。
+ * 报告里没有这个字段的（旧报告）不显示提示。字段都是后端 ProjectOverviewNode 给的原样数据。
+ */
+export interface GraphFreshness {
+  /** 一两句中文结论，页面上原样展示 */
+  readonly summary?: string | null
+  readonly graph_commit?: string | null
+  readonly graph_branch?: string | null
+  /** 图谱构建时间（ISO 格式）；图谱没记录时为 null */
+  readonly graph_generated_at?: string | null
+  readonly code_commit?: string | null
+  /** 代码当前提交的时间（后端已经格式化好） */
+  readonly code_commit_time?: string | null
+  /** 图谱里有几个类在源码里已经不存在 */
+  readonly stale_classes?: number | null
+  readonly stale_examples?: readonly string[] | null
+  /** 源码扫描适不适用（不是 Java / Kotlin 仓库时不适用，判断不了类是否还存在） */
+  readonly source_scan_applicable?: boolean | null
+}

@@ -22,45 +22,49 @@ const activeIndex = ref(0)
 
 interface PaletteEntry {
   title: string
-  /** 说明：跳转类是路径，动作类是一句话 */
+  /** 右侧的灰字：跳转类是路径，动作类是一句话 */
   hint: string
   to: string
   group: string
-  /** 额外可搜索的词（别名 / 说明） */
+  /** 悬停提示：这个页面 / 动作是干什么的（一句话说明） */
+  desc?: string
+  /** 额外可搜索的词（别名 / 说明）；只用来匹配，不展示 */
   keywords?: string
 }
 
 /** 「新建」类动作：带 ?new=1 深链，目标页落地即打开新建对话框 */
 const actionEntries = computed<PaletteEntry[]>(() => {
   const actions: PaletteEntry[] = [
-    { title: '新建 Issue', hint: '团队任务 / 技术债', to: '/team/issues?new=1', group: '新建', keywords: 'issue 任务 工单 task' },
+    { title: '新建 Issue', hint: '提一个缺陷、需求或技术债', to: '/team/issues?new=1', group: '新建', keywords: 'issue 工单 task 缺陷 需求' },
     { title: '新建协作文档', hint: '团队共享文档', to: '/team/docs?new=1', group: '新建', keywords: 'doc 文档' },
     { title: '新建小队', hint: '项目内的成员分组', to: '/team/squads?new=1', group: '新建', keywords: 'squad 小队' },
-    { title: '新建智能体', hint: 'agent 配置', to: '/team/agents?new=1', group: '新建', keywords: 'agent 智能体' },
+    { title: '新建智能体', hint: '配置一个智能体', to: '/team/agents?new=1', group: '新建', keywords: 'agent 智能体' },
   ]
   if (authStore.isAdmin) {
     actions.push(
-      { title: '新建团队项目', hint: '团队项目注册', to: '/admin/projects?new=1', group: '新建', keywords: 'project 项目' },
-      { title: '邀请成员', hint: '建账号 / 发邀请链接', to: '/admin/users?new=1', group: '新建', keywords: '用户 user 成员 邀请' },
+      { title: '新建团队项目', hint: '注册一个团队项目', to: '/admin/projects?new=1', group: '新建', keywords: 'project 项目' },
+      { title: '邀请成员', hint: '建账号、发邀请链接', to: '/admin/users?new=1', group: '新建', keywords: '用户 user 成员 邀请' },
       { title: '新建需求分析', hint: '需求影响分析', to: '/ram/new', group: '新建', keywords: 'ram 需求' },
       { title: '新建项目现状分析', hint: '项目现状梳理', to: '/ram/status/new', group: '新建', keywords: 'ram status 现状' },
       { title: '新建合入分析', hint: '合入影响面', to: '/merge-analysis/new', group: '新建', keywords: 'merge 合入' },
     )
   }
-  actions.push({ title: '日志检索', hint: '诊断报告', to: '/log-analysis', group: '新建', keywords: 'log 日志 诊断' })
   return actions
 })
 
 const navEntries = computed<PaletteEntry[]>(() => {
   const out: PaletteEntry[] = [{
-    title: HOME_ITEM.title, hint: HOME_ITEM.index, to: HOME_ITEM.index, group: '首页', keywords: HOME_ITEM.hint,
+    title: HOME_ITEM.title, hint: HOME_ITEM.index, to: HOME_ITEM.index, group: '首页', desc: HOME_ITEM.hint,
   }]
   for (const g of NAV_GROUPS) {
     if (g.adminOnly && !authStore.isAdmin) continue
     for (const item of g.items) {
       // 仅管理员的页面对成员不出现在面板里
       if (item.adminOnly && !authStore.isAdmin) continue
-      out.push({ title: item.title, hint: item.index, to: item.index, group: g.label, keywords: `${item.hint} ${g.label}` })
+      out.push({
+        title: item.title, hint: item.index, to: item.index, group: g.label, desc: item.hint,
+        keywords: `${item.hint} ${g.label}${item.aliases ? ' ' + item.aliases : ''}`,
+      })
     }
   }
   return out
@@ -76,9 +80,13 @@ const filtered = computed(() => {
     seen.add(e.to)
     all.push(e)
   }
-  const q = query.value.trim().toLowerCase()
-  if (!q) return all
-  return all.filter(e => (e.title + ' ' + e.hint + ' ' + (e.keywords ?? '')).toLowerCase().includes(q))
+  // 空格分开的几个词都要命中（「Agent 会话」「知识图谱 分析」这样照旧名字找也找得到）
+  const tokens = query.value.trim().toLowerCase().split(/\s+/).filter(Boolean)
+  if (!tokens.length) return all
+  return all.filter((e) => {
+    const hay = (e.title + ' ' + e.hint + ' ' + (e.desc ?? '') + ' ' + (e.keywords ?? '')).toLowerCase()
+    return tokens.every(t => hay.includes(t))
+  })
 })
 
 /** 无关键字时按分组分段展示（每段第一项前插一个组头） */
@@ -98,22 +106,38 @@ const grouped = computed<PaletteRow[]>(() => {
 })
 
 const inputRef = ref<HTMLInputElement | null>(null)
+const listRef = ref<HTMLElement | null>(null)
 
-watch(
-  () => props.modelValue,
-  async (open) => {
-    if (open) {
-      query.value = ''
-      activeIndex.value = 0
-      await nextTick()
-      inputRef.value?.focus()
-    }
-  },
-)
+// ── 高亮归谁管：鼠标真的挪动了才按指针所在的项高亮；键盘按过之后以键盘为准 ──
+// 不能用 mouseenter：列表重排（输入关键字）或滚动（↑↓ 把选中项滚进可视区）时指针没动，
+// 底下却换了一项，照样触发 mouseenter，高亮就被「停在那儿的鼠标」抢走。
+const MOUSE_TAKEOVER_PX = 4
+/** 最近一次看到的指针位置（面板打开期间） */
+let pointer: { x: number; y: number } | null = null
+/** 上一次「归属权」变更（鼠标接管、按了方向键、面板刚打开）时的指针位置：离它够远才算真移动 */
+let anchor: { x: number; y: number } | null = null
 
-watch(filtered, () => {
-  if (activeIndex.value >= filtered.value.length) activeIndex.value = 0
-})
+function resetPointer() {
+  pointer = null
+  anchor = null
+}
+
+function onListMousemove(e: MouseEvent) {
+  const x = e.clientX
+  const y = e.clientY
+  // 第一次只记位置：面板刚弹出来时指针底下换了一项，不算移动
+  if (!pointer) {
+    pointer = { x, y }
+    anchor = { x, y }
+    return
+  }
+  pointer = { x, y }
+  if (anchor && Math.abs(x - anchor.x) < MOUSE_TAKEOVER_PX && Math.abs(y - anchor.y) < MOUSE_TAKEOVER_PX) return
+  // 真的挪动了：从这里重新量（慢速挪动累计够了同样算）
+  anchor = { x, y }
+  const item = (e.target as HTMLElement | null)?.closest?.<HTMLElement>('.palette-item')
+  if (item) activeIndex.value = Number(item.dataset.index)
+}
 
 function close() {
   emit('update:modelValue', false)
@@ -131,22 +155,50 @@ function go(entry: PaletteEntry) {
   router.push(entry.to)
 }
 
+/** 键盘把选中项挪走后，让它留在可视区里 */
+async function revealActive() {
+  await nextTick()
+  const el = listRef.value?.querySelector<HTMLElement>('.palette-item.active')
+  // happy-dom 等环境没有 scrollIntoView：没有就跳过（只是不滚动，不影响选中）
+  if (typeof el?.scrollIntoView === 'function') el.scrollIntoView({ block: 'nearest' })
+}
+
 function onKeydown(e: KeyboardEvent) {
   if (e.key === 'Escape') {
     e.preventDefault()
     close()
-  } else if (e.key === 'ArrowDown') {
+  } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
     e.preventDefault()
-    activeIndex.value = Math.min(activeIndex.value + 1, filtered.value.length - 1)
-  } else if (e.key === 'ArrowUp') {
-    e.preventDefault()
-    activeIndex.value = Math.max(activeIndex.value - 1, 0)
+    // 一按键盘就以键盘为准：之后鼠标要从它现在的位置真的挪开才重新接管
+    anchor = pointer ? { ...pointer } : null
+    const step = e.key === 'ArrowDown' ? 1 : -1
+    const next = Math.min(Math.max(activeIndex.value + step, 0), filtered.value.length - 1)
+    if (next === activeIndex.value) return // 已经到头：选中项没动，不用滚
+    activeIndex.value = next
+    revealActive()
   } else if (e.key === 'Enter') {
     e.preventDefault()
     const entry = filtered.value[activeIndex.value]
     if (entry) go(entry)
   }
 }
+
+watch(
+  () => props.modelValue,
+  async (open) => {
+    if (open) {
+      query.value = ''
+      activeIndex.value = 0
+      resetPointer()
+      await nextTick()
+      inputRef.value?.focus()
+    }
+  },
+)
+
+watch(filtered, () => {
+  if (activeIndex.value >= filtered.value.length) activeIndex.value = 0
+})
 </script>
 
 <template>
@@ -167,7 +219,7 @@ function onKeydown(e: KeyboardEvent) {
           />
           <kbd>Esc</kbd>
         </div>
-        <div class="palette-list" role="listbox">
+        <div ref="listRef" class="palette-list" role="listbox" @mousemove="onListMousemove">
           <template v-for="row in grouped" :key="row.kind === 'head' ? 'h:' + row.label : 'i:' + row.entry.to">
             <div v-if="row.kind === 'head'" class="palette-head">{{ row.label }}</div>
             <button
@@ -175,15 +227,17 @@ function onKeydown(e: KeyboardEvent) {
               class="palette-item"
               :class="{ active: row.index === activeIndex }"
               type="button"
-              :title="row.entry.keywords"
-              @mouseenter="activeIndex = row.index"
+              role="option"
+              :aria-selected="row.index === activeIndex"
+              :data-index="row.index"
+              :title="row.entry.desc ?? row.entry.hint"
               @click="go(row.entry)"
             >
               <span class="palette-title">{{ row.entry.title }}</span>
               <span class="palette-hint">{{ row.entry.hint }}</span>
             </button>
           </template>
-          <div v-if="filtered.length === 0" class="palette-empty">无匹配结果</div>
+          <div v-if="filtered.length === 0" class="palette-empty">没有匹配的页面或功能</div>
         </div>
       </div>
     </div>

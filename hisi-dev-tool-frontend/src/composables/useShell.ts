@@ -1,4 +1,4 @@
-import { onActivated, onMounted, ref, watch, type Ref } from 'vue'
+import { onActivated, onDeactivated, onMounted, ref, watch, type Ref } from 'vue'
 
 /**
  * 外壳共享状态：导航轨手动收起（≤1024px 时自动收成图标轨）。
@@ -72,6 +72,9 @@ export function useShell() {
  * 页面侧消费「落地即新建」请求：挂载或从缓存回到前台时，若是冲本页来的就打开新建对话框。
  * - when：就绪条件（如团队项目清单加载完）。没就绪时请求先留着，就绪后再取。
  * - allowed：当前用户能不能建；不能时请求同样被取走（不残留），并调 denied 说明原因。
+ *
+ * 人已经在本页时也要管用（Ctrl+K →「新建 Issue」时人就在 Issues 页）：这时路由不变，
+ * 不会有挂载 / 回到前台事件，所以同时盯着请求本身——它一出现、而本页在前台，就接住。
  */
 export function useCreateHandoff(
   path: string,
@@ -79,6 +82,9 @@ export function useCreateHandoff(
   opts: { when?: Ref<boolean>; allowed?: () => boolean; denied?: () => void } = {},
 ) {
   const { pendingCreate } = useShell()
+  // 被 keep-alive 缓存时在后台：后台的页面不接请求（等它回到前台再接）
+  let active = true
+
   const tryConsume = () => {
     if (pendingCreate.value !== path) return
     if (opts.when && !opts.when.value) return
@@ -89,7 +95,21 @@ export function useCreateHandoff(
       opts.denied?.()
     }
   }
-  onMounted(tryConsume)
-  onActivated(tryConsume)
-  if (opts.when) watch(opts.when, tryConsume)
+  onMounted(() => {
+    active = true
+    tryConsume()
+  })
+  watch(pendingCreate, () => {
+    if (active) tryConsume()
+  })
+  onActivated(() => {
+    active = true
+    tryConsume()
+  })
+  onDeactivated(() => {
+    active = false
+  })
+  if (opts.when) watch(opts.when, () => {
+    if (active) tryConsume()
+  })
 }

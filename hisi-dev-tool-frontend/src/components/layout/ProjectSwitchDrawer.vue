@@ -1,28 +1,56 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import { Loading, Refresh } from '@element-plus/icons-vue'
 import { useAppStore } from '@/stores/app'
-import { projectApi } from '@/api/project'
-import { listRemoteProjects } from '@/api/remote-project'
-import { projectNameGroupApi, type ProjectNameGroup } from '@/api/projectNameGroup'
-import type { RemoteProject } from '@/types/remote-project'
+import { formatEpoch } from '@/utils/formatEpoch'
+import type { ProjectNameGroup } from '@/api/projectNameGroup'
+import { projectScanCache as scan, type Proj } from './projectScanCache'
 
 /**
  * 项目切换抽屉（V3「在看」）：与知识图谱页同源的项目清单 + 项目名称分组。
  * - 项目 = 本地 git 仓库（/api/projects/scan-git-repos）+ 已克隆远端项目，按 name 去重
  * - 分组 = /api/project-name-group（分组聚合项目，勾选分组即全选成员）
  * 勾选写入已选项目（localStorage hisi-selected-projects，路由守卫与各页共用）。
+ *
+ * 扫描结果带缓存（见 ./projectScanCache.ts）：打开抽屉立刻显示上一次的清单；
+ * 清单超过 5 分钟才在后台重扫，重扫期间清单照常可点；「重新扫描」随时可以强制重扫。
  */
 const props = defineProps<{ modelValue: boolean }>()
 const emit = defineEmits<{ (e: 'update:modelValue', v: boolean): void }>()
 
-interface Proj { name: string; path: string }
-
 const appStore = useAppStore()
-const projects = ref<Proj[]>([])
-const groups = ref<ProjectNameGroup[]>([])
-const loading = ref(false)
-const failed = ref(false)
+const { projects, scannedAt, initialLoading, refreshing, initialFailed, refreshFailed, invalidated } = scan
+
+const groups = computed(() => scan.snapshot.value?.groups ?? [])
 const expanded = ref<Set<string>>(new Set())
+
+/** 上次扫描完成的时间：让使用者知道眼前这份清单是什么时候扫出来的 */
+const scannedAtText = computed(() => (scannedAt.value === null
+  ? ''
+  : formatEpoch(scannedAt.value, { localeOptions: { hour: '2-digit', minute: '2-digit' } })))
+
+// 打开抽屉：清单直接读缓存，不用等；要不要重扫由缓存按新旧判断
+watch(() => props.modelValue, (open) => {
+  if (open) scan.open()
+}, { immediate: true })
+
+// 抽屉正开着的时候配置被改了（缓存作废）：不用等下次打开，直接在后台重扫
+watch(invalidated, (stale) => {
+  if (stale && props.modelValue) scan.rescan()
+})
+
+/** 见过的分组：新出现的分组默认展开；之后用户手动收起 / 展开的状态不被后台刷新打断 */
+const knownGroups = new Set<string>()
+watch(groups, (list) => {
+  const next = new Set(expanded.value)
+  for (const g of list) {
+    if (!knownGroups.has(g.groupName)) {
+      knownGroups.add(g.groupName)
+      next.add(g.groupName)
+    }
+  }
+  expanded.value = next
+}, { immediate: true })
 
 const selectedSet = computed(() => new Set(appStore.selectedProjects.map(p => p.path.replace(/\\/g, '/'))))
 
@@ -82,53 +110,46 @@ const ungrouped = computed(() => {
   const grouped = new Set(groups.value.flatMap(g => g.projectNames))
   return projects.value.filter(p => !grouped.has(p.name))
 })
-
-watch(
-  () => props.modelValue,
-  async (open) => {
-    if (!open) return
-    loading.value = true
-    failed.value = false
-    try {
-      const [scanned, remote] = await Promise.all([
-        projectApi.scanGitRepos(),
-        listRemoteProjects().catch(() => [] as RemoteProject[]),
-      ])
-      const nameMap = new Map<string, Proj>()
-      for (const repo of (Array.isArray(scanned) ? scanned : [])) {
-        nameMap.set(repo.name, { name: repo.name, path: repo.path })
-      }
-      for (const rp of remote) {
-        if (rp.cloneStatus === 'CLONED' && rp.localPath && !nameMap.has(rp.name)) {
-          nameMap.set(rp.name, { name: rp.name, path: rp.localPath })
-        }
-      }
-      projects.value = [...nameMap.values()].sort((a, b) => a.name.localeCompare(b.name))
-      groups.value = await projectNameGroupApi.getGroups().catch(() => [] as ProjectNameGroup[])
-      expanded.value = new Set(groups.value.map(g => g.groupName))
-    } catch {
-      failed.value = true
-      projects.value = []
-      groups.value = []
-    } finally {
-      loading.value = false
-    }
-  },
-)
 </script>
 
 <template>
   <el-drawer
     :model-value="modelValue"
     title="在看项目"
-    :size="440"
+    size="min(440px, 100vw - 32px)"
     @update:model-value="(v: boolean) => emit('update:modelValue', v)"
   >
-    <div v-loading="loading" class="proj-body">
+    <div class="proj-body">
+      <div class="proj-toolbar">
+        <!-- 只是一行小字，不是整块遮罩：重扫期间下面的清单照常可以勾选 -->
+        <span class="proj-status muted" data-testid="project-scan-status">
+          <template v-if="initialLoading">正在扫描代码仓库，第一次约需十几秒…</template>
+          <template v-else-if="refreshing"><el-icon class="is-loading"><Loading /></el-icon>正在刷新…</template>
+          <template v-else-if="scannedAtText">上次扫描 {{ scannedAtText }}</template>
+        </span>
+        <el-button
+          class="proj-rescan"
+          size="small"
+          text
+          type="primary"
+          data-testid="project-rescan"
+          :disabled="initialLoading || refreshing"
+          @click="scan.rescan()"
+        >
+          <el-icon><Refresh /></el-icon>
+          重新扫描
+        </el-button>
+      </div>
+
       <p class="proj-hint muted">
         勾选要分析的项目。分组聚合项目可整组勾选，也可展开勾选单个成员；已选项目是知识图谱、架构诊断等页面的数据范围。
       </p>
-      <template v-if="!loading && !failed">
+
+      <p v-if="refreshFailed" class="proj-warn" data-testid="project-refresh-failed">
+        这次重新扫描没有成功，下面显示的还是上次扫描的结果。可以稍后点「重新扫描」再试一次。
+      </p>
+
+      <template v-if="!initialLoading && !initialFailed">
         <!-- 分组聚合项目 -->
         <section v-for="group in groups" :key="group.groupName" class="proj-group">
           <label class="proj-group-head">
@@ -173,7 +194,9 @@ watch(
 
         <div v-if="projects.length === 0" class="proj-empty">没有可用项目，请先在「分析项目」接入或克隆项目</div>
       </template>
-      <div v-else-if="failed" class="proj-empty">加载失败，请稍后重试</div>
+      <div v-else-if="initialFailed" class="proj-empty" data-testid="project-scan-failed">
+        扫描代码仓库没有成功，请稍后点「重新扫描」再试一次
+      </div>
     </div>
   </el-drawer>
 </template>
@@ -181,6 +204,36 @@ watch(
 <style scoped>
 .proj-body {
   min-height: 120px;
+}
+
+.proj-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 28px;
+  margin-bottom: 4px;
+}
+
+.proj-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.proj-rescan {
+  flex: none;
+}
+
+.proj-warn {
+  margin: 0 0 10px;
+  padding: 6px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--color-warn);
+  color: var(--color-warn);
+  font-size: var(--fs-12);
+  line-height: 1.6;
 }
 
 .proj-hint {

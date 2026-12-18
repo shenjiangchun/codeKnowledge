@@ -3,13 +3,18 @@
  * Merge Analysis SessionListPage — show history sessions + "New" entry point.
  * Route: /merge-analysis
  */
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { listMergeAnalysisSessions, type MergeSessionSummary } from '@/api/merge-analysis'
+import { analysisEmptyText } from '@/api/analysisAccess'
+import { useAuthStore } from '@/stores/auth'
 import { formatEpoch } from '@/utils/formatEpoch'
 
 const router = useRouter()
+const authStore = useAuthStore()
+/** 空状态按身份区分（v7 试用 P37）：合入分析由管理员发起，成员看到的是「谁能创建」 */
+const emptyText = computed(() => analysisEmptyText('merge', authStore.isAdmin))
 
 const sessions = ref<MergeSessionSummary[]>([])
 const loading = ref(false)
@@ -78,7 +83,7 @@ function truncate(s: string | null, max = 80): string {
       <template #header>
         <div class="card-header">
           <span>合入分析</span>
-          <el-button v-write type="primary" size="small" @click="gotoNew">
+          <el-button type="primary" size="small" @click="gotoNew">
             新建分析
           </el-button>
         </div>
@@ -87,7 +92,7 @@ function truncate(s: string | null, max = 80): string {
       <div v-if="loading" class="loading-hint">加载中...</div>
 
       <div v-else-if="sessions.length === 0" class="empty-hint">
-        暂无历史分析，点击「新建分析」开始
+        {{ emptyText }}
       </div>
 
       <div v-else class="session-cards">
@@ -104,7 +109,6 @@ function truncate(s: string | null, max = 80): string {
           <div class="card-meta">
             <el-tag size="small" :type="statusTagType(s.status)">{{ statusLabel(s.status) }}</el-tag>
             <span class="card-time">{{ formatTime(s.updatedAt || s.createdAt) }}</span>
-            <span v-if="s.sessionId" class="card-sid">#{{ s.sessionId.slice(0, 8) }}</span>
           </div>
         </div>
       </div>
@@ -178,10 +182,5 @@ function truncate(s: string | null, max = 80): string {
   font-size: 12px;
   color: var(--el-text-color-secondary);
   white-space: nowrap;
-}
-.card-sid {
-  font-size: 12px;
-  color: var(--el-text-color-placeholder);
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 </style>

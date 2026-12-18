@@ -26,7 +26,7 @@
         <span class="dot" aria-hidden="true"></span>
         <el-tag :type="typeTag(item.type)" size="small" effect="plain">{{ typeLabel(item.type) }}</el-tag>
         <span class="inbox-body">
-          {{ item.body }}
+          {{ bodyOf(item) }}
           <span v-if="item.identifier" class="issue-ref">#{{ item.identifier }}</span>
         </span>
         <span class="muted">{{ formatTime(item.createdAt) }}</span>
@@ -42,37 +42,47 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onActivated, onMounted, ref } from 'vue'
+import { computed, onActivated, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { ArrowRight } from '@element-plus/icons-vue'
 import { inboxApi, type InboxItem } from '@/api/inbox'
 import { useTeamStore } from '@/stores/team'
+import { INBOX_TYPES, dedupeInboxItems, inboxBodyLead, inboxBodyWithName, inboxTarget } from '@/views/team/inboxItems'
+import { usePeopleNames } from '@/views/team/usePeopleNames'
 import TeamPageHeader from '@/components/team/TeamPageHeader.vue'
 
-/** 收件箱（v7.0 体验补全）：按类型筛选；点通知直达那条 issue（自动切到它所在的团队项目）。 */
+/**
+ * 收件箱（v7.0 体验补全）：按类型筛选；点通知直达那条 issue（自动切到它所在的团队项目）。
+ * - 同一条评论不显示成两行：后端已做 60 秒去重，这里再按「类型 + 对象 + 正文」兜一道底
+ * - 正文开头的用户名换成姓名；没有填姓名的人原样显示用户名
+ * - PROJECT_REQUEST（建项目申请）没有 issueId：跳到团队项目页的申请区
+ */
 const router = useRouter()
 const teamStore = useTeamStore()
+const names = usePeopleNames()
 
-const typeMeta: Record<string, { label: string; tag: 'danger' | 'warning' | 'info' | 'success' }> = {
-  DECISION_PENDING: { label: '待我决策', tag: 'warning' },
-  ASSIGNED: { label: '指派给我', tag: 'info' },
-  RUN_FAILED: { label: '运行失败', tag: 'danger' },
-  MR_PENDING: { label: 'MR 待评审', tag: 'success' },
-  MENTION: { label: '@提及', tag: 'info' },
-  SEAT_WARNING: { label: '席位预警', tag: 'warning' }, // 后端有这一类（席位快满时发给管理员），以前没配标签，页面上直接显示英文常量
-}
 const tabs = computed(() => [
   { key: 'all', label: '全部' },
-  ...Object.entries(typeMeta).map(([key, m]) => ({ key, label: m.label })),
+  ...Object.entries(INBOX_TYPES).map(([key, m]) => ({ key, label: m.label })),
 ])
 
-const items = ref<InboxItem[]>([])
+const rawItems = ref<InboxItem[]>([])
 const unread = ref(0)
 const loading = ref(false)
 const filter = ref<'all' | string>('all')
 
+const items = computed(() => dedupeInboxItems(rawItems.value))
 const filtered = computed(() => filter.value === 'all' ? items.value : items.value.filter(i => i.type === filter.value))
+
+// 正文开头的用户名一次查齐姓名
+watch(items, (list) => {
+  names.ensure(list.map(i => inboxBodyLead(i.body)).filter(Boolean))
+}, { immediate: true })
+
+function bodyOf(item: InboxItem): string {
+  return inboxBodyWithName(item.body, u => names.nameOf(u))
+}
 
 function countOf(key: string) {
   if (key === 'all') return items.value.filter(i => !i.readAt).length
@@ -80,17 +90,17 @@ function countOf(key: string) {
 }
 
 function typeLabel(type: string) {
-  return typeMeta[type]?.label ?? type
+  return INBOX_TYPES[type]?.label ?? '通知'
 }
 
 function typeTag(type: string): 'danger' | 'warning' | 'info' | 'success' {
-  return typeMeta[type]?.tag ?? 'info'
+  return INBOX_TYPES[type]?.tag ?? 'info'
 }
 
 async function load() {
   loading.value = true
   try {
-    items.value = await inboxApi.list()
+    rawItems.value = await inboxApi.list()
     unread.value = items.value.filter(i => !i.readAt).length
   } catch {
     ElMessage.error('加载收件箱失败')
@@ -99,13 +109,22 @@ async function load() {
   }
 }
 
-function openItem(item: InboxItem) {
+function markRead(item: InboxItem) {
   // 先跳转，已读在后台标：等接口回来再跳，点一下要顿一个往返
   if (!item.readAt) {
     item.readAt = Math.floor(Date.now() / 1000)
     unread.value = Math.max(0, unread.value - 1)
     inboxApi.markRead(item.id).catch(() => { /* 标已读失败不影响跳转 */ })
   }
+}
+
+function openItem(item: InboxItem) {
+  const target = inboxTarget(item)
+  if (!target) {
+    ElMessage.info('这条通知没有可跳转的对象')
+    return
+  }
+  markRead(item)
   if (item.issueId) {
     // 通知可能来自别的团队项目：先切过去，Issues 页落地后直接打开这条
     if (item.projectId && teamStore.projects.some(p => p.id === item.projectId)
@@ -113,18 +132,8 @@ function openItem(item: InboxItem) {
       teamStore.setCurrent(String(item.projectId))
     }
     teamStore.requestOpenIssue(item.issueId)
-    router.push('/team/issues')
-    return
   }
-  if (item.taskId) {
-    router.push('/team/sessions')
-    return
-  }
-  if (item.type === 'SEAT_WARNING') {
-    router.push('/team/seats')
-    return
-  }
-  ElMessage.info('这条通知没有可跳转的对象')
+  router.push(target)
 }
 
 async function handleMarkAllRead() {
@@ -139,7 +148,9 @@ async function handleMarkAllRead() {
 
 function formatTime(ts: number | string) {
   if (!ts) return '-'
-  return new Date(Number(ts) * 1000).toLocaleString()
+  const n = Number(ts)
+  if (!Number.isFinite(n)) return '-'
+  return new Date(n < 1e12 ? n * 1000 : n).toLocaleString()
 }
 
 // 回到这个页面（keep-alive）时刷新未读；项目清单拉一次，供跳转时判断通知所属项目是否可见

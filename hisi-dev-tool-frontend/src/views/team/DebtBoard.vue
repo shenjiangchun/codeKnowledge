@@ -76,7 +76,7 @@
         </template>
       </el-table-column>
       <template #empty>
-        <el-empty :image-size="90" :description="kpi.total ? '没有符合筛选条件的技术债' : '还没有技术债——到「问题诊断 → 诊断报告」或「项目洞察 → 架构诊断」跑一次分析'" />
+        <el-empty :image-size="90" :description="kpi.total ? '没有符合筛选条件的技术债' : '还没有技术债——到「项目洞察 → 架构诊断」或「问题诊断 → 日志分析」跑一次分析'" />
       </template>
     </el-table>
   </div>
@@ -87,6 +87,7 @@ import { ref, reactive, computed, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { debtApi, type DebtKpi } from '@/api/debt'
+import { teamApi } from '@/api/team'
 import { useTeamStore } from '@/stores/team'
 import type { TeamIssue } from '@/api/issue'
 import TeamPageHeader from '@/components/team/TeamPageHeader.vue'
@@ -186,6 +187,11 @@ onMounted(async () => {
   // 项目名称取自全站共享的团队项目清单（各页面共用同一次加载）
   await teamStore.load()
   projectNames.value = Object.fromEntries(teamStore.projects.map(p => [p.id, p.name]))
+  // 清单里没有的（看不到的项目）用项目目录补齐：别在表格里露截断的内部 id（2026-12-16 角色复测）
+  try {
+    const all = await teamApi.discoverProjects()
+    for (const d of all) projectNames.value[d.id] = d.name
+  } catch { /* 目录拿不到就保留可见项目的名字 */ }
 })
 </script>
 

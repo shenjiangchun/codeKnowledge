@@ -13,15 +13,41 @@ export interface RuntimeRow {
   createdAt: string
 }
 
-// ── 任务转录（会话页补齐）──
+/** 平台内置执行位置的能力说明（GET /team/runtimes/platform-capabilities） */
+export interface PlatformCapabilities {
+  name: string
+  executor: string | null
+  canDeliverCode: boolean
+  needsProjectCodeDir: boolean
+  simulated: boolean
+  /** 给用户看的一句话说明，界面上直接显示 */
+  capability: string | null
+}
+
+// ── 智能体任务（issue 抽屉 / 首页 / 任务会话页共用）──
 export interface TaskRow {
   taskId: string
+  /** queued → dispatched → running → succeeded | failed | cancelled（见 api/taskStatus.ts） */
   status: string
   agentId: string | null
   runtimeId: string | null
   issueId: string | null
-  failureReason?: string
+  /** 智能体名、执行位置名（后端直接给；排队中的任务执行位置名取智能体绑定的那个） */
+  agentName?: string | null
+  runtimeName?: string | null
+  /** 排队原因：后端按「智能体并发 / 执行位置在不在线 / 平台满了没」算出来的一句话；只在排队中有 */
+  queueReason?: string | null
+  /** 当前走到哪一步（阶段代码） */
+  stage?: string | null
+  /** 阶段的中文名，后端给了就直接显示 */
+  stageLabel?: string | null
+  /** 0–100；后端给了才显示进度条 */
+  progress?: number | string | null
+  /** 已请求取消、运行时还没停下来的过渡态 */
+  cancelRequested?: boolean
+  failureReason?: string | null
   createdAt: string
+  startedAt?: string | null
   updatedAt?: string
 }
 
@@ -86,9 +112,11 @@ export interface SquadRow {
   name: string
   leadId: string | null
   memberIds: string[]
-  /** 成员 [{id, username}]（v7.0 体验补全：页面显示姓名而不是一串 id） */
-  members?: { id: string; username: string }[]
+  /** 成员 [{id, username, displayName}]（displayName 是给人看的姓名，没有是空串；身份判断用 username） */
+  members?: { id: string; username: string; displayName?: string }[]
   leadName?: string | null
+  /** 负责人的姓名（2026-12-15 新加；没有是空串） */
+  leadDisplayName?: string | null
 }
 
 // ── 协作文档（M5.4）──
@@ -151,10 +179,27 @@ export const teamOpsApi = {
   revokeRuntimeToken(id: string): Promise<void> {
     return request.post(`/team/runtimes/${id}/revoke`)
   },
+  /** 平台内置执行位置能做什么、不能做什么（智能体表单「执行位置」的说明文字用）。 */
+  platformCapabilities(): Promise<PlatformCapabilities> {
+    return request.get('/team/runtimes/platform-capabilities')
+  },
 
   // 任务与转录
-  listTasks(status?: string): Promise<TaskRow[]> {
-    return request.get('/team/tasks', { params: { status } })
+  /**
+   * 任务列表：本人相关的任务（绑定的 issue 属于我加入的项目），管理员看全部。
+   * 传字符串 = 只按状态过滤；传对象可以再按 issueId 过滤（issue 抽屉里的「智能体任务」用）。
+   */
+  listTasks(filter?: string | { status?: string; issueId?: string | number }): Promise<TaskRow[]> {
+    const params = typeof filter === 'string' ? { status: filter } : (filter ?? {})
+    return request.get('/team/tasks', { params })
+  },
+  /** 取消排队中 / 运行中的任务。 */
+  cancelTask(taskId: string): Promise<TaskRow> {
+    return request.post(`/team/tasks/${taskId}/cancel`)
+  },
+  /** 失败或已取消的任务重新排队。 */
+  retryTask(taskId: string): Promise<TaskRow> {
+    return request.post(`/team/tasks/${taskId}/retry`)
   },
   taskMessages(taskId: string): Promise<{ task: TaskRow; messages: TaskMessage[] }> {
     return request.get(`/team/tasks/${taskId}/messages`)
@@ -320,4 +365,21 @@ export const teamOpsApi = {
   deleteWakeup(projectId: string, issueId: string | number, id: string): Promise<void> {
     return request.delete(`/team/projects/${projectId}/issues/${issueId}/wakeups/${id}`)
   },
+  /** 项目级唤醒规则聚合（F9，定时自动化页只读展示） */
+  listProjectWakeups(projectId: string): Promise<ProjectWakeupRow[]> {
+    return request.get(`/team/projects/${projectId}/wakeups`)
+  },
+}
+
+/** 项目级唤醒规则聚合行 */
+export interface ProjectWakeupRow {
+  id: string
+  issueId: string
+  issueIdentifier: string
+  issueTitle: string
+  kind: string
+  active: boolean
+  lastFiredAt: string | null
+  agentId: string | null
+  agentName: string | null
 }

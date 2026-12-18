@@ -2,6 +2,7 @@
 import { ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { pendingItems, runningItems, type CenterItem } from '@/api/center'
+import { useTeamStore } from '@/stores/team'
 
 /**
  * 待确认中心 / 运行托盘抽屉（V3 inbox/tray）：数据来自聚合接口 /api/center。
@@ -11,6 +12,7 @@ const props = defineProps<{ modelValue: boolean; kind: 'pending' | 'running' }>(
 const emit = defineEmits<{ (e: 'update:modelValue', v: boolean): void }>()
 
 const router = useRouter()
+const teamStore = useTeamStore()
 const items = ref<CenterItem[]>([])
 const loading = ref(false)
 const failed = ref(false)
@@ -25,6 +27,8 @@ const KIND_LABEL: Record<string, string> = {
   'kg-task': '图谱构建',
   'vector-task': '向量生成',
   'log-report': '日志报告',
+  'team-task': '智能体任务',
+  gate: '修复方案',
 }
 
 const title = () => (props.kind === 'pending' ? '待确认中心' : '运行托盘')
@@ -51,6 +55,13 @@ function kindLabel(item: CenterItem): string {
 }
 
 function go(item: CenterItem) {
+  // 人工门条目：落到 issue 详情（跨页打开走 store 请求，避免 ?issue= 参数给 keep-alive 多存一份实例）
+  if (item.issueId) {
+    emit('update:modelValue', false)
+    teamStore.requestOpenIssue(item.issueId)
+    router.push(item.url && item.url.startsWith('/') ? item.url : '/team/issues')
+    return
+  }
   if (item.url && item.url.startsWith('/')) {
     emit('update:modelValue', false)
     router.push(item.url)
@@ -62,7 +73,7 @@ function go(item: CenterItem) {
   <el-drawer
     :model-value="modelValue"
     :title="title()"
-    :size="440"
+    size="min(440px, 100vw - 32px)"
     class="center-drawer"
     @update:model-value="(v: boolean) => emit('update:modelValue', v)"
   >

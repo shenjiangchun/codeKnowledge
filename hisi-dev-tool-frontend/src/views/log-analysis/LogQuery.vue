@@ -14,12 +14,12 @@
           <template #header>
             <div class="dsl-builder-header">
               <span>粘贴异常堆栈，直接分析根因</span>
-              <el-button type="primary" :loading="pasteAnalyzing" :disabled="!pasteStack.trim()" @click="handlePasteAnalyze">
-                <el-icon><Cpu /></el-icon>
-                开始分析
-              </el-button>
-            </div>
-          </template>
+            <el-button type="primary" :loading="pasteAnalyzing" :disabled="!pasteStack.trim()" @click="handlePasteAnalyze">
+              <el-icon><Cpu /></el-icon>
+              开始分析
+            </el-button>
+          </div>
+        </template>
           <el-input
             v-model="pasteStack"
             type="textarea"
@@ -29,6 +29,14 @@
           <div v-if="parsedPreview" class="paste-preview">
             识别到 <b>{{ parsedPreview.errorType }}</b><span v-if="parsedPreview.location"> · 位置 {{ parsedPreview.location }}</span>
           </div>
+          <p class="form-hint">
+            <template v-if="analyzeProjectPath">会带着当前选中的代码仓库一起分析：{{ analyzeProjectPath }}</template>
+            <template v-else>
+              没有带代码仓库：分析只用堆栈本身。
+              <el-link type="primary" :underline="false" @click="openProjectPicker">先选一个代码仓库</el-link>
+              （在顶栏「在看项目」里选），定位会更准。
+            </template>
+          </p>
         </el-card>
         <el-card header="日志查询">
       <el-form :model="queryForm" label-width="100px">
@@ -464,12 +472,16 @@
                 <el-button v-write type="warning" link size="small" @click="handleReanalyzeReport(row)" :disabled="row.status === 'processing' || row.reanalyzing" :loading="row.reanalyzing">
                   重新分析
                 </el-button>
-                <el-button v-write type="danger" link size="small" @click="handleDeleteReport(row)">
-                  删除
-                </el-button>
-              </template>
-            </el-table-column>
-          </el-table>
+              <el-button v-write type="danger" link size="small" @click="handleDeleteReport(row)">
+                删除
+              </el-button>
+            </template>
+          </el-table-column>
+          <!-- 空状态按身份区分（P37）：普通成员看不到「创建」按钮，要说清楚谁能创建 -->
+          <template #empty>
+            <el-empty :image-size="80" :description="reportsEmptyText" />
+          </template>
+        </el-table>
 
           <el-pagination
             class="mt-4"
@@ -536,7 +548,7 @@
           </el-select>
           <div class="form-hint" v-if="graphedProjects.length === 0 && !graphedProjectsLoading">
             <el-icon><Warning /></el-icon>
-            无已图谱化项目，请先在「知识图谱管理」页面生成图谱
+            {{ emptyProjectCandidatesHint() }}选好仓库后还要在「知识图谱」里给它建图，这里才会出现可选的图谱化项目。
           </div>
         </el-form-item>
         <el-form-item label="DSL查询">
@@ -744,14 +756,30 @@ import { Search, Document, Warning, Cpu, Check, Delete, Plus, Download, SetUp } 
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { logAnalysisApi, type AppLogConfig } from '@/api/logAnalysis'
 import { projectGroupApi, type ProjectGroup } from '@/api/projectGroup'
+import { analysisEmptyText } from '@/api/analysisAccess'
+import { emptyProjectCandidatesHint } from '@/api/project'
+import { useAppStore } from '@/stores/app'
 import type { LogEntry, Report } from '@/types/log'
 import { parseJavaErrorLog, type ParsedErrorLog } from '@/utils/logParser'
 import { renderMarkdown } from '@/utils/markdown'
 import { downloadBlob } from '@/utils/download'
 import { useAuthStore } from '@/stores/auth'
+import { useShell } from '@/composables/useShell'
 
 const router = useRouter()
 const authStore = useAuthStore()
+/** 顶栏「在看项目」的抽屉：没选代码仓库时从这里选 */
+const { projectOpen } = useShell()
+const openProjectPicker = () => { projectOpen.value = true }
+/** 顶栏「在看项目」选中的代码仓库（分析项目）：粘贴堆栈分析时把它的路径一起带上（P39 / F07） */
+const appStore = useAppStore()
+/** 报告列表的空状态按身份区分（P37）：日志分析由管理员发起 */
+const reportsEmptyText = computed(() => analysisEmptyText('log', authStore.isAdmin))
+/** 粘贴堆栈分析带上的项目路径：只选了一个仓库时才带（多个仓库时后端不知道该看哪个） */
+const analyzeProjectPath = computed(() => {
+  const paths = appStore.getSelectedProjectPaths()
+  return paths.length === 1 ? paths[0] : undefined
+})
 
 const loading = ref(false)
 const logs = ref<LogEntry[]>([])
@@ -1622,11 +1650,13 @@ const handlePasteAnalyze = async () => {
   pasteAnalyzing.value = true
   try {
     const parsed = parseJavaErrorLog(pasteStack.value)
+    // 带上当前选中的代码仓库（只选了一个时）：图谱取证才知道去哪个项目里找代码（P39 / F07）
     await logAnalysisApi.analyze({
       message: parsed.headerMessage || pasteStack.value.split('\n')[0],
       stackTrace: pasteStack.value,
       errorType: parsed.errorType || undefined,
       traceId: parsed.traceId || undefined,
+      projectPath: analyzeProjectPath.value,
     })
     ElMessage.success('已提交分析，正在生成报告…')
     pasteStack.value = ''

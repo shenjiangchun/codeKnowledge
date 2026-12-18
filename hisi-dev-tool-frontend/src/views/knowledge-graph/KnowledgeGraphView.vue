@@ -3,7 +3,7 @@
     <el-card>
       <template #header>
         <div class="card-header">
-          <span>知识图谱分析</span>
+          <span>代码图谱</span>
           <div class="header-actions">
             <!-- Task 74: 分组/扁平视图切换 -->
             <el-button
@@ -1276,8 +1276,8 @@ const relinkFrontendBackend = async () => {
         (Object.keys(byConfidence).length ? `（${Object.entries(byConfidence).map(([k, v]) => `${k} ${v}`).join('，')}）` : ''),
     )
     loadGraphStatus()
-  } catch {
-    ElMessage.error('前后端关联重算失败')
+  } catch (e) {
+    ElMessage.error(e instanceof Error && e.message ? e.message : '前后端关联重算失败')
   } finally {
     relinkingFb.value = false
   }

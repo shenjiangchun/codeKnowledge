@@ -1,6 +1,6 @@
 <template>
   <div class="sessions">
-    <TeamPageHeader title="任务会话"
+    <TeamPageHeader title="任务"
       description="每一次智能体运行的完整对话与产出，按任务回看：谁发起、在哪台运行时上跑、每一步说了什么。" />
 
     <div class="session-layout">
@@ -8,13 +8,13 @@
         <div v-for="s in sessions" :key="String(s.id)" class="session-item"
              :class="{ active: activeTaskId === String(s.taskId) }"
              @click="openSession(s)">
-          <el-tag size="small" :type="s.kind === 'cli' ? 'success' : 'info'">
-            {{ s.kind === 'cli' ? 'CLI 运行' : '平台' }}
+          <el-tag size="small" :type="s.kind === 'cli' || s.kind === 'team' ? 'success' : 'info'">
+            {{ s.kind === 'cli' ? 'CLI 运行' : s.kind === 'team' ? '智能体任务' : '平台' }}
           </el-tag>
           <div class="session-title" :title="s.title">{{ s.title || '（无标题）' }}</div>
           <div class="muted">{{ formatTime(s.createdAt) }}</div>
         </div>
-        <el-empty v-if="!sessions.length && !loading" :image-size="90" description="还没有会话">
+        <el-empty v-if="!sessions.length && !loading" :image-size="90" description="还没有任务">
           <p class="empty-hint">把 issue 交给智能体运行后，这里会出现完整对话。</p>
           <el-button type="primary" plain @click="router.push('/team/agents')">去配置智能体</el-button>
         </el-empty>
@@ -23,7 +23,9 @@
       <div class="session-detail">
         <template v-if="activeTaskId">
           <div class="detail-head">
-            <el-tag size="small" :type="statusType(taskInfo?.status)">{{ statusLabel(taskInfo?.status) }}</el-tag>
+            <!-- 人工门等待决策：任务已「成功」结束这一轮，但 issue 链停在门那里——状态位给人看的应该是「等待决策」 -->
+            <el-tag v-if="waitingAtGate" size="small" type="warning">{{ taskInfo?.stage === 'answer' ? '答复追问' : '等待决策' }}</el-tag>
+            <el-tag v-else size="small" :type="statusType(taskInfo?.status)">{{ statusLabel(taskInfo?.status) }}</el-tag>
             <span class="muted">任务 #{{ activeTaskId }}</span>
             <span class="spring" />
             <el-button size="small" @click="refresh" :loading="loading">刷新</el-button>
@@ -49,8 +51,8 @@
 </template>
 
 <script setup lang="ts">
-import { ref, onMounted } from 'vue'
-import { useRouter } from 'vue-router'
+import { computed, ref, onMounted, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { teamOpsApi, type TaskMessage, type TaskRow } from '@/api/team-ops'
 import TeamPageHeader from '@/components/team/TeamPageHeader.vue'
@@ -58,18 +60,30 @@ import TeamPageHeader from '@/components/team/TeamPageHeader.vue'
 interface SessionLike { id: string; kind: string; title: string; taskId: string | null; createdAt: string }
 
 const STATUS_LABEL: Record<string, string> = {
-  queued: '排队中', dispatched: '已派发', running: '运行中', done: '已完成', failed: '失败', cancelled: '已取消',
+  queued: '排队中', dispatched: '已派发', running: '运行中', done: '已完成', succeeded: '成功', failed: '失败', cancelled: '已取消',
 }
 const STATUS_TYPE: Record<string, 'success' | 'warning' | 'danger' | 'info' | 'primary'> = {
-  queued: 'info', dispatched: 'warning', running: 'primary', done: 'success', failed: 'danger', cancelled: 'info',
+  queued: 'info', dispatched: 'warning', running: 'primary', done: 'success', succeeded: 'success', failed: 'danger', cancelled: 'info',
 }
 
 const router = useRouter()
+const route = useRoute()
 const sessions = ref<SessionLike[]>([])
 const activeTaskId = ref('')
 const messages = ref<TaskMessage[]>([])
 const taskInfo = ref<TaskRow | null>(null)
 const loading = ref(false)
+
+/** 从 Issue 抽屉 / 首页带 ?task=任务id 过来：直接打开那个任务的对话 */
+function wantedTask(): string {
+  return typeof route.query.task === 'string' ? route.query.task : ''
+}
+// 已经在这个页面上时又带了别的 ?task= 过来（页面被 keep-alive 缓存，不会重新挂载）
+watch(() => route.query.task, (now) => {
+  if (typeof now !== 'string' || !now || now === activeTaskId.value) return
+  activeTaskId.value = now
+  loadSessions()
+})
 
 function statusLabel(status?: string) {
   return (status && STATUS_LABEL[status]) || status || '…'
@@ -77,6 +91,9 @@ function statusLabel(status?: string) {
 function statusType(status?: string) {
   return (status && STATUS_TYPE[status]) || 'info'
 }
+/** 任务成功了但链停在人工门（或答复追问步）：决策人还在等着回复，不能显示「成功」。 */
+const waitingAtGate = computed(() =>
+  taskInfo.value?.status === 'succeeded' && (taskInfo.value?.stage === 'gate' || taskInfo.value?.stage === 'answer'))
 
 function formatTime(ts: string | number) {
   if (!ts) return '-'
@@ -90,15 +107,40 @@ function authHeader(): Record<string, string> {
 
 async function loadSessions() {
   loading.value = true
+  // 深链带来的任务先记下，加载完会话后直接打开它
+  const wanted = wantedTask()
+  if (wanted) activeTaskId.value = wanted
   try {
     const res = await fetch('/api/team/sessions', { headers: authHeader() }).then(r => r.json())
     sessions.value = (res.data ?? []).map((s: SessionLike) => ({
       id: String(s.id), kind: s.kind, title: s.title, taskId: s.taskId, createdAt: s.createdAt,
     }))
+    // 团队链的智能体任务没有独立的会话行：转录在 /team/tasks/{id}/messages，这里把它们一起列出来
+    // （排队 / 运行中的全部，再加最近 10 条已结束的——和首页卡片、运行托盘看的是同一批任务）
+    try {
+      const tasks = await teamOpsApi.listTasks()
+      const running = (tasks || []).filter(t => ['queued', 'dispatched', 'running'].includes(String(t.status)))
+      const done = (tasks || []).filter(t => !['queued', 'dispatched', 'running'].includes(String(t.status))).slice(0, 10)
+      const teamRows: SessionLike[] = [...running, ...done].map(t => ({
+        id: 'task-' + t.taskId,
+        kind: 'team',
+        title: [t.agentName || '智能体任务', t.stageLabel].filter(Boolean).join(' · ') || '智能体任务',
+        taskId: String(t.taskId),
+        createdAt: t.createdAt ?? '',
+      }))
+      sessions.value = [...teamRows, ...sessions.value]
+    } catch { /* 任务列表拿不到不挡会话列表 */ }
     // 进来就打开最近一条，不让用户面对一页空白
     const current = sessions.value.find(s => String(s.taskId) === activeTaskId.value)
-    const target = current ?? sessions.value.find(s => s.taskId)
-    if (target) await openSession(target)
+    if (current) {
+      await openSession(current)
+    } else if (wanted) {
+      // 深链的任务在会话列表里找不到：直接取它的转录
+      await loadMessages()
+    } else {
+      const target = sessions.value.find(s => s.taskId)
+      if (target) await openSession(target)
+    }
   } catch {
     ElMessage.error('加载会话失败')
   } finally {

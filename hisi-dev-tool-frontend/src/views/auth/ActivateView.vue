@@ -23,6 +23,9 @@
           :title="`正在为「${inviteInfo?.username}」设置登录密码`"
           style="margin-bottom: 16px"
         />
+        <el-form-item label="姓名（给大家看的，可以之后再改）">
+          <el-input v-model="displayName" :maxlength="32" show-word-limit placeholder="如：赵雷" />
+        </el-form-item>
         <el-form-item label="设置密码">
           <el-input v-model="password" type="password" show-password placeholder="至少4位" />
         </el-form-item>
@@ -52,6 +55,8 @@ const authStore = useAuthStore()
 
 const state = ref<State>('loading')
 const inviteInfo = ref<{ username: string; role: string; projectId: string } | null>(null)
+/** 姓名（2026-12-15）：激活时可以顺手填，之后在右上角菜单里也能改 */
+const displayName = ref('')
 const password = ref('')
 const confirm = ref('')
 const submitting = ref(false)
@@ -82,7 +87,7 @@ async function handleActivate() {
   }
   submitting.value = true
   try {
-    await authStore.activate(token, password.value)
+    await authStore.activate(token, password.value, displayName.value.trim())
     ElMessage.success('激活成功，已登录')
     router.push('/')
   } catch (err: unknown) {
@@ -109,7 +114,7 @@ function goHome() {
 }
 
 .activate-card {
-  width: 440px;
+  width: min(440px, 100vw - 24px);
 }
 
 .center {

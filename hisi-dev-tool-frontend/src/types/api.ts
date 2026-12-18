@@ -26,6 +26,8 @@ export interface ApiResponse<T = unknown> {
 export interface UserInfo {
   id: number
   username: string
+  /** 姓名（给人看的；没填时后端给 null 或空串）。身份判断一律比 username */
+  displayName?: string | null
   role: 'ADMIN' | 'MEMBER'
   status: 'ACTIVE' | 'DISABLED' | 'INVITED'
   createdAt: number
@@ -35,6 +37,8 @@ export interface AuthResponse {
   token: string
   username: string
   role: string
+  /** 姓名；没填时是空串（不是 null） */
+  displayName?: string
 }
 
 /**

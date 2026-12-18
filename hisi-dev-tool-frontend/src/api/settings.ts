@@ -1,7 +1,13 @@
 import request from '@/utils/request'
 
-/** 服务器端 application 配置快照（yaml 解析后的键值树，敏感项由后端脱敏后返回）。 */
+/** 服务器端 application 配置快照（yaml 解析后的键值树）。 */
 export type ServerConfig = Record<string, unknown>
+
+/**
+ * 后端对已保存的密钥（密码、API Key、令牌）返回的占位：页面原样带回时后端沿用原值，用户填了新值才会覆盖。
+ * 空值和 `${…}` 这类占位符后端原样返回，不会变成这个。
+ */
+export const SECRET_MASK = '******'
 
 /** 代理配置（保存后运行时生效，无需重启后端）。 */
 export interface ProxySettings {
@@ -20,17 +26,17 @@ function unwrap<T>(resp: T & { data?: T }): T {
   return resp.data ?? resp
 }
 
-/** 读服务器配置（需要登录：/api/settings/** 对匿名是 401）。 */
+/** 读服务器配置（仅管理员：匿名 401，普通成员 403）。密钥值是 SECRET_MASK。 */
 export function getServerConfig(): Promise<ServerConfig> {
   return request.get<ServerConfig & { data?: ServerConfig }>('/settings/config').then(resp => unwrap(resp))
 }
 
-/** 保存服务器配置（需要管理员；保存后要重启后端才生效）。 */
+/** 保存服务器配置（仅管理员；保存后要重启后端才生效）。带回来的 SECRET_MASK 后端会换成原值。 */
 export function saveServerConfig(config: ServerConfig): Promise<void> {
   return request.post('/settings/config', config)
 }
 
-/** 读代理配置。 */
+/** 读代理配置（仅管理员）。密码是 SECRET_MASK。 */
 export function getProxySettings(): Promise<ProxySettings> {
   return request.get<ProxySettings & { data?: ProxySettings }>('/settings/proxy').then(resp => unwrap(resp))
 }

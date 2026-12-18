@@ -7,10 +7,13 @@ import { E2E_USERNAME, e2ePassword } from './credentials'
  */
 export const BACKEND = 'http://localhost:8080'
 
-/** 被选中的项目：test-projects/java-spring-test（独立 git 仓，页面路由守卫要求有已选项目）。 */
+/** 被选中的项目：默认 test-projects/java-spring-test（独立 git 仓，页面路由守卫要求有已选项目）。
+ * 大项目数据源回归时用环境变量覆盖（如 HISI_E2E_PROJECT_NAME='hisi_dev_tool v5.0'
+ * HISI_E2E_PROJECT_PATH='C:/Users/47583/projects/hisi_dev_tool v5.0'）。 */
 export const TARGET_PROJECT = {
-  name: 'java-spring-test',
-  path: 'C:/Users/47583/projects/hisi_dev_tool v5.0/test-projects/java-spring-test',
+  name: process.env.HISI_E2E_PROJECT_NAME ?? 'java-spring-test',
+  path: process.env.HISI_E2E_PROJECT_PATH
+    ?? 'C:/Users/47583/projects/hisi_dev_tool v5.0/test-projects/java-spring-test',
 }
 
 /** 用真实接口登录，返回 token。 */

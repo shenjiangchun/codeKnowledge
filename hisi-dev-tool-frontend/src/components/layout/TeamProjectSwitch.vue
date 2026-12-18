@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { ArrowDown, Check, FolderOpened, Plus, Search } from '@element-plus/icons-vue'
@@ -11,6 +11,8 @@ import TeamProjectCreateDialog from '@/components/team/TeamProjectCreateDialog.v
  * 侧栏顶部的「团队项目」切换器（v7.0 体验补全）。
  * 全站唯一的当前团队项目：所有团队页共用，选一次处处生效——
  * 取代过去每个页面各带一个默认不选的下拉（用户因此误以为「没有权限」）。
+ * 只负责显示和切换：清单什么时候拉由 stores/team 管（窗口 ≤1024px 时本组件不渲染，
+ * 登录后拉清单的监听不能放在这里）。
  */
 const router = useRouter()
 const authStore = useAuthStore()
@@ -23,11 +25,6 @@ const createRef = ref<InstanceType<typeof TeamProjectCreateDialog> | null>(null)
 const current = computed(() => teamStore.current)
 const hasProjects = computed(() => teamStore.hasProjects)
 const isMemberOfCurrent = computed(() => teamStore.membership?.status === 'APPROVED')
-
-// 切换器常驻侧栏：由它负责在登录后拉一次团队项目清单（各页面共用同一份）
-watch(() => authStore.isLoggedIn, (loggedIn) => {
-  if (loggedIn) teamStore.load()
-}, { immediate: true })
 
 const filtered = computed(() => {
   const needle = q.value.trim().toLowerCase()

@@ -1,6 +1,6 @@
 <template>
   <div class="seats">
-    <TeamPageHeader title="席位与配额"
+    <TeamPageHeader title="席位配额"
       description="平台可建账号数量的上限与当前占用。达到上限时建号不会被拦住，但会通过收件箱提醒管理员。" />
 
     <div class="cards">

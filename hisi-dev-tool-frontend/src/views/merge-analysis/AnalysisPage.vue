@@ -8,6 +8,8 @@ import { exportMergeAnalysisMd } from '@/api/merge-analysis'
 import { downloadBlob } from '@/utils/download'
 import { useAuthStore } from '@/stores/auth'
 import type { ImpactResult, TestScopeResult, DiffResult } from '@/types/merge-analysis'
+import { mergeReportHead } from './reportHead'
+import { groupSuggestions, suggestionNote } from './suggestionGroups'
 
 const route = useRoute()
 const router = useRouter()
@@ -35,6 +37,13 @@ const activeStep = computed(() => {
 })
 
 const crossServiceEntryCount = computed(() => impactResult.value?.crossServiceEntryCount ?? 0)
+
+/** 报告开头的结论行：合并冲突 / 数据新鲜度 / 将被移除的接口（旧会话没有这些字段时为空，整块不显示） */
+const reportHead = computed(() => mergeReportHead(impactResult.value, diffResult.value))
+
+/** 回归建议：模型按主题归并成功时分组显示；否则是不带主题名的一组平铺清单。上面那行说明写明归并的结果或没做成的原因 */
+const suggestionGroups = computed(() => groupSuggestions(testScopeResult.value))
+const suggestionSummary = computed(() => suggestionNote(testScopeResult.value))
 
 /** 测试范围的覆盖对账：没对上（只在旧会话/模型不可用时发生）用警告色提示 */
 const scopeCoverage = computed(() => {
@@ -283,16 +292,30 @@ onMounted(async () => {
         />
         <div style="margin-top: 8px; display: flex; gap: 8px; justify-content: flex-end">
           <el-button size="small" @click="rejecting = false">取消</el-button>
-          <el-button v-write size="small" type="danger" :loading="confirming" @click="handleConfirm('reject')">确认驳回</el-button>
+          <el-button size="small" type="danger" :loading="confirming" @click="handleConfirm('reject')">确认驳回</el-button>
         </div>
       </template>
       <template v-else>
         <div style="margin-top: 8px; display: flex; gap: 8px">
           <el-button size="small" @click="rejecting = true">驳回并说明</el-button>
-          <el-button v-write size="small" type="primary" :loading="confirming" @click="handleConfirm('approve')">确认结论</el-button>
+          <el-button size="small" type="primary" :loading="confirming" @click="handleConfirm('approve')">确认结论</el-button>
         </div>
       </template>
     </el-alert>
+
+    <!-- 报告开头：合并冲突结论 / 数据新鲜度 / 将被移除的接口。都是后端算好的事实，不依赖模型 -->
+    <el-card v-if="reportHead.length" class="head-card" shadow="never" data-testid="merge-report-head">
+      <div v-for="row in reportHead" :key="row.key" class="head-row">
+        <el-tag :type="row.tone" size="small" effect="dark" class="head-label">{{ row.label }}</el-tag>
+        <div class="head-body">
+          <span class="head-title">{{ row.title }}</span>
+          <span v-if="row.note" class="head-note">{{ row.note }}</span>
+          <ul v-if="row.items?.length" class="head-items">
+            <li v-for="(item, i) in row.items" :key="i"><span class="mono">{{ item }}</span></li>
+          </ul>
+        </div>
+      </div>
+    </el-card>
 
     <!-- Results -->
     <el-row :gutter="20" v-if="impactResult || testScopeResult">
@@ -307,7 +330,7 @@ onMounted(async () => {
                   {{ impactResult.riskLevel }}
                 </el-tag>
                 <el-button
-                  v-write
+                 
                   v-if="status === 'completed' && sid"
                   size="small"
                   type="warning"
@@ -413,7 +436,7 @@ onMounted(async () => {
             <div style="display: flex; justify-content: space-between; align-items: center">
               <h4 style="margin: 0">测试范围建议</h4>
               <el-button
-                v-write
+               
                 v-if="status === 'completed' && sid"
                 size="small"
                 type="warning"
@@ -463,12 +486,28 @@ onMounted(async () => {
             </ul>
           </div>
 
-          <el-divider v-if="testScopeResult.regressionSuggestions.length" />
-          <div v-if="testScopeResult.regressionSuggestions.length">
-            <h5>回归建议</h5>
-            <ul>
-              <li v-for="(s, i) in testScopeResult.regressionSuggestions" :key="i">{{ s }}</li>
-            </ul>
+          <el-divider v-if="suggestionGroups.length" />
+          <div v-if="suggestionGroups.length">
+            <h5>
+              回归建议
+              <span class="suggestion-total">共 {{ testScopeResult.regressionSuggestions.length }} 条</span>
+            </h5>
+            <div v-if="suggestionSummary" class="suggestion-note" data-testid="merge-suggestion-note">{{ suggestionSummary }}</div>
+            <div
+              v-for="(g, gi) in suggestionGroups"
+              :key="gi + '-' + g.topic"
+              class="suggestion-group"
+              :class="{ titled: !!g.topic }"
+              data-testid="merge-suggestion-group"
+            >
+              <div v-if="g.topic" class="suggestion-topic">
+                {{ g.topic }}
+                <span class="suggestion-count">{{ g.suggestions.length }} 条</span>
+              </div>
+              <ul>
+                <li v-for="(s, i) in g.suggestions" :key="i">{{ s }}</li>
+              </ul>
+            </div>
           </div>
         </el-card>
       </el-col>
@@ -537,6 +576,42 @@ export default { components: { Loading } }
   margin-bottom: 16px;
   line-height: 1.6;
 }
+.head-card {
+  margin-bottom: 20px;
+}
+.head-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+.head-row + .head-row {
+  margin-top: 10px;
+}
+.head-label {
+  flex: none;
+  justify-content: center;
+  width: 118px;
+}
+.head-body {
+  flex: 1;
+  min-width: 0;
+  line-height: 22px;
+}
+.head-title {
+  font-weight: 600;
+}
+.head-note {
+  margin-left: 8px;
+  color: var(--el-text-color-regular);
+}
+.head-items {
+  margin: 4px 0 0;
+  padding-left: 18px;
+  color: var(--el-text-color-regular);
+}
+.head-items li {
+  line-height: 20px;
+}
 .mono {
   font-family: monospace;
   font-size: 12px;
@@ -581,5 +656,32 @@ export default { components: { Loading } }
 .case-reason {
   color: var(--el-text-color-secondary);
   font-size: 12px;
+}
+.suggestion-total {
+  margin-left: 8px;
+  font-weight: normal;
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
+}
+.suggestion-note {
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
+  margin-bottom: 8px;
+}
+.suggestion-group.titled {
+  padding: 8px 12px;
+  margin-bottom: 8px;
+  background: var(--el-fill-color-light);
+  border-radius: 4px;
+}
+.suggestion-topic {
+  font-weight: 600;
+  margin-bottom: 4px;
+}
+.suggestion-count {
+  margin-left: 6px;
+  font-weight: normal;
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
 }
 </style>

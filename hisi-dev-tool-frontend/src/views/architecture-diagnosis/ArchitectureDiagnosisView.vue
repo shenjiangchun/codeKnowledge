@@ -35,8 +35,8 @@
         </div>
       </template>
 
-      <!-- 空态 -->
-      <el-empty v-if="!hasProject && !loading" description="选择项目并生成诊断报告" />
+      <!-- 空态：候选是顶栏「分析项目」里勾选的项目，空着通常是还没勾选 -->
+      <el-empty v-if="!hasProject && !loading" :description="emptyHint" data-testid="arch-empty-hint" />
 
       <!-- 加载态 -->
       <div v-if="loading" class="loading-container">
@@ -53,6 +53,27 @@
             <el-alert v-if="viewingSnapshot" type="warning" :closable="false" class="desc-bar">
               <template #title>
                 正在查看历史快照（保存于 {{ report.generatedAt }}）。「导出 Markdown」将导出此快照；点击「生成报告」回到实时诊断。
+              </template>
+            </el-alert>
+            <!-- 图谱新鲜度：图谱落后于代码时如实说明，并写明过滤了多少过期条目（过滤掉的不计分）。旧报告没有这一行 -->
+            <el-alert
+              v-if="report.freshnessSummary"
+              :type="staleGraphItemsFiltered > 0 ? 'warning' : 'info'"
+              :closable="false"
+              show-icon
+              class="desc-bar"
+              data-testid="arch-freshness"
+            >
+              <template #title>
+                {{ report.freshnessSummary }}<template v-if="staleGraphItemsFiltered > 0">
+                  ；已过滤 {{ staleGraphItemsFiltered }} 条来自已不存在的类的条目，没有为它们扣分
+                  <el-tooltip v-if="staleGraphExamples.length" placement="top">
+                    <template #content>
+                      <div v-for="e in staleGraphExamples" :key="e">{{ e }}</div>
+                    </template>
+                    <span class="stale-examples">（举例 {{ staleGraphExamples.length }} 条）</span>
+                  </el-tooltip>
+                </template>
               </template>
             </el-alert>
             <!-- 诊断总览 -->
@@ -128,7 +149,11 @@
                   <span>四层分析</span>
                 </div>
               </template>
-              <div class="chapter-intro">四层检测自上而下：项目级 → 模块级 → 类级 → 方法级，共 11 项坏味道。多数阈值采用「百分位 p95 + 绝对下限」自适应项目规模，避免小项目误报。</div>
+              <div class="chapter-intro">四层检测自上而下：项目级 → 模块级 → 类级 → 方法级。多数阈值采用「百分位 p95 + 绝对下限」自适应项目规模，避免小项目误报。</div>
+              <!-- 源码扫描：分层违规 / 循环依赖 / 超大类直接读源码算，图谱没建或过期也查得出。旧报告没有这一行 -->
+              <div v-if="sourceScanLine" class="chapter-intro" data-testid="arch-source-scan">
+                以下几项直接从源码算，不依赖图谱：{{ sourceScanLine }}。
+              </div>
               <el-tabs v-model="activeChapter" type="border-card">
                 <el-tab-pane label="项目级" name="project">
                   <div class="chapter-content">
@@ -198,6 +223,16 @@
                           </el-table-column>
                           <el-table-column prop="message" label="描述" />
                         </el-table>
+                        <!-- 包级循环直接从源码算；图谱一个环都没给时，上面的表里已经并入了这份结果，就不再列一遍 -->
+                        <template v-if="sourceScan && !cyclesIncludeSource">
+                          <h5>包级循环依赖（源码扫描）</h5>
+                          <div class="metric-desc">包与包互相依赖的强连通分量，按源码里的类间依赖算。</div>
+                          <el-table :data="sourcePackageCycles" size="small" max-height="200" data-testid="arch-source-package-cycles">
+                            <el-table-column prop="message" label="环路" />
+                            <el-table-column prop="size" label="包数" width="80" />
+                          </el-table>
+                          <el-empty v-if="!sourcePackageCycles.length" :description="sourceScan.applicable ? '源码里没有包级循环依赖' : '源码扫描不适用，没有查'" :image-size="50" />
+                        </template>
                         <h4>分层违规</h4>
                         <div class="metric-desc">source → target 违反分层规则（如持久层反向依赖控制器层）。</div>
                         <el-table :data="chapterData('module', 'layerViolations')" size="small" max-height="180">
@@ -254,6 +289,44 @@
                     <div class="metric-desc">枢纽类 = 扇入（被多少类依赖）与扇出（依赖多少类）双高。柱状图：蓝 = 扇入，绿 = 扇出。</div>
                     <div v-if="hubClasses.length" ref="hubChartRef" class="class-chart" />
                     <el-empty v-else description="暂无枢纽类数据" :image-size="60" />
+                    <!-- 以下三项直接从源码算（旧报告没有 sourceScan，整块不显示） -->
+                    <template v-if="sourceScan">
+                      <h4>控制器直连数据层（源码扫描）</h4>
+                      <div class="metric-desc">控制器直接依赖仓库 / Mapper / DAO / EntityManager / JDBC 模板 / 驱动 / 数据源，跳过了业务层。</div>
+                      <el-table :data="controllerLayerViolations" size="small" max-height="220" data-testid="arch-controller-layer-violations">
+                        <el-table-column label="控制器" min-width="150">
+                          <template #default="{ row }">{{ shortName(row.className) }}</template>
+                        </el-table-column>
+                        <el-table-column prop="kindLabel" label="依赖类型" width="110" />
+                        <el-table-column prop="dependsOn" label="依赖" min-width="180" />
+                        <el-table-column label="出现位置" min-width="180">
+                          <template #default="{ row }">
+                            <span>{{ row.viaLabel }}{{ row.member ? ' ' + row.member : '' }}{{ row.line ? '（第 ' + row.line + ' 行）' : '' }}</span>
+                          </template>
+                        </el-table-column>
+                      </el-table>
+                      <el-empty v-if="!controllerLayerViolations.length" :description="sourceScan.applicable ? '没有控制器直连数据层' : '源码扫描不适用，没有查'" :image-size="50" />
+                      <h4>超大类（源码扫描）</h4>
+                      <div class="metric-desc">行数 ≥ {{ oversizedThresholds.maxLines }} 或方法数 ≥ {{ oversizedThresholds.maxMethods }} 的类（超出一倍按 HIGH 计）。</div>
+                      <el-table :data="oversizedClasses" size="small" max-height="220" data-testid="arch-oversized-classes">
+                        <el-table-column label="类名" min-width="180">
+                          <template #default="{ row }">{{ shortName(row.className) }}</template>
+                        </el-table-column>
+                        <el-table-column prop="lines" label="行数" width="90" />
+                        <el-table-column prop="methodCount" label="方法数" width="90" />
+                        <el-table-column label="原因" min-width="220">
+                          <template #default="{ row }">{{ (row.reasons || []).join('；') }}</template>
+                        </el-table-column>
+                      </el-table>
+                      <el-empty v-if="!oversizedClasses.length" :description="sourceScan.applicable ? '没有超大类' : '源码扫描不适用，没有查'" :image-size="50" />
+                      <h4>类级循环依赖（源码扫描）</h4>
+                      <div class="metric-desc">类与类互相依赖的强连通分量，按源码里的类间调用算。</div>
+                      <el-table :data="sourceClassCycles" size="small" max-height="200" data-testid="arch-source-class-cycles">
+                        <el-table-column prop="message" label="环路" />
+                        <el-table-column prop="size" label="类数" width="80" />
+                      </el-table>
+                      <el-empty v-if="!sourceClassCycles.length" :description="sourceScan.applicable ? '源码里没有类级循环依赖' : '源码扫描不适用，没有查'" :image-size="50" />
+                    </template>
                     <el-collapse v-model="detailCollapse">
                       <el-collapse-item title="类级明细" name="class">
                         <h4>上帝类</h4>
@@ -397,6 +470,7 @@ import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
 import { getReport, getSnapshots, getSnapshotReport, exportReport } from '@/api/architectureDiagnosis'
 import type { DiagnosisReport, SnapshotItem, MethodHotspot, ClassMetric } from '@/types/architectureDiagnosis'
+import { sourceScanLine as formatSourceScanLine, DEFAULT_OVERSIZED_LINES, DEFAULT_OVERSIZED_METHODS } from './sourceScan'
 import DsmMatrix from '@/views/knowledge-graph/components/DsmMatrix.vue'
 import AiDeepAnalysisPanel from './AiDeepAnalysisPanel.vue'
 
@@ -428,6 +502,15 @@ const realtimeProjectPaths = computed(() => {
   return proj ? [proj.path] : []
 })
 const hasProject = computed(() => realtimeProjectPaths.value.length > 0)
+
+/**
+ * 一个项目都没勾时的说明。这个页面的候选来自顶栏「分析项目」里勾选的项目（不是服务器扫描结果），
+ * 所以空着通常是还没勾选——先说去哪儿勾，再说「勾选列表里也是空的」时该找谁。
+ * 窄窗口（≤1024px）下顶栏那个按钮只显示当前范围，没勾选时写着「未选择」。
+ */
+const emptyHint = computed(() => (appStore.selectedProjects.length === 0
+  ? '还没有选择要诊断的代码仓库：在顶栏点「分析项目」勾选（窄窗口下显示为「未选择」），回来再点「生成报告」。如果那里一个仓库都没有，说明服务器上还没有登记代码仓库，请管理员先配置项目目录或克隆项目。'
+  : '选择项目并生成诊断报告'))
 
 // 历史快照模式下，DsmMatrix 使用快照内的 dsm + 类调用图（本地下钻，不触发实时 API）
 const dsmExternal = computed(() => {
@@ -494,6 +577,22 @@ function envelopeItems(chapter: 'project' | 'module' | 'class' | 'method', key: 
   const data = report.value?.chapters?.[chapter] as Record<string, any> | undefined
   return (data?.[key]?.items as any[]) || []
 }
+
+// ── 源码扫描的三项 + 图谱新鲜度（旧报告 / 旧快照没有这些字段：对应的块整块不显示）──
+const sourceScan = computed(() => report.value?.sourceScan)
+const sourceScanLine = computed(() => formatSourceScanLine(sourceScan.value))
+const staleGraphItemsFiltered = computed(() => report.value?.staleGraphItemsFiltered ?? 0)
+const staleGraphExamples = computed<string[]>(() => report.value?.staleGraphExamples ?? [])
+const oversizedThresholds = computed(() => ({
+  maxLines: sourceScan.value?.thresholds?.oversizedClassMaxLines ?? DEFAULT_OVERSIZED_LINES,
+  maxMethods: sourceScan.value?.thresholds?.oversizedClassMaxMethods ?? DEFAULT_OVERSIZED_METHODS,
+}))
+const controllerLayerViolations = computed<any[]>(() => envelopeItems('class', 'controllerLayerViolations'))
+const oversizedClasses = computed<any[]>(() => envelopeItems('class', 'oversizedClasses'))
+const sourceClassCycles = computed<any[]>(() => envelopeItems('class', 'sourceClassCycles'))
+const sourcePackageCycles = computed<any[]>(() => envelopeItems('module', 'sourcePackageCycles'))
+/** 上面「循环依赖」表里是不是已经并入了源码扫出的包级循环（图谱一个环都没给时后端会并进去） */
+const cyclesIncludeSource = computed(() => chapterCycles.value.some(c => c?.source === 'source-scan'))
 
 const scoreColor = computed(() => {
   const score = report.value?.healthScore ?? 100
@@ -891,6 +990,11 @@ watch(() => appStore.selectedProjects, (projects) => {
   color: var(--el-text-color-secondary);
   font-size: 13px;
   margin-bottom: 8px;
+}
+
+.stale-examples {
+  cursor: help;
+  text-decoration: underline dotted;
 }
 
 .metric-desc {

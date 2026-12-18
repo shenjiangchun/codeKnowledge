@@ -9,11 +9,20 @@
  */
 
 import { describe, test, expect, vi, beforeEach, afterEach } from 'vitest'
+import { flushPromises } from '@vue/test-utils'
 import axios from 'axios'
 import type { AxiosResponse, AxiosError } from 'axios'
 
-// Mock axios
-vi.mock('axios', () => {
+// 用 vi.hoisted 建 mock：下面 401 去重那组用例会 vi.resetModules() 重新导入 request.ts，
+// mock 的工厂会再跑一遍——工厂每次必须返回同一个对象，拦截器回调才有固定的地方取
+const { mockAxios, mockElMessage, authStoreMock, useAuthStoreMock } = vi.hoisted(() => {
+  const mockElMessageFn = vi.fn()
+  const mockElMessage = Object.assign(mockElMessageFn, {
+    error: vi.fn(),
+    warning: vi.fn(),
+    success: vi.fn(),
+    info: vi.fn()
+  })
   const mockAxios = {
     create: vi.fn(() => mockAxios),
     interceptors: {
@@ -34,21 +43,26 @@ vi.mock('axios', () => {
     put: vi.fn(),
     delete: vi.fn()
   }
+  // 401 时 request.ts 会动态导入 auth store 并把登录框打开：这里给一个不依赖 pinia 的替身
+  const authStoreMock = { showLoginDialog: false }
+  const useAuthStoreMock = vi.fn(() => authStoreMock)
+  return { mockAxios, mockElMessageFn, mockElMessage, authStoreMock, useAuthStoreMock }
+})
+
+// Mock axios
+vi.mock('axios', () => {
   return {
     default: mockAxios
   }
 })
 
 // Mock ElMessage - 需要支持 ElMessage.error(), ElMessage.warning() 等调用方式
-const mockElMessageFn = vi.fn()
-const mockElMessage = Object.assign(mockElMessageFn, {
-  error: vi.fn(),
-  warning: vi.fn(),
-  success: vi.fn(),
-  info: vi.fn()
-})
 vi.mock('element-plus', () => ({
   ElMessage: mockElMessage
+}))
+
+vi.mock('@/stores/auth', () => ({
+  useAuthStore: useAuthStoreMock
 }))
 
 describe('request.ts 响应拦截器', () => {
@@ -57,7 +71,8 @@ describe('request.ts 响应拦截器', () => {
 
   beforeEach(async () => {
     vi.clearAllMocks()
-    // 重新导入以触发拦截器注册
+    // 重新导入以触发拦截器注册；resetModules 让每条用例拿到一份干净的模块（401 去重的时间窗状态不串）
+    vi.resetModules()
     await import('@/utils/request')
     const mockAxios = vi.mocked(axios) as unknown as {
       _successHandler: (response: AxiosResponse) => any
@@ -319,6 +334,131 @@ describe('request.ts 响应拦截器', () => {
 
       const { ElMessage } = await import('element-plus')
       expect(ElMessage.error).toHaveBeenCalledWith('请求配置错误')
+    })
+  })
+
+  describe('401 去重：未登录打开首页时多个请求一起 401', () => {
+    const WINDOW_MS = 3000
+    const unauthorized = (message?: string) => ({
+      response: { status: 401, data: message ? { code: 401, message } : {} },
+    }) as AxiosError
+
+    beforeEach(() => {
+      // 只接管 Date：时间窗按它算，定时器和 Promise 照常走
+      vi.useFakeTimers({ toFake: ['Date'] })
+      vi.setSystemTime(new Date('2026-12-15T10:00:00'))
+      authStoreMock.showLoginDialog = false
+    })
+
+    afterEach(() => {
+      vi.useRealTimers()
+    })
+
+    test('同一时刻 5 个请求一起 401：只提示一次、只弹一次登录框', async () => {
+      // 回归：以前每个请求各弹一条「请先登录后再执行此操作」，未登录打开首页一次弹 5 条
+      for (let i = 0; i < 5; i++) {
+        await expect(errorHandler(unauthorized('请先登录后再执行此操作'))).rejects.toThrow()
+      }
+
+      const { ElMessage } = await import('element-plus')
+      expect(ElMessage).toHaveBeenCalledTimes(1)
+      expect(ElMessage).toHaveBeenCalledWith(expect.objectContaining({
+        type: 'warning',
+        message: '请先登录后再执行此操作'
+      }))
+      await flushPromises()
+      expect(useAuthStoreMock).toHaveBeenCalledTimes(1)
+      expect(authStoreMock.showLoginDialog).toBe(true)
+    })
+
+    test('每个 401 照样向上抛（调用方还是要拿到失败），只是不重复提示', async () => {
+      const first = unauthorized()
+      const second = unauthorized()
+      await expect(errorHandler(first)).rejects.toBe(first)
+      await expect(errorHandler(second)).rejects.toBe(second)
+      const { ElMessage } = await import('element-plus')
+      expect(ElMessage).toHaveBeenCalledTimes(1)
+    })
+
+    test('时间窗过去之后再来的 401 会重新提示、重新弹登录框', async () => {
+      await expect(errorHandler(unauthorized())).rejects.toThrow()
+      vi.setSystemTime(Date.now() + WINDOW_MS)
+      await expect(errorHandler(unauthorized('登录已过期，请重新登录'))).rejects.toThrow()
+
+      const { ElMessage } = await import('element-plus')
+      expect(ElMessage).toHaveBeenCalledTimes(2)
+      await flushPromises()
+      expect(useAuthStoreMock).toHaveBeenCalledTimes(2)
+    })
+
+    test('时间窗内的后到的 401：登录框不重复打开', async () => {
+      await expect(errorHandler(unauthorized())).rejects.toThrow()
+      await flushPromises()
+      authStoreMock.showLoginDialog = false // 用户把登录框关了
+      vi.setSystemTime(Date.now() + WINDOW_MS - 1)
+      await expect(errorHandler(unauthorized())).rejects.toThrow()
+      await flushPromises()
+      expect(authStoreMock.showLoginDialog).toBe(false)
+    })
+  })
+
+  describe('保存服务器配置成功的通知（「在看项目」的扫描缓存据此作废）', () => {
+    const saved = (method: string, url: string) => successHandler({
+      data: { code: 200, message: 'success', data: null },
+      config: { method, url },
+    } as AxiosResponse)
+
+    test('POST /settings/config 成功后通知监听者；取消监听后不再通知', async () => {
+      const { onServerConfigSaved } = await import('@/utils/request')
+      const listener = vi.fn()
+      const off = onServerConfigSaved(listener)
+
+      await saved('post', '/settings/config')
+      expect(listener).toHaveBeenCalledTimes(1)
+
+      off()
+      await saved('post', '/settings/config')
+      expect(listener).toHaveBeenCalledTimes(1)
+    })
+
+    test('读取配置、保存代理、别的 POST、保存失败：都不通知', async () => {
+      const { onServerConfigSaved } = await import('@/utils/request')
+      const listener = vi.fn()
+      onServerConfigSaved(listener)
+
+      await saved('get', '/settings/config')
+      await saved('post', '/settings/proxy')
+      await saved('post', '/team/projects')
+      await expect(successHandler({
+        data: { code: 500, message: '保存失败', data: null },
+        config: { method: 'post', url: '/settings/config' },
+      } as AxiosResponse)).rejects.toThrow('保存失败')
+      expect(listener).not.toHaveBeenCalled()
+    })
+
+    test('监听者出错不影响这次请求的返回，也不挡住其它监听者', async () => {
+      const { onServerConfigSaved } = await import('@/utils/request')
+      const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+      const boom = vi.fn(() => { throw new Error('监听出错') })
+      const ok = vi.fn()
+      onServerConfigSaved(boom)
+      onServerConfigSaved(ok)
+
+      // 拦截器成功时直接返回解包后的数据（不是 Promise）
+      expect(saved('post', '/settings/config')).toBeNull()
+      expect(ok).toHaveBeenCalledTimes(1)
+      errSpy.mockRestore()
+    })
+
+    test('认得出「保存配置」这个请求：带 /api 前缀、带查询串、大小写都算；别的都不算', async () => {
+      const { isServerConfigSave } = await import('@/utils/request')
+      expect(isServerConfigSave({ method: 'post', url: '/settings/config' })).toBe(true)
+      expect(isServerConfigSave({ method: 'POST', url: '/api/settings/config?x=1' })).toBe(true)
+      expect(isServerConfigSave({ method: 'post', url: '/settings/config/' })).toBe(true)
+      expect(isServerConfigSave({ method: 'put', url: '/settings/config' })).toBe(false)
+      expect(isServerConfigSave({ method: 'post', url: '/settings/configuration' })).toBe(false)
+      expect(isServerConfigSave({ method: 'get', url: '/settings/config' })).toBe(false)
+      expect(isServerConfigSave(undefined)).toBe(false)
     })
   })
 })

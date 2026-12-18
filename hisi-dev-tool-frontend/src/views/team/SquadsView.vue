@@ -32,7 +32,7 @@
           <div class="squad-head">
             <b class="squad-name">{{ s.name }}</b>
             <span class="muted">
-              成员 {{ memberListOf(s).length }} 人<template v-if="s.leadName"> · 负责人 {{ s.leadName }}</template>
+              成员 {{ memberListOf(s).length }} 人<template v-if="s.leadName"> · 负责人 <span :title="'@' + s.leadName">{{ s.leadDisplayName || s.leadName }}</span></template>
             </span>
             <span class="spring" />
             <template v-if="canManage">
@@ -50,12 +50,13 @@
               :closable="canManage"
               effect="plain"
               class="member-chip"
+              :title="'@' + m.username"
               :disable-transitions="true"
               @close="removeMember(s, m)"
             >
               <span class="member-chip-inner">
-                <UserAvatar :name="m.username" :size="18" />
-                {{ m.username }}
+                <UserAvatar :name="m.displayName || m.username" :size="18" />
+                {{ m.displayName || m.username }}
               </span>
             </el-tag>
           </div>
@@ -72,7 +73,7 @@
       </el-empty>
     </template>
 
-    <el-dialog v-model="createVisible" title="新建小队" width="420px">
+    <el-dialog v-model="createVisible" title="新建小队" width="min(420px, 100vw - 32px)">
       <el-form label-position="top" @submit.prevent="create">
         <el-form-item label="小队名称">
           <el-input v-model="form.name" placeholder="如：后端组、网关小组" autofocus @keyup.enter="create" />
@@ -84,7 +85,7 @@
       </template>
     </el-dialog>
 
-    <el-dialog v-model="memberVisible" :title="`加成员 — ${activeSquad?.name ?? ''}`" width="480px">
+    <el-dialog v-model="memberVisible" :title="`加成员 — ${activeSquad?.name ?? ''}`" width="min(480px, 100vw - 32px)">
       <el-form label-position="top">
         <el-form-item label="选择成员">
           <UserPicker
@@ -106,7 +107,7 @@
       </template>
     </el-dialog>
 
-    <el-dialog v-model="issueVisible" :title="`归属 issue 到小队 — ${activeSquad?.name ?? ''}`" width="520px">
+    <el-dialog v-model="issueVisible" :title="`归属 issue 到小队 — ${activeSquad?.name ?? ''}`" width="min(520px, 100vw - 32px)">
       <el-form label-position="top">
         <el-form-item label="选择 issue">
           <IssuePicker v-model="issueForm.issueId" :project-id="projectId" />
@@ -119,7 +120,7 @@
       </template>
     </el-dialog>
 
-    <el-drawer v-model="issuesVisible" :title="`小队名下的 issue — ${activeSquad?.name ?? ''}`" size="480px">
+    <el-drawer v-model="issuesVisible" :title="`小队名下的 issue — ${activeSquad?.name ?? ''}`" size="min(480px, 100vw - 32px)">
       <div v-for="i in squadIssues" :key="String(i.id)" class="sub-row">
         <span class="muted">#{{ i.identifier }}</span>
         <span class="grow">{{ i.title }}</span>
@@ -138,6 +139,7 @@ import type { TeamIssue } from '@/api/issue'
 import { teamOpsApi, type SquadRow } from '@/api/team-ops'
 import { useTeamProject } from '@/composables/useTeamProject'
 import { useCreateHandoff } from '@/composables/useShell'
+import { usePeopleNames } from '@/views/team/usePeopleNames'
 import TeamPageHeader from '@/components/team/TeamPageHeader.vue'
 import TeamProjectSelect from '@/components/team/TeamProjectSelect.vue'
 import NoTeamProject from '@/components/team/NoTeamProject.vue'
@@ -149,7 +151,7 @@ import UserAvatar from '@/components/team/UserAvatar.vue'
  * 小队（v7.0 体验补全）：
  * - 团队项目来自全站共享的 stores/team；建小队不再卡在「忘了先选项目」
  * - 加成员 / 归属 issue 用选择器（姓名、#序号 模糊搜索），不再手输 id
- * - 成员显示姓名头像；非项目负责人/管理员只读，并写明原因
+ * - 负责人和成员显示姓名（接口带 displayName），悬停看用户名；非项目负责人/管理员只读，并写明原因
  */
 const STATUS_LABEL: Record<string, string> = {
   backlog: '待规划', todo: '待办', in_progress: '进行中', in_review: '评审中', done: '已完成',
@@ -159,6 +161,7 @@ const STATUS_TAG: Record<string, 'success' | 'warning' | 'danger' | 'info' | 'pr
 }
 
 const { store: teamStore, projectId, project, ready } = useTeamProject(load)
+const names = usePeopleNames()
 /** 建小队/加成员/归属 issue：管理员或项目负责人（与后端同口径） */
 const canManage = computed(() => teamStore.canManage)
 
@@ -187,8 +190,8 @@ useCreateHandoff('/team/squads', openCreate, {
   denied: () => ElMessage.info('只有项目负责人/管理员可以建小队'),
 })
 
-/** 接口回填了姓名就用它；旧数据没有时回落到 id 列表 */
-function memberListOf(s: SquadRow): { id: string; username: string }[] {
+/** 接口回填了成员就用它（带姓名）；旧数据没有时回落到 id 列表 */
+function memberListOf(s: SquadRow): { id: string; username: string; displayName?: string }[] {
   return s.members ?? s.memberIds.map(id => ({ id: String(id), username: `用户${id}` }))
 }
 
@@ -210,6 +213,10 @@ async function load() {
   if (pid !== projectId.value) return
   rows.value = s.status === 'fulfilled' ? s.value : []
   members.value = m.status === 'fulfilled' ? m.value : []
+  // 小队成员的姓名顺手记进全站共用的缓存；没带姓名的按用户名查一次
+  const withNames = rows.value.flatMap(x => x.members ?? [])
+  names.prime(withNames.map(x => ({ id: x.id, username: x.username, displayName: x.displayName ?? '' })))
+  names.ensure(rows.value.map(x => x.leadName).filter((x): x is string => Boolean(x)))
 }
 
 function openCreate() {
@@ -262,10 +269,10 @@ async function addMember() {
   }
 }
 
-async function removeMember(s: SquadRow, m: { id: string; username: string }) {
+async function removeMember(s: SquadRow, m: { id: string; username: string; displayName?: string }) {
   try {
     await teamOpsApi.removeSquadMember(projectId.value, String(s.id), m.id)
-    ElMessage.success(`已把 ${m.username} 移出小队`)
+    ElMessage.success(`已把 ${m.displayName || m.username} 移出小队`)
     await load()
   } catch {
     ElMessage.error('移除失败')

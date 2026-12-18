@@ -40,7 +40,39 @@
       </template>
     </el-table>
 
-    <el-dialog v-model="createVisible" title="新建定时任务" width="520px" :close-on-click-modal="false">
+    <!-- issue 唤醒规则（F9）：这些规则按 issue 维护，这里一起列出来，能看出绑定哪个智能体、有没有触发过 -->
+    <div class="wakeup-section" data-testid="schedules-wakeups">
+      <div class="wakeup-head">
+        <h3>issue 唤醒规则</h3>
+        <p class="muted">在 issue 详情里添加：评论、状态变化、到点等条件触发时唤醒智能体。这里只读汇总，方便统一查看。</p>
+      </div>
+      <el-table :data="projectWakeups" v-loading="wakeupsLoading" border stripe size="small"
+        :empty-text="currentProjectId ? '这个项目还没有唤醒规则' : '先选择一个团队项目'">
+        <el-table-column label="issue" min-width="220">
+          <template #default="{ row }">
+            <el-link type="primary" @click="openIssueOf(row)">
+              #{{ row.issueIdentifier }} {{ row.issueTitle }}
+            </el-link>
+          </template>
+        </el-table-column>
+        <el-table-column label="规则类型" width="130">
+          <template #default="{ row }">{{ wakeupKindLabel(row.kind) }}</template>
+        </el-table-column>
+        <el-table-column label="绑定的智能体" min-width="140">
+          <template #default="{ row }">{{ row.agentName || '默认智能体' }}</template>
+        </el-table-column>
+        <el-table-column label="状态" width="90">
+          <template #default="{ row }">
+            <el-tag size="small" :type="row.active ? 'success' : 'info'">{{ row.active ? '启用' : '关闭' }}</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="上次触发" width="170">
+          <template #default="{ row }">{{ row.lastFiredAt ? formatTime(row.lastFiredAt) : '还没触发过' }}</template>
+        </el-table-column>
+      </el-table>
+    </div>
+
+    <el-dialog v-model="createVisible" title="新建定时任务" width="min(520px, 100vw - 32px)" :close-on-click-modal="false">
       <el-form label-position="top">
         <el-form-item label="名称">
           <el-input v-model="form.name" placeholder="如：每天早上构建代码图谱" autofocus />
@@ -80,7 +112,7 @@
       </template>
     </el-dialog>
 
-    <el-drawer v-model="runsVisible" :title="`执行记录 — ${activeSchedule?.name ?? ''}`" size="520px">
+    <el-drawer v-model="runsVisible" :title="`执行记录 — ${activeSchedule?.name ?? ''}`" size="min(520px, 100vw - 32px)">
       <el-table :data="runs" size="small">
         <el-table-column prop="status" label="状态" width="100">
           <template #default="{ row }">{{ runStatusLabel(row.status) }}</template>
@@ -98,15 +130,21 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { teamOpsApi, type ScheduleRow, type ScheduleRun } from '@/api/team-ops'
+import { useRouter } from 'vue-router'
+import { teamOpsApi, type ScheduleRow, type ScheduleRun, type ProjectWakeupRow } from '@/api/team-ops'
 import { useAuthStore } from '@/stores/auth'
+import { useTeamStore } from '@/stores/team'
+import { wakeupKindLabel } from './wakeupText'
 import TeamPageHeader from '@/components/team/TeamPageHeader.vue'
 
 /**
  * 定时自动化（v7.0 体验补全）：触发时间用日期时间选择器、周期用下拉，
  * 取代原先手填「Unix 秒 / 间隔秒数」；写操作仅管理员（成员只读）。
+ * 下半页汇总 issue 唤醒规则（F9）：只读，从 issue 详情里维护。
  */
 const authStore = useAuthStore()
+const teamStore = useTeamStore()
+const router = useRouter()
 const isAdmin = computed(() => authStore.isAdmin)
 
 const rows = ref<ScheduleRow[]>([])
@@ -117,6 +155,16 @@ const runsVisible = ref(false)
 const runs = ref<ScheduleRun[]>([])
 const activeSchedule = ref<ScheduleRow | null>(null)
 const form = reactive({ name: '', workKind: 'analysis', triggerKind: 'once', timeValue: '' as string })
+
+/** issue 唤醒规则（F9）：随当前团队项目加载 */
+const projectWakeups = ref<ProjectWakeupRow[]>([])
+const wakeupsLoading = ref(false)
+const currentProjectId = computed(() => teamStore.currentId)
+
+function openIssueOf(row: ProjectWakeupRow) {
+  teamStore.requestOpenIssue(row.issueId)
+  router.push('/team/issues')
+}
 
 const INTERVALS = [
   { value: 3600, label: '每小时' }, { value: 21600, label: '每 6 小时' }, { value: 86400, label: '每天' },
@@ -166,6 +214,22 @@ async function load() {
     ElMessage.error('加载失败')
   } finally {
     loading.value = false
+  }
+  loadWakeups()
+}
+
+async function loadWakeups() {
+  if (!teamStore.currentId) {
+    projectWakeups.value = []
+    return
+  }
+  wakeupsLoading.value = true
+  try {
+    projectWakeups.value = await teamOpsApi.listProjectWakeups(teamStore.currentId)
+  } catch {
+    projectWakeups.value = []
+  } finally {
+    wakeupsLoading.value = false
   }
 }
 
@@ -231,3 +295,23 @@ async function remove(row: ScheduleRow) {
 
 onMounted(load)
 </script>
+
+<style scoped>
+.wakeup-section {
+  margin-top: 24px;
+}
+.wakeup-head {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  margin-bottom: 8px;
+}
+.wakeup-head h3 {
+  margin: 0;
+  font-size: 16px;
+}
+.muted {
+  color: var(--el-text-color-secondary);
+  font-size: 13px;
+}
+</style>

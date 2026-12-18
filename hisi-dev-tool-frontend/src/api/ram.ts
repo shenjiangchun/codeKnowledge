@@ -69,16 +69,66 @@ export function ramStreamUrl(sessionId: string, afterSeq?: number): string {
   return typeof afterSeq === 'number' && afterSeq > 0 ? `${base}?afterSeq=${afterSeq}` : base
 }
 
+/**
+ * 人工门摘要（GET /ram/sessions/{sid} 的 hitlGate；没有挂着的人工门时为 null）。
+ * 普通的节点确认只有 nodeName；校验门多出 kind / title / blockers / attempt / autoReworkDone。
+ */
+export interface RamHitlGate {
+  nodeName?: string | null
+  /** 'verify_rework' = 末尾校验没过、停在人工门；没有 kind 的是普通节点确认 */
+  kind?: string | null
+  title?: string | null
+  blockers?: string[]
+  attempt?: number | null
+  autoReworkDone?: boolean
+}
+
 export interface SessionInfoResponse {
   status: string
   currentSeq: number
   clarifyPending: boolean
   hitlPending: boolean
   hitlNodeName?: string
+  /** 按状态和事件推断的当前节点（clarify / impact / implement / verify / tech_plan） */
+  currentNode?: string | null
+  hitlGate?: RamHitlGate | null
 }
 
 export function getRamSession(sessionId: string): Promise<SessionInfoResponse> {
   return request.get(`/ram/sessions/${sessionId}`)
+}
+
+/** 节点的中文名：会话列表、人工门卡片都用这一份（界面上不直接出现英文节点名）。 */
+export const RAM_NODE_LABELS: Record<string, string> = {
+  clarify: '澄清',
+  impact: '影响分析',
+  implement: '实现方案',
+  verify: '校验',
+  tech_plan: '技术方案',
+}
+
+export function ramNodeLabel(node: string | null | undefined): string {
+  const key = (node ?? '').trim()
+  return RAM_NODE_LABELS[key] ?? (key || '—')
+}
+
+/** 校验门的 kind（后端 RequirementAnalysisOrchestrator.GATE_KIND） */
+export const VERIFY_REWORK_KIND = 'verify_rework'
+
+/** HITL 事件 / 会话信息里的人工门摘要：没有 nodeName 就当成没有。 */
+export function parseHitlGate(payload: Record<string, unknown> | null | undefined): RamHitlGate | null {
+  if (!payload || typeof payload !== 'object') return null
+  const node = payload['nodeName']
+  if (typeof node !== 'string' || !node) return null
+  const blockers = payload['blockers']
+  return {
+    nodeName: node,
+    kind: typeof payload['kind'] === 'string' ? payload['kind'] : null,
+    title: typeof payload['title'] === 'string' ? payload['title'] : null,
+    blockers: Array.isArray(blockers) ? blockers.map(b => (typeof b === 'string' ? b : JSON.stringify(b))).filter(Boolean) : [],
+    attempt: typeof payload['attempt'] === 'number' ? payload['attempt'] : null,
+    autoReworkDone: payload['autoReworkDone'] === true,
+  }
 }
 
 /** Trigger the tech_plan node manually for a session. */

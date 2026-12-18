@@ -259,10 +259,10 @@ onUnmounted(() => clearInterval(pollTimer))
       </div>
     </header>
 
-    <!-- V3 分组页签：待办与清零（本页）/ Agent 会话（内置会话页）。修复运行在下方流水线与运行监视器里 -->
+    <!-- V3 分组页签：待办与清零（本页）/ 会话（内置智能体的对话页）。修复运行在下方流水线与运行监视器里 -->
     <nav class="wb-tabs" aria-label="工作台分组">
       <span class="wb-tab on" aria-current="page">待办与清零</span>
-      <router-link class="wb-tab" to="/ram/chat">Agent 会话</router-link>
+      <router-link class="wb-tab" to="/ram/chat">会话</router-link>
     </nav>
 
     <section class="wb-card mission">

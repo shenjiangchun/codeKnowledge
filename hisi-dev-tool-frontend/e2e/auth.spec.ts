@@ -57,8 +57,8 @@ test.describe('认证', () => {
     await inputs.nth(1).fill('definitely-wrong-password-xyz')
     await dialog.locator('button[type="submit"]').first().click()
 
-    // 错误提示（ElMessage error / 表单错误文案皆可）
-    await expect(page.locator('.el-message--error, .el-form-item__error').first()).toBeVisible({ timeout: 10000 })
+    // 错误提示（登录框里的 el-alert / ElMessage error / 表单错误文案皆可；这一轮登录框改成了框内常驻提示）
+    await expect(page.locator('[data-testid="login-error"], .el-message--error, .el-form-item__error').first()).toBeVisible({ timeout: 10000 })
     // 对话框仍在（没登录成功）
     await expect(dialog).toBeVisible()
   })
@@ -82,7 +82,7 @@ test.describe('认证', () => {
     await inputs.nth(1).fill('whatever-123')
     await dialog.locator('button[type="submit"]').first().click()
 
-    await expect(page.locator('.el-message--error, .el-form-item__error').first()).toBeVisible({ timeout: 10000 })
+    await expect(page.locator('[data-testid="login-error"], .el-message--error, .el-form-item__error').first()).toBeVisible({ timeout: 10000 })
     await expect(dialog).toBeVisible()
   })
 

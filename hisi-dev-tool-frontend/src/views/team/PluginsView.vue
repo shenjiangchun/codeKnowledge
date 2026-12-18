@@ -32,7 +32,7 @@
       </template>
     </el-table>
 
-    <el-dialog v-model="installVisible" title="安装插件（同名 = 上传新版本）" width="520px">
+    <el-dialog v-model="installVisible" title="安装插件（同名 = 上传新版本）" width="min(520px, 100vw - 32px)">
       <el-form label-position="top">
         <el-form-item label="名称">
           <el-input v-model="form.name" placeholder="插件名" autofocus />

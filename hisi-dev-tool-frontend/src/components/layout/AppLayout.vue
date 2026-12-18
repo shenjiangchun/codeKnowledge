@@ -4,11 +4,15 @@ import { useRoute } from 'vue-router'
 import AppHeader from './AppHeader.vue'
 import AppSidebar from './AppSidebar.vue'
 import { useAuthStore } from '@/stores/auth'
+import { useTeamStore } from '@/stores/team'
 import { useShell } from '@/composables/useShell'
 import { useSelectEscape } from '@/composables/useSelectEscape'
 
 const authStore = useAuthStore()
 onMounted(() => authStore.init())
+// 「登录后拉团队项目清单」的监听在 stores/team 里，布局根先把这个 store 建好：
+// 不管落在哪个页面、侧栏是展开还是折叠成图标轨，登录态一出现清单就会去拉（P18）
+useTeamStore()
 // 对话框/抽屉里用过下拉之后，Esc 仍然关得掉（Element Plus 的 el-select 会吞掉 Esc）
 useSelectEscape()
 

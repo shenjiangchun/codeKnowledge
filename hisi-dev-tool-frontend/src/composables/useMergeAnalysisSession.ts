@@ -186,10 +186,19 @@ export function useMergeAnalysisSession(): UseMergeAnalysisReturn {
       else if (session.status === 'FAILED' || session.status === 'ABORTED') status.value = 'error'
       else status.value = 'running'
     } catch {
-      // 拿不到状态就按事件兜底：有 HITL_REQ 且无完成事件 → 待确认
+      // 拿不到状态就按事件兜底。决策人已答复（HITL_RES 在 HITL_REQ 之后）而没见到完成事件：
+      // 老会话的完成事件可能没写全（2026-12-16 角色复测：DB 已 DONE 但事件流缺 RUN_COMPLETED），按完成对待，
+      // 别把「导出 MD」永久禁掉。
       const types = events.value.map(e => e.type)
-      if (types.includes('HITL_REQ') && !types.includes('RUN_COMPLETED')) status.value = 'waiting_confirm'
-      else if (status.value === 'idle') status.value = 'running'
+      const hitlRes = types.lastIndexOf('HITL_RES')
+      const hitlReq = types.lastIndexOf('HITL_REQ')
+      if (hitlReq >= 0 && hitlRes > hitlReq) {
+        status.value = 'completed'
+      } else if (types.includes('HITL_REQ') && !types.includes('RUN_COMPLETED')) {
+        status.value = 'waiting_confirm'
+      } else if (status.value === 'idle') {
+        status.value = 'running'
+      }
     }
 
     if (afterSeq > lastSeq.value) {

@@ -3,7 +3,7 @@ import { ref, watch, computed } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { Plus, Close } from '@element-plus/icons-vue'
-import { projectApi } from '@/api/project'
+import { emptyProjectCandidatesHint, projectApi } from '@/api/project'
 import { listRemoteProjects } from '@/api/remote-project'
 import { listBranches, type ImageContent } from '@/api/merge-analysis'
 import type { GitRepositoryInfo } from '@/types/callchain'
@@ -184,6 +184,10 @@ fetchProjects()
               </div>
             </el-option>
           </el-select>
+          <!-- 候选为空：说清楚原因、该找谁（以前下拉里只有一行「暂无数据」） -->
+          <div v-if="projects.length === 0 && !loadingProjects" class="empty-hint" data-testid="project-candidates-empty">
+            {{ emptyProjectCandidatesHint() }}刷新本页（F5）可以重新扫描。
+          </div>
         </el-form-item>
         <el-form-item label="源分支 (feature)">
           <el-select
@@ -256,6 +260,13 @@ fetchProjects()
 .merge-analysis-input {
   max-width: 700px;
   margin: 40px auto;
+}
+
+.empty-hint {
+  margin-top: 6px;
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
+  line-height: 1.6;
 }
 
 /* 图片上传样式 */

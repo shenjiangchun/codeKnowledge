@@ -4,8 +4,8 @@
       <template #context>
         <TeamProjectSelect />
       </template>
-      <el-button type="primary" :disabled="!canCreate" :title="createTitle" @click="openCreate">新建 Issue</el-button>
-      <el-button :disabled="!projectId || !isPrivileged" @click="openColumns">自定义列</el-button>
+      <el-button type="primary" :disabled="!canCreateNow" :title="createTitle" @click="openCreate">新建 Issue</el-button>
+      <el-button :disabled="!projectId || !isPrivileged || scope !== 'project'" @click="openColumns">自定义列</el-button>
     </TeamPageHeader>
 
     <div v-if="!ready" v-loading="true" class="loading-block" />
@@ -13,10 +13,21 @@
     <NoTeamProject v-else-if="!projectId" />
 
     <template v-else>
-      <el-alert v-if="!isMember" type="info" :closable="false" show-icon class="mb"
-        :title="`你还不是「${project?.name}」的成员：可以查看，建单和评论要先加入项目。`">
+      <el-alert v-if="!isMember && scope === 'project'" type="info" :closable="false" show-icon class="mb"
+        :title="`你还不是「${project?.name ?? '这个项目'}」的成员：可以查看，建单和评论要先加入项目。`">
         <router-link to="/admin/projects" class="link">去「团队项目」申请加入</router-link>
       </el-alert>
+
+      <!-- 范围：只做当前项目，还是看我加入的全部项目（P40） -->
+      <div v-if="joinedProjects.length > 1" class="scope-bar">
+        <el-radio-group v-model="scope" size="small" @change="onScopeChange">
+          <el-radio-button value="project">当前项目</el-radio-button>
+          <el-radio-button value="all">我加入的全部项目（{{ joinedProjects.length }} 个）</el-radio-button>
+        </el-radio-group>
+        <span class="muted">
+          {{ scope === 'all' ? '把你加入的每个团队项目的 issue 放在一起看；点开某一条就是在它自己的项目里操作。' : `只看「${project?.name}」` }}
+        </span>
+      </div>
 
       <!-- 快速筛选：全部 / 我负责的 / 未指派 -->
       <div class="quick-tabs" role="tablist" aria-label="快速筛选">
@@ -35,23 +46,24 @@
       </div>
 
       <div class="filter-bar">
-        <el-select v-model="filters.status" style="width: 130px" clearable placeholder="状态" @change="loadIssues">
+        <el-select v-model="filters.status" multiple collapse-tags collapse-tags-tooltip clearable placeholder="状态（可多选）" style="width: 150px" @change="loadIssues">
           <el-option v-for="s in statuses" :key="s.value" :label="s.label" :value="s.value" />
         </el-select>
         <el-select v-model="filters.priority" style="width: 110px" clearable placeholder="优先级" @change="loadIssues">
-          <el-option v-for="p in PRIORITY" :key="p.value" :label="p.label" :value="p.value" />
+          <el-option v-for="p in ISSUE_PRIORITIES" :key="p.value" :label="p.label" :value="p.value" />
         </el-select>
-        <el-select v-model="filters.labelId" style="width: 130px" clearable placeholder="标签" @change="loadIssues">
-          <el-option v-for="l in projectLabels" :key="String(l.id)" :label="l.name" :value="String(l.id)" />
+        <el-select v-model="filters.labelId" multiple collapse-tags collapse-tags-tooltip clearable filterable placeholder="标签（可多选）" style="width: 170px" @change="loadIssues">
+          <el-option v-for="l in labelOptions" :key="String(l.id)" :label="l.projectLabel ? `${l.name}（${l.projectLabel}）` : l.name" :value="String(l.id)" />
+          <template #empty><p class="picker-empty">还没有标签：项目负责人或管理员在 Issue 里打过一次标签后，就可以按标签筛选</p></template>
         </el-select>
         <el-select v-model="filters.source" style="width: 140px" clearable placeholder="来源" @change="loadIssues">
           <el-option v-for="s in SOURCES" :key="s.value" :label="s.label" :value="s.value" />
         </el-select>
-        <UserPicker v-model="assigneeFilter" placeholder="按负责人筛选" width="170px" @change="loadIssues" />
-        <el-input v-model="keyword" placeholder="搜索 #序号 或标题" clearable style="width: 200px" @input="onKeyword" @clear="loadIssues">
+        <UserPicker :model-value="filters.assigneeId" multiple placeholder="按负责人筛选（可多选）" width="210px" @update:model-value="onAssigneeFilter" />
+        <el-input v-model="filters.q" placeholder="搜索 #序号 或标题" clearable style="width: 200px" @input="onKeyword" @clear="loadIssues">
           <template #prefix><el-icon><Search /></el-icon></template>
         </el-input>
-        <el-button size="small" @click="openSaveView">保存视图</el-button>
+        <el-button size="small" :disabled="scope !== 'project'" :title="scope !== 'project' ? '视图是按项目保存的：切回「当前项目」后可以保存' : ''" @click="openSaveView">保存视图</el-button>
         <el-dropdown v-if="savedViews.length" @command="applySavedView">
           <el-button size="small">我的视图 ▾</el-button>
           <template #dropdown>
@@ -72,14 +84,17 @@
       </div>
 
       <!-- 列表 / 表格 -->
-      <el-table v-if="viewMode !== 'board'" :data="visibleIssues" v-loading="loading" border stripe>
+      <el-table v-if="viewMode !== 'board'" :data="visibleIssues" v-loading="loading" border stripe empty-text="这里还没有 Issue">
         <el-table-column prop="identifier" label="#" width="70" />
-        <el-table-column prop="title" label="标题" min-width="240">
+        <el-table-column label="标题" min-width="240">
           <template #default="{ row }">
             <el-link type="primary" @click="openDetail(row)">{{ row.title }}</el-link>
+            <div v-if="relationLine(row)" class="rel-line" :class="{ blocked: badgeOf(row).blockedBy.length }">{{ relationLine(row) }}</div>
           </template>
         </el-table-column>
-        <el-table-column v-if="viewMode === 'table'" prop="description" label="描述" min-width="180" show-overflow-tooltip />
+        <el-table-column v-if="scope === 'all'" label="项目" width="120">
+          <template #default="{ row }">{{ projectNameOf(row.projectId) }}</template>
+        </el-table-column>
         <el-table-column label="状态" width="110">
           <template #default="{ row }">
             <el-tag :type="statusTagType(row.status)" size="small">{{ statusLabel(row.status) }}</el-tag>
@@ -93,9 +108,10 @@
         <el-table-column label="负责人" width="150">
           <template #default="{ row }">
             <span v-if="row.assigneeName" class="assignee">
-              <UserAvatar :name="row.assigneeName" :size="20" />{{ row.assigneeName }}
+              <UserAvatar :name="names.nameOf(row.assigneeName)" :size="20" /><PersonName :username="row.assigneeName" />
             </span>
             <el-button v-else-if="canAssign" text type="primary" size="small" @click="openAssign(row)">指派</el-button>
+            <el-button v-else-if="isMember" text type="primary" size="small" :loading="claimingId === String(row.id)" @click="quickClaim(row)">认领</el-button>
             <span v-else class="muted">未指派</span>
           </template>
         </el-table-column>
@@ -104,13 +120,16 @@
             <el-tag v-for="l in row.labels" :key="l" size="small" style="margin-right: 4px">{{ l }}</el-tag>
           </template>
         </el-table-column>
-        <el-table-column prop="reporter" label="创建人" width="110" />
+        <el-table-column label="创建人" width="110">
+          <template #default="{ row }"><PersonName :username="row.reporter" /></template>
+        </el-table-column>
+        <el-table-column v-if="viewMode === 'table'" prop="description" label="描述" min-width="180" show-overflow-tooltip />
         <el-table-column v-if="viewMode === 'table'" label="创建时间" width="160">
           <template #default="{ row }">{{ formatTime(row.createdAt) }}</template>
         </el-table-column>
         <template #empty>
-          <el-empty :image-size="80" :description="hasAnyFilter ? '没有符合条件的 issue' : '这个项目还没有 issue'">
-            <el-button v-if="!hasAnyFilter" type="primary" :disabled="!canCreate" @click="openCreate">新建第一个 Issue</el-button>
+          <el-empty :image-size="80" :description="emptyText">
+            <el-button v-if="!hasFilter" type="primary" :disabled="!canCreateNow" :title="createTitle" @click="openCreate">新建第一个 Issue</el-button>
             <el-button v-else @click="resetFilters">清空筛选</el-button>
           </el-empty>
         </template>
@@ -125,10 +144,13 @@
           </div>
           <div v-for="row in issuesOf(s.value)" :key="row.id" class="board-card" @click="openDetail(row)">
             <div class="board-card-title">#{{ row.identifier }} {{ row.title }}</div>
+            <div v-if="row.parentId" class="rel-line">子任务 · 父任务 #{{ parentRef(row) }}</div>
+            <div v-if="relationLine(row)" class="rel-line" :class="{ blocked: badgeOf(row).blockedBy.length }">{{ relationLine(row) }}</div>
             <div class="board-card-meta">
               <el-tag :type="priorityTagType(row.priority)" size="small">{{ priorityLabel(row.priority) }}</el-tag>
+              <el-tag v-if="scope === 'all'" size="small" effect="plain">{{ projectNameOf(row.projectId) }}</el-tag>
               <span v-if="row.assigneeName" class="assignee">
-                <UserAvatar :name="row.assigneeName" :size="16" />{{ row.assigneeName }}
+                <UserAvatar :name="names.nameOf(row.assigneeName)" :size="16" /><PersonName :username="row.assigneeName" />
               </span>
               <span v-else class="muted">未指派</span>
             </div>
@@ -138,7 +160,7 @@
       </div>
 
       <!-- 保存视图 -->
-      <el-dialog v-model="saveViewVisible" title="保存视图" width="420px" :close-on-click-modal="false">
+      <el-dialog v-model="saveViewVisible" title="保存视图" width="min(420px, 100vw - 32px)" :close-on-click-modal="false">
         <el-form label-position="top">
           <el-form-item label="视图名">
             <el-input v-model="saveViewName" placeholder="如：我的待办" />
@@ -151,18 +173,18 @@
       </el-dialog>
 
       <!-- 新建 Issue -->
-      <el-dialog v-model="createVisible" title="新建 Issue" width="520px" :close-on-click-modal="false">
+      <el-dialog v-model="createVisible" title="新建 Issue" width="min(520px, 100vw - 32px)" :close-on-click-modal="false">
         <el-form label-position="top">
           <el-form-item label="标题">
             <el-input v-model="createForm.title" placeholder="issue 标题" />
           </el-form-item>
-          <el-form-item label="描述">
-            <el-input v-model="createForm.description" type="textarea" :rows="3" placeholder="可选：背景、复现步骤、验收标准" />
+          <el-form-item label="描述（写 @用户名 可以提及成员，对方会收到通知）">
+            <MentionTextarea v-model="createForm.description" :rows="3" placeholder="可选：背景、复现步骤、验收标准" @submit="handleCreate" />
           </el-form-item>
           <div class="field-grid">
             <el-form-item label="优先级">
               <el-select v-model="createForm.priority" style="width: 100%">
-                <el-option v-for="p in PRIORITY" :key="p.value" :label="p.label" :value="p.value" />
+                <el-option v-for="p in ISSUE_PRIORITIES" :key="p.value" :label="p.label" :value="p.value" />
               </el-select>
             </el-form-item>
             <el-form-item v-if="canAssign" label="负责人">
@@ -176,56 +198,118 @@
         </template>
       </el-dialog>
 
-      <!-- 详情抽屉 -->
-      <el-drawer v-model="detailVisible" size="560px" :title="`#${detail?.issue?.identifier} ${detail?.issue?.title ?? ''}`">
-        <template v-if="detail">
+      <!-- 详情抽屉：宽度随窗口走，窄窗口不出屏（P32 / F21） -->
+      <el-drawer v-model="detailVisible" size="min(560px, 100vw - 32px)" :title="`#${detail?.issue?.identifier ?? ''} ${detail?.issue?.title ?? ''}`">
+        <template v-if="detail && perms">
+          <el-alert v-if="!isMemberOf(detail.issue.projectId) && !authStore.isAdmin" type="info" :closable="false" show-icon class="mb"
+            title="你不是这个项目的成员：可以查看，评论、认领、流转要先加入项目。" />
+
           <el-form label-position="top">
             <div class="field-grid">
               <el-form-item label="状态">
-                <el-select v-model="statusDraft" style="width: 100%" @change="handleStatus">
+                <el-select v-model="statusDraft" style="width: 100%" :disabled="!perms.transition.allowed" @change="handleStatus">
                   <el-option v-for="s in statuses" :key="s.value" :label="s.label" :value="s.value" />
                 </el-select>
+                <p v-if="!perms.transition.allowed" class="perm-note">{{ perms.transition.reason }}</p>
               </el-form-item>
               <el-form-item label="优先级">
-                <el-select v-model="priorityDraft" style="width: 100%" :disabled="!isPrivileged" @change="handlePriority">
-                  <el-option v-for="p in PRIORITY" :key="p.value" :label="p.label" :value="p.value" />
+                <el-select v-model="priorityDraft" style="width: 100%" :disabled="!perms.priority.allowed" @change="handlePriority">
+                  <el-option v-for="p in ISSUE_PRIORITIES" :key="p.value" :label="p.label" :value="p.value" />
                 </el-select>
+                <p v-if="!perms.priority.allowed" class="perm-note">{{ perms.priority.reason }}</p>
               </el-form-item>
             </div>
             <el-form-item label="负责人">
               <div class="assign-row" :class="{ pulse: assignPulse }">
                 <UserPicker
                   v-model="assigneeDraft"
-                  :disabled="!canAssign"
-                  :placeholder="canAssign ? '点击选择负责人' : '未指派'"
+                  :disabled="!perms.assign.allowed"
+                  :placeholder="perms.assign.allowed ? '点击选择负责人' : (detail.issue.assigneeName ? '' : '未指派')"
                   width="240px"
                   @change="handleAssign"
                 />
-                <span class="muted">{{ canAssign ? (detail.issue.assigneeId ? '修改后立即生效' : '指派后对方会收到通知') : '仅项目负责人/管理员可指派' }}</span>
+                <el-button v-if="perms.claim.allowed" type="primary" plain size="small" :loading="claiming" @click="handleClaim">认领</el-button>
+                <span class="muted">{{ assignHint }}</span>
+              </div>
+            </el-form-item>
+            <el-form-item label="标签">
+              <el-select
+                v-if="perms.labels.allowed"
+                v-model="labelDraft"
+                multiple
+                filterable
+                :loading="savingLabels"
+                placeholder="选择标签（只有项目负责人和管理员可以改）"
+                style="width: 100%"
+                @change="handleSaveLabels"
+              >
+                <el-option v-for="l in detailLabels" :key="String(l.id)" :value="Number(l.id)" :label="l.name">
+                  <span class="label-dot" :style="{ background: l.color || '#909399' }" />{{ l.name }}
+                </el-option>
+                <template #empty><p class="picker-empty">这个项目还没有标签</p></template>
+              </el-select>
+              <div v-else class="tags-line">
+                <el-tag v-for="l in detail.issue.labels" :key="l" size="small" style="margin-right: 4px">{{ l }}</el-tag>
+                <span v-if="!detail.issue.labels.length" class="muted">没有标签</span>
+                <span v-else class="muted">· 标签由项目负责人和管理员维护</span>
               </div>
             </el-form-item>
             <el-form-item label="描述">
-              <el-input v-model="descDraft" type="textarea" :rows="4" />
-              <el-button size="small" style="margin-top: 8px" @click="handleSaveDesc">保存描述</el-button>
+              <MentionTextarea v-model="descDraft" :rows="4" :disabled="!perms.edit.allowed" submit-label="保存描述" @submit="handleSaveDesc" />
+              <div class="inline-add">
+                <el-button size="small" :disabled="!perms.edit.allowed" @click="handleSaveDesc">保存描述</el-button>
+                <span v-if="!perms.edit.allowed" class="perm-note">{{ perms.edit.reason }}</span>
+              </div>
+            </el-form-item>
+            <el-form-item label="创建人">
+              <span class="assignee"><UserAvatar :name="names.nameOf(detail.issue.reporter)" :size="20" /><PersonName :username="detail.issue.reporter" /></span>
+              <span class="muted" style="margin-left: 8px">创建于 {{ formatTime(detail.issue.createdAt) }}</span>
             </el-form-item>
           </el-form>
+
+          <!-- 父任务（P31：子任务抽屉里能看到并点回父任务） -->
+          <p v-if="parentInfo" class="parent-line">
+            父任务：
+            <el-link type="primary" @click="openParent">#{{ parentInfo.identifier }} {{ parentInfo.title }}</el-link>
+          </p>
+
+          <!-- 智能体任务：现在就交给智能体 + 这条 Issue 的任务（F19 / F17 / P24） -->
+          <el-divider>智能体任务</el-divider>
+          <IssueTaskPanel
+            :project-id="detail.issue.projectId"
+            :issue-id="detail.issue.id"
+            :active="detailVisible"
+            :can-dispatch="perms.dispatch.allowed"
+            :dispatch-denied="perms.dispatch.reason"
+            :agents="agents"
+          />
 
           <el-divider>子任务</el-divider>
           <div v-for="c in children" :key="c.id" class="sub-row">
             <el-link type="primary" @click="openDetail(c)">#{{ c.identifier }} {{ c.title }}</el-link>
             <el-tag :type="statusTagType(c.status)" size="small">{{ statusLabel(c.status) }}</el-tag>
+            <span v-if="c.assigneeName" class="muted"><PersonName :username="c.assigneeName" /></span>
           </div>
           <div class="inline-add">
-            <el-input v-model="newSubtaskTitle" placeholder="子任务标题" @keyup.enter="handleAddSubtask" />
-            <el-button type="primary" plain :loading="addingSubtask" @click="handleAddSubtask">添加</el-button>
+            <el-input v-model="newSubtaskTitle" placeholder="子任务标题" :disabled="!perms.addSubtask.allowed" @keyup.enter="handleAddSubtask" />
+            <el-button type="primary" plain :loading="addingSubtask" :disabled="!perms.addSubtask.allowed" @click="handleAddSubtask">添加</el-button>
           </div>
+          <p v-if="!perms.addSubtask.allowed" class="perm-note">{{ perms.addSubtask.reason }}</p>
 
           <el-divider>依赖关系</el-divider>
+          <p v-if="openBlockersOfDetail.length" class="section-hint warn-hint">
+            这条 Issue 还有 {{ openBlockersOfDetail.length }} 个前置阻塞没完成，流转到进行中 / 评审中 / 已完成时会先提醒。
+          </p>
           <div v-for="r in relations" :key="r.id" class="sub-row">
             <el-tag :type="relationTagType(r.kind)" size="small">{{ relationLabel(r.kind) }}</el-tag>
             <el-link type="primary" @click="openRelationTarget(r)">#{{ r.toIdentifier ?? r.toId }} {{ r.toTitle }}</el-link>
             <el-tag :type="statusTagType(r.toStatus)" size="small">{{ statusLabel(r.toStatus) }}</el-tag>
-            <el-button size="small" type="danger" plain @click="handleRemoveRelation(r)">移除</el-button>
+            <el-button size="small" type="danger" plain :disabled="!perms.relations.allowed" @click="handleRemoveRelation(r)">移除</el-button>
+          </div>
+          <div v-if="blockingOfDetail.length" class="sub-row">
+            <el-tag type="warning" size="small">阻塞</el-tag>
+            <span class="muted">这条 Issue 阻塞着</span>
+            <el-link v-for="b in blockingOfDetail" :key="String(b.id)" type="primary" @click="openDetail(b)">#{{ b.identifier }} {{ b.title }}</el-link>
           </div>
           <div class="inline-add">
             <IssuePicker v-model="newRelationToId" :project-id="detail.issue.projectId" :exclude-id="detail.issue.id" />
@@ -234,51 +318,71 @@
               <el-option label="重复" value="duplicates" />
               <el-option label="相关" value="related" />
             </el-select>
-            <el-button type="primary" plain :loading="addingRelation" :disabled="!newRelationToId" @click="handleAddRelation">添加</el-button>
+            <el-button type="primary" plain :loading="addingRelation" :disabled="!newRelationToId || !perms.relations.allowed" @click="handleAddRelation">添加</el-button>
           </div>
+          <p v-if="!perms.relations.allowed" class="perm-note">{{ perms.relations.reason }}</p>
 
           <el-divider>评论</el-divider>
           <div v-for="c in comments" :key="c.id" class="comment-row">
             <div class="comment-head">
-              <UserAvatar :name="c.author" :size="22" />
-              <b>{{ c.author }}</b>
+              <UserAvatar :name="names.nameOf(c.author)" :size="22" />
+              <b><PersonName :username="c.author" /></b>
               <span class="muted">{{ formatTime(c.createdAt) }}<template v-if="c.editedAt"> · 已编辑</template></span>
-              <!-- 与后端口径一致：仅评论作者、项目负责人/管理员能删；别人看到的按钮点了也是 403，不如不显示 -->
+              <!-- 与后端口径一致：仅评论作者、项目负责人/管理员能删 -->
               <el-button v-if="isPrivileged || c.author === authStore.username" size="small" text type="danger" @click="handleDeleteComment(c)">删除</el-button>
             </div>
-            <div class="comment-body">{{ c.body }}</div>
+            <div class="comment-body">
+              <template v-for="(part, idx) in splitIssueRefs(c.body)" :key="idx">
+                <el-link v-if="part.type === 'issue'" type="primary" :underline="false" class="ref-link" @click="openByIdentifier(part.identifier)">#{{ part.identifier }}</el-link>
+                <template v-else>{{ part.text }}</template>
+              </template>
+            </div>
           </div>
-          <div class="inline-add">
-            <el-input v-model="newCommentBody" placeholder="评论（Markdown，@用户名 提及）" @keyup.enter="handleAddComment" />
-            <el-button type="primary" plain :loading="addingComment" @click="handleAddComment">发表</el-button>
+          <div class="inline-add comment-add">
+            <MentionTextarea
+              v-model="newCommentBody"
+              :rows="3"
+              :disabled="!perms.comment.allowed"
+              placeholder="写评论：输入 @ 可以提及成员，写 #12 可以引用第 12 号 Issue"
+              @submit="handleAddComment"
+            />
+            <el-button type="primary" plain :loading="addingComment" :disabled="!perms.comment.allowed || !newCommentBody.trim()" @click="handleAddComment">发表</el-button>
           </div>
+          <p v-if="!perms.comment.allowed" class="perm-note">{{ perms.comment.reason }}</p>
 
           <el-divider>附件</el-divider>
           <div v-for="a in attachments" :key="a.id" class="sub-row">
             <a :href="attachmentDownloadUrl(a)" target="_blank">{{ a.name }}</a>
             <span class="muted">{{ formatSize(a.size) }}</span>
+            <span class="muted"><PersonName :username="a.uploader" /></span>
             <el-button v-if="isPrivileged || a.uploader === authStore.username" size="small" type="danger" text @click="handleDeleteAttachment(a)">删除</el-button>
           </div>
           <div class="inline-add">
-            <input ref="fileInput" type="file" style="display: none" @change="handleFileChosen" />
-            <el-button type="primary" plain :loading="uploading" @click="pickFile">上传附件</el-button>
+            <input ref="fileInput" type="file" style="display: none" :disabled="!perms.attachment.allowed" @change="handleFileChosen" />
+            <el-button type="primary" plain :loading="uploading" :disabled="!perms.attachment.allowed" @click="pickFile">上传附件</el-button>
+            <span v-if="!perms.attachment.allowed" class="perm-note">{{ perms.attachment.reason }}</span>
           </div>
 
           <el-divider>唤醒规则</el-divider>
           <p class="section-hint">满足条件时让智能体接手这个 issue：例如「明早 9 点检查进度」「有人评论就继续推进」。</p>
           <div v-for="w in wakeups" :key="String(w.id)" class="sub-row">
             <el-tag size="small">{{ wakeupKindLabel(w.kind) }}</el-tag>
-            <span class="wakeup-cond">{{ wakeupConditionText(w) }}</span>
+            <span v-if="wakeupConditionText(w)" class="wakeup-cond">{{ wakeupConditionText(w) }}</span>
+            <!-- 谁在跑、上次什么时候触发过：不然这条规则的效果对用户是个黑盒（2026-12-16 角色复测） -->
+            <span v-if="w.agentId" class="muted">→ {{ agents.find(a => String(a.id) === String(w.agentId))?.name ?? '智能体' }}</span>
+            <span v-else class="muted">→ 默认智能体</span>
+            <span v-if="w.lastFiredAt" class="muted">上次触发 {{ formatTime(w.lastFiredAt) }}</span>
             <span v-if="w.instruction" class="muted ellipsis" :title="w.instruction">{{ w.instruction }}</span>
             <el-tag v-if="!w.active" size="small" type="info">已关闭</el-tag>
-            <el-button size="small" type="danger" text @click="handleDeleteWakeup(w)">删除</el-button>
+            <el-button size="small" type="danger" text :disabled="!perms.wakeup.allowed" @click="handleDeleteWakeup(w)">删除</el-button>
           </div>
           <div class="wakeup-form">
             <div class="wakeup-line">
               <el-select v-model="newWakeup.kind" style="width: 170px">
                 <el-option v-for="k in WAKEUP_KINDS" :key="k.value" :value="k.value" :label="k.label" />
               </el-select>
-              <el-select v-model="newWakeup.agentId" clearable placeholder="交给哪个智能体（留空 = 默认）" style="width: 250px">
+              <!-- 智能体必选（2026-12-16 角色复测：留空=默认在后端没有默认解析，触发时只会生成死任务） -->
+              <el-select v-model="newWakeup.agentId" placeholder="交给哪个智能体（必选）" style="width: 250px">
                 <el-option v-for="a in agents" :key="String(a.id)" :value="String(a.id)" :label="a.name" />
               </el-select>
             </div>
@@ -309,28 +413,30 @@
               v-model="newWakeup.instruction"
               type="textarea"
               :rows="2"
+              :disabled="!perms.wakeup.allowed"
               placeholder="唤醒后让智能体做什么（建议写清楚，例如：检查依赖的 issue 是否已完成，完成了就开始开发）"
             />
             <div class="inline-add" style="margin-top: 8px">
-              <el-button type="primary" plain :loading="addingWakeup" :disabled="!wakeupReady" @click="handleAddWakeup">添加</el-button>
+              <el-button type="primary" plain :loading="addingWakeup" :disabled="!wakeupReady || !perms.wakeup.allowed" @click="handleAddWakeup">添加</el-button>
+              <span v-if="!perms.wakeup.allowed" class="perm-note">{{ perms.wakeup.reason }}</span>
             </div>
           </div>
 
           <el-divider>时间线</el-divider>
           <el-timeline>
             <el-timeline-item v-for="e in detail.events" :key="e.id" :timestamp="formatTime(e.createdAt)">
-              {{ eventLabel(e) }}
+              {{ eventText(e) }}
             </el-timeline-item>
           </el-timeline>
         </template>
       </el-drawer>
 
       <!-- 自定义列管理 -->
-      <el-dialog v-model="columnsVisible" title="自定义列" width="560px" :close-on-click-modal="false">
-        <el-table :data="columnDefs" border size="small">
+      <el-dialog v-model="columnsVisible" title="自定义列" width="min(560px, 100vw - 32px)" :close-on-click-modal="false">
+        <el-table :data="columnDefs" border size="small" empty-text="还没有自定义列">
           <el-table-column prop="name" label="列名" min-width="120" />
           <el-table-column label="类型" width="90">
-            <template #default="{ row }">{{ { text: '文本', select: '下拉', number: '数字' }[row.type as string] ?? row.type }}</template>
+            <template #default="{ row }">{{ ({ text: '文本', select: '下拉', number: '数字' } as Record<string, string>)[row.type as string] ?? row.type }}</template>
           </el-table-column>
           <el-table-column prop="options" label="选项" min-width="140" />
           <el-table-column label="操作" width="90">
@@ -355,14 +461,18 @@
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, computed, onMounted, onActivated } from 'vue'
-import { useRoute } from 'vue-router'
-import { ElMessage } from 'element-plus'
+import { computed, onActivated, onMounted, reactive, ref } from 'vue'
+import { useRoute, type LocationQueryRaw } from 'vue-router'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { Search } from '@element-plus/icons-vue'
-import { issueApi, viewApi, type TeamIssue, type ColumnDef, type IssueRelation, type IssueComment, type IssueAttachment, type TeamLabel, type SavedView } from '@/api/issue'
+import {
+  issueApi, viewApi,
+  type TeamIssue, type ColumnDef, type IssueRelation, type IssueComment, type IssueAttachment, type TeamLabel, type SavedView, type IssueEvent,
+} from '@/api/issue'
 import { agentApi, type AgentItem } from '@/api/agent'
-import { peopleApi } from '@/api/people'
+import { teamApi, type TeamProject } from '@/api/team'
 import { teamOpsApi } from '@/api/team-ops'
+import { notifyApiError } from '@/api/apiError'
 import { useAuthStore } from '@/stores/auth'
 import { useTeamProject } from '@/composables/useTeamProject'
 import { useCreateHandoff } from '@/composables/useShell'
@@ -372,36 +482,47 @@ import NoTeamProject from '@/components/team/NoTeamProject.vue'
 import UserPicker from '@/components/team/UserPicker.vue'
 import IssuePicker from '@/components/team/IssuePicker.vue'
 import UserAvatar from '@/components/team/UserAvatar.vue'
+import PersonName from '@/components/team/PersonName.vue'
+import MentionTextarea from '@/components/team/MentionTextarea.vue'
+import IssueTaskPanel from '@/components/team/IssueTaskPanel.vue'
+import {
+  emptyFilters, filtersFromQuery, filtersToQuery, hasAnyFilter, matchesClientFilters, parseFilters,
+  serializeFilters, stripFilterQuery, toServerParams, type IssueFilterState,
+} from './issueFilters'
+import { issuePermissions, type Actor, type IssuePermissions } from './issuePermissions'
+import {
+  badgeText, blockConfirmCopy, incomingRelations, needsBlockConfirm, openBlockers, relationBadges,
+} from './issueRelations'
+import {
+  ISSUE_PRIORITIES, ISSUE_STATUSES, issueEventText, priorityLabel, priorityTagType, splitIssueRefs, statusLabel, statusTagType,
+} from './issueText'
+import { wakeupKindLabel, WAKEUP_KINDS as wakeupKinds } from './wakeupText'
+import { usePeopleNames } from './usePeopleNames'
 
 /**
- * Issues（v7.0 体验补全）：
+ * Issues（v7.0 体验补全 + 2026-12 试用修复）：
  * - 团队项目来自全站共享的 stores/team（页头下拉与侧栏切换器是同一份状态）
- * - 负责人筛选 / 建单指派 / 详情改指派 / 依赖目标 全部用选择器，不再手输 id
- * - 快速筛选（全部 / 我负责的 / 未指派）+ 关键字搜索；空态给出下一步
- * - 唤醒规则按类型给出对应输入 + 「唤醒后做什么」指令，不再手写 condition JSON
+ * - 筛选支持多选（状态 / 负责人 / 标签），写进地址栏，刷新后保持；可以切到「我加入的全部项目」
+ * - 抽屉里的每个操作按权限显示或置灰并说明原因（issuePermissions.ts），不再点了才报错
+ * - 成员可以认领没人负责的 Issue、评论（多行、@ 提示）、把 Issue 交给智能体；标签只给项目负责人 / 管理员
+ * - 被阻塞的 Issue 往前流转前先确认；列表和看板上看得出被谁阻塞、阻塞了谁、父子关系
+ * - 姓名只用来显示：是不是我、是不是负责人一律比用户名
  */
 const route = useRoute()
 const authStore = useAuthStore()
+const names = usePeopleNames()
 
 const { store: teamStore, projectId, project, ready } = useTeamProject(onProjectChange, { manual: true })
-// 命令面板 / 首页的「新建 Issue」：项目清单就绪后再弹新建对话框（当前不能建单时说明原因）
-useCreateHandoff('/team/issues', openCreate, {
-  when: ready,
-  allowed: () => canCreate.value,
-  denied: () => ElMessage.info(createTitle.value),
-})
 
+// ── 身份与权限 ──
+/** 能管理当前项目的人 = 管理员或项目负责人（与后端对指派/优先级/小队的口径一致） */
+const isPrivileged = computed(() => teamStore.canManage)
+/** 建单、评论要求是已批准的项目成员（管理员不算自动成员） */
+const isMember = computed(() => teamStore.isMember)
+const canAssign = computed(() => isPrivileged.value && !!projectId.value)
+const canCreate = computed(() => !!projectId.value && isMember.value)
 
-const statuses = [
-  { value: 'backlog', label: '待规划' },
-  { value: 'todo', label: '待办' },
-  { value: 'in_progress', label: '进行中' },
-  { value: 'in_review', label: '评审中' },
-  { value: 'done', label: '已完成' },
-]
-const PRIORITY = [
-  { value: 'low', label: '低' }, { value: 'medium', label: '中' }, { value: 'high', label: '高' }, { value: 'urgent', label: '紧急' },
-]
+const statuses = ISSUE_STATUSES
 /** 证据来源（技术债迁移时的三类出处） */
 const SOURCES = [
   { value: 'log', label: '日志' }, { value: 'arch_rule', label: '架构规则' }, { value: 'arch_ai', label: '架构 AI' },
@@ -410,64 +531,410 @@ const INTERVALS = [
   { value: 3600, label: '每小时' }, { value: 21600, label: '每 6 小时' }, { value: 86400, label: '每天' }, { value: 604800, label: '每周' },
 ]
 
-/** 能管理当前项目的人 = 管理员或项目负责人（与后端对指派/优先级/小队的口径一致） */
-const isPrivileged = computed(() => teamStore.canManage)
-/** 建单、评论要求是已批准的项目成员（管理员不算自动成员） */
-const isMember = computed(() => teamStore.isMember)
-const canAssign = computed(() => isPrivileged.value && !!projectId.value)
-const canCreate = computed(() => !!projectId.value && isMember.value)
+// ── 范围与筛选 ──
+const scope = ref<'project' | 'all'>('project')
+/** 我已批准加入的团队项目（范围切到「全部」时按它逐个取） */
+const joinedProjects = ref<TeamProject[]>([])
+const filters = reactive<IssueFilterState>(emptyFilters())
+const issues = ref<TeamIssue[]>([])
+const loading = ref(false)
+const viewMode = ref<'list' | 'board' | 'table'>('list')
+const quick = ref<'all' | 'mine' | 'unassigned'>('all')
+
+/** 多选维度下发给服务端的参数；全部项目模式下每个项目各取一次 */
+const labelCache = reactive(new Map<string, TeamLabel[]>())
+
+async function labelsOf(pid: string): Promise<TeamLabel[]> {
+  const hit = labelCache.get(pid)
+  if (hit) return hit
+  try {
+    const rows = await issueApi.labels(pid)
+    if (pid === projectId.value || scope.value === 'all') labelCache.set(pid, rows)
+    return rows
+  } catch {
+    return []
+  }
+}
+
+/** 下拉里的标签选项：全部项目模式下带上所属项目名（不同项目可能有同名标签） */
+const labelOptions = computed<Array<TeamLabel & { projectLabel?: string }>>(() => {
+  if (scope.value !== 'all') return labelCache.get(projectId.value) ?? []
+  const out: Array<TeamLabel & { projectLabel?: string }> = []
+  for (const p of joinedProjects.value) {
+    for (const l of labelCache.get(p.id) ?? []) out.push({ ...l, projectLabel: projectNameOf(p.id) })
+  }
+  return out
+})
+
+/** 多选标签筛选用：标签 id → 名称（标签 id 在全库唯一，可以跨项目合并） */
+const labelNameById = computed(() => {
+  const m: Record<string, string> = {}
+  for (const list of labelCache.values()) for (const l of list) m[String(l.id)] = l.name
+  return m
+})
+
+const projectNameOf = (pid: string) => teamStore.projects.find(p => p.id === pid)?.name ?? '其它项目'
+
+async function loadJoinedProjects() {
+  try {
+    const mine = await teamApi.listMyMemberships()
+    const approved = new Set(mine.filter(m => m.status === 'APPROVED').map(m => m.projectId))
+    joinedProjects.value = teamStore.projects.filter(p => approved.has(p.id))
+    // 各项目里我的角色：全部项目模式下，别的项目里的 Issue 按我在那个项目的身份判权限
+    for (const m of mine) {
+      if (m.status === 'APPROVED') membershipByProject.set(m.projectId, m.role)
+    }
+  } catch {
+    joinedProjects.value = []
+  }
+}
+
+const canCreateNow = computed(() => canCreate.value && scope.value === 'project')
 const createTitle = computed(() => {
   if (!projectId.value) return '请先选择团队项目'
+  if (scope.value !== 'project') return '切回「当前项目」后就可以新建 Issue'
   if (!isMember.value) return '仅项目成员可建单——到「团队项目」页申请加入'
   return '新建一个 issue'
 })
 
-const viewMode = ref<'list' | 'board' | 'table'>('list')
-const quick = ref<'all' | 'mine' | 'unassigned'>('all')
-const filters = reactive({ status: '', priority: '', labelId: '', source: '' })
-const assigneeFilter = ref<string | null>(null)
-const keyword = ref('')
-const issues = ref<TeamIssue[]>([])
-const loading = ref(false)
-const projectLabels = ref<TeamLabel[]>([])
-const savedViews = ref<SavedView[]>([])
-const saveViewVisible = ref(false)
-const saveViewName = ref('')
-const savingView = ref(false)
+// 命令面板 / 首页的「新建 Issue」：项目清单就绪后再弹新建对话框（当前不能建单时说明原因）
+useCreateHandoff('/team/issues', openCreate, {
+  when: ready,
+  allowed: () => canCreateNow.value,
+  denied: () => ElMessage.info(createTitle.value),
+})
 
+/** 比的是用户名（assigneeName 的值就是账号名，不是姓名） */
 function isMine(i: TeamIssue) {
   if (i.assigneeName) return i.assigneeName === authStore.username
   return !i.assigneeId && i.reporter === authStore.username
 }
 
-const quickTabs = computed(() => [
-  { key: 'all' as const, label: '全部', count: issues.value.length },
-  { key: 'mine' as const, label: '我负责的', count: issues.value.filter(isMine).length },
-  { key: 'unassigned' as const, label: '未指派', count: issues.value.filter(i => i.assigneeId == null).length },
-])
-
-/** 快速筛选在已加载的列表上做（接口按项目整表返回） */
+/** 服务端过滤之后，多选维度在已加载的列表上再过滤一遍 */
+const filteredIssues = computed(() => issues.value.filter(i => matchesClientFilters(i, filters, labelNameById.value)))
 const visibleIssues = computed(() => {
-  if (quick.value === 'mine') return issues.value.filter(isMine)
-  if (quick.value === 'unassigned') return issues.value.filter(i => i.assigneeId == null)
-  return issues.value
+  if (quick.value === 'mine') return filteredIssues.value.filter(isMine)
+  if (quick.value === 'unassigned') return filteredIssues.value.filter(i => i.assigneeId == null)
+  return filteredIssues.value
 })
 
-const hasAnyFilter = computed(() => Boolean(
-  filters.status || filters.priority || filters.labelId || filters.source || assigneeFilter.value || keyword.value.trim()))
+const quickTabs = computed(() => [
+  { key: 'all' as const, label: '全部', count: filteredIssues.value.length },
+  { key: 'mine' as const, label: '我负责的', count: filteredIssues.value.filter(isMine).length },
+  { key: 'unassigned' as const, label: '未指派', count: filteredIssues.value.filter(i => i.assigneeId == null).length },
+])
 
+const hasFilter = computed(() => hasAnyFilter(filters))
+const emptyText = computed(() => {
+  if (hasFilter.value) return '没有符合条件的 Issue'
+  if (scope.value === 'all') return '你加入的项目里还没有 Issue'
+  return '这个项目还没有 Issue'
+})
+
+// ── 关系索引：列表 / 看板上的「被谁阻塞、阻塞了谁、父子」（P30）──
+// 依赖接口只按单条 Issue 给，列表要看出关系只能逐条取；只取未完成的、最多 200 条、同时 4 个请求
+const RELATION_CAP = 200
+const relationsByIssue = reactive(new Map<string, IssueRelation[]>())
+const incoming = computed(() => incomingRelations(relationsByIssue))
+let relSeq = 0
+
+const keyOf = (i: { projectId: string; id: number | string }) => `${i.projectId}:${i.id}`
+
+function badgeOf(i: TeamIssue) {
+  return relationBadges(
+    i,
+    relationsByIssue.get(keyOf(i)) ?? [],
+    incoming.value.get(String(i.id)) ?? [],
+    id => issueById.value.get(String(id)),
+  )
+}
+
+const issueById = computed(() => {
+  const m = new Map<string, TeamIssue>()
+  for (const i of issues.value) m.set(String(i.id), i)
+  return m
+})
+
+/** 卡片 / 列表行上的一行关系小字：「被 #3 阻塞 · 阻塞 #8」 */
+function relationLine(i: TeamIssue): string {
+  const t = badgeText(badgeOf(i))
+  return [t.blocked, t.blocking].filter(Boolean).join(' · ')
+}
+
+function parentRef(i: TeamIssue): string {
+  const parent = issueById.value.get(String(i.parentId))
+  return String(parent?.identifier ?? i.parentId)
+}
+
+async function loadRelationsIndex() {
+  const my = ++relSeq
+  relationsByIssue.clear()
+  const queue = filteredIssues.value.filter(i => i.status !== 'done').slice(0, RELATION_CAP)
+  const worker = async () => {
+    while (queue.length) {
+      const next = queue.shift()
+      if (!next || my !== relSeq) return
+      try {
+        const rows = await issueApi.relations(next.projectId, next.id)
+        if (my === relSeq) relationsByIssue.set(keyOf(next), rows ?? [])
+      } catch { /* 这一条取不到就不标关系 */ }
+    }
+  }
+  await Promise.all([worker(), worker(), worker(), worker()])
+}
+
+async function refreshRelationsOf(issue: { projectId: string; id: number | string }) {
+  try {
+    const rows = await issueApi.relations(issue.projectId, issue.id)
+    relationsByIssue.set(keyOf(issue), rows ?? [])
+  } catch { /* ignore */ }
+}
+
+// ── 列表加载 ──
+/** 列表请求序号：同一项目里后发起的请求也必须有先来后到——先发出去的旧请求（比如搜索里带着旧关键字的）回来得晚，不能再覆盖新结果 */
+let loadSeq = 0
+
+async function loadIssues() {
+  if (!projectId.value) {
+    issues.value = []
+    return
+  }
+  const seq = ++loadSeq
+  const pid = projectId.value
+  loading.value = true
+  const targets = scope.value === 'all'
+    ? [pid, ...joinedProjects.value.map(p => p.id).filter(id => id !== pid)]
+    : [pid]
+  const params = toServerParams(filters)
+  let applied = false
+  try {
+    const results = await Promise.all(targets.map(id => issueApi.list(id, params).catch(() => [] as TeamIssue[])))
+    // 切换项目后到达的过期响应、或者同一项目里被更新请求超过的旧响应，直接丢弃
+    if (seq !== loadSeq || pid !== projectId.value) return
+    issues.value = results.flat()
+    applied = true
+  } catch {
+    if (seq === loadSeq && pid === projectId.value) ElMessage.error('加载 Issue 列表失败')
+  } finally {
+    if (seq === loadSeq && pid === projectId.value) loading.value = false
+  }
+  if (!applied) return
+  names.ensure(issues.value.flatMap(i => [i.assigneeName, i.reporter]).filter((x): x is string => Boolean(x)))
+  loadRelationsIndex()
+  writeUrl()
+}
+
+let keywordTimer: ReturnType<typeof setTimeout> | null = null
+function onKeyword() {
+  if (keywordTimer) clearTimeout(keywordTimer)
+  keywordTimer = setTimeout(() => loadIssues(), 250)
+}
+
+function onAssigneeFilter(v: string | null | string[]) {
+  filters.assigneeId = Array.isArray(v) ? v : (v ? [v] : [])
+  loadIssues()
+}
+
+/** 筛选写进地址栏：刷新、把链接发给别人都能还原 */
+function writeUrl() {
+  const next: Record<string, LocationQueryRaw[keyof LocationQueryRaw]> = {
+    ...stripFilterQuery(route.query) as LocationQueryRaw,
+    ...filtersToQuery(filters),
+  }
+  if (scope.value === 'all') next.scope = 'all'
+  else delete next.scope
+  // 筛选写进地址栏只为了「刷新还原 / 当书签发给别人」；这里用 history.replaceState 而不是 router.replace——
+  // 路由器的 router-view 以 fullPath 为 key，每次 query 变化都会把整个页面重挂载一遍，重挂载时读到的
+  // route.query 还可能停在导航半路，把旧筛选又灌回来（搜索清空后列表回跳、输入框回跳就是它）
+  const qs = buildQueryString(next)
+  const target = route.path + (qs ? '?' + qs : '')
+  // route.fullPath 跟不上 replaceState 改过的地址（路由器不知道我们直接动了历史），跟浏览器真实地址比
+  if (target === location.pathname + location.search) return
+  window.history.replaceState(window.history.state, '', target)
+}
+
+/** LocationQueryRaw 里的值可能是字符串、数组或 null：转成 URL 查询串（数组多值，null 跳过） */
+function buildQueryString(query: Record<string, unknown>): string {
+  const parts: string[] = []
+  for (const [key, value] of Object.entries(query)) {
+    if (value == null || value === '') continue
+    if (Array.isArray(value)) {
+      for (const v of value) {
+        if (v != null && v !== '') parts.push(encodeURIComponent(key) + '=' + encodeURIComponent(String(v)))
+      }
+    } else {
+      parts.push(encodeURIComponent(key) + '=' + encodeURIComponent(String(value)))
+    }
+  }
+  return parts.join('&')
+}
+
+async function onScopeChange() {
+  labelCache.delete(projectId.value)
+  if (scope.value === 'all') {
+    await Promise.all(joinedProjects.value.map(p => labelsOf(p.id)))
+  } else {
+    await labelsOf(projectId.value)
+  }
+  quick.value = 'all'
+  await loadIssues()
+}
+
+function resetFilters() {
+  Object.assign(filters, emptyFilters())
+  quick.value = 'all'
+  loadIssues()
+}
+
+async function loadLabelsAndViews() {
+  try {
+    if (projectId.value) await labelsOf(projectId.value)
+    savedViews.value = await viewApi.list()
+  } catch {
+    /* 非关键面板 */
+  }
+}
+
+/** 换了团队项目：清空筛选重新加载（被缓存的实例回到前台时才会执行，见 useTeamProject） */
+function onProjectChange() {
+  quick.value = 'all'
+  Object.assign(filters, emptyFilters())
+  scope.value = 'project'
+  detailVisible.value = false
+  labelCache.clear()
+  loadIssues()
+  loadLabelsAndViews()
+  loadJoinedProjects()
+}
+
+/** 首页「我负责的 issue」点过来：落地打开那条的详情 */
+function consumeOpenIssue() {
+  const id = teamStore.consumeOpenIssue()
+  if (id && projectId.value) openDetail({ id, projectId: projectId.value })
+}
+
+/** 从缓存回到前台（keep-alive）：接住首页带来的「打开某条 issue」 */
+function onFront() {
+  consumeOpenIssue()
+}
+onActivated(onFront)
+
+function issuesOf(status: string) {
+  return visibleIssues.value.filter(i => i.status === status)
+}
+
+// ── 保存视图 ──
+const savedViews = ref<SavedView[]>([])
+const saveViewVisible = ref(false)
+const saveViewName = ref('')
+const savingView = ref(false)
+
+function openSaveView() {
+  saveViewName.value = ''
+  saveViewVisible.value = true
+}
+
+async function handleSaveView() {
+  if (!saveViewName.value.trim()) {
+    ElMessage.warning('请输入视图名')
+    return
+  }
+  savingView.value = true
+  try {
+    await viewApi.create(saveViewName.value.trim(), serializeFilters(filters, projectId.value))
+    ElMessage.success('视图已保存')
+    saveViewVisible.value = false
+    await loadLabelsAndViews()
+  } catch (err: unknown) {
+    notifyApiError(err, '保存失败')
+  } finally {
+    savingView.value = false
+  }
+}
+
+async function applySavedView(view: SavedView) {
+  let raw: Record<string, unknown> | null = null
+  try {
+    raw = JSON.parse(view.filters || '{}') as Record<string, unknown>
+  } catch {
+    raw = null
+  }
+  const parsed = parseFilters(view.filters)
+  if (!raw || !parsed) {
+    ElMessage.error('视图数据非法')
+    return
+  }
+  const owner = typeof raw.projectId === 'string' ? raw.projectId : ''
+  if (owner && owner !== projectId.value) {
+    if (!teamStore.projects.some(p => p.id === owner)) {
+      ElMessage.warning('这个视图对应的项目你已不可见')
+      return
+    }
+    teamStore.setCurrent(owner)
+  }
+  scope.value = 'project'
+  Object.assign(filters, parsed)
+  await loadIssues()
+  ElMessage.success(`已应用视图「${view.name}」`)
+}
+
+async function handleDeleteView(view: SavedView) {
+  try {
+    await viewApi.remove(view.id)
+    savedViews.value = await viewApi.list()
+  } catch (err: unknown) {
+    notifyApiError(err, '删除失败')
+  }
+}
+
+// ── 新建 ──
 const createVisible = ref(false)
 const creating = ref(false)
 const createForm = reactive({ title: '', description: '', priority: 'medium', assigneeId: null as string | null })
 
+function openCreate() {
+  createForm.title = ''
+  createForm.description = ''
+  createForm.priority = 'medium'
+  createForm.assigneeId = null
+  createVisible.value = true
+}
+
+async function handleCreate() {
+  if (!createForm.title.trim()) {
+    ElMessage.warning('请输入标题')
+    return
+  }
+  creating.value = true
+  try {
+    await issueApi.create(projectId.value, {
+      title: createForm.title.trim(),
+      description: createForm.description,
+      priority: createForm.priority,
+      assigneeId: createForm.assigneeId ? Number(createForm.assigneeId) : undefined,
+    })
+    ElMessage.success('已创建')
+    createVisible.value = false
+    await loadIssues()
+  } catch (err: unknown) {
+    notifyApiError(err, '创建失败')
+  } finally {
+    creating.value = false
+  }
+}
+
+// ── 详情抽屉 ──
 const detailVisible = ref(false)
-const detail = ref<{ issue: TeamIssue; properties: unknown[]; events: { id: number | string; actor: string; kind: string; fromValue: string; toValue: string; createdAt: number | string }[] } | null>(null)
+const detail = ref<{ issue: TeamIssue; properties: unknown[]; events: IssueEvent[] } | null>(null)
 const statusDraft = ref('')
 const priorityDraft = ref('')
 const descDraft = ref('')
 const assigneeDraft = ref<string | null>(null)
+const labelDraft = ref<number[]>([])
+const savingLabels = ref(false)
 const assignPulse = ref(false)
 let assignPulseTimer: ReturnType<typeof setTimeout> | null = null
+const parentInfo = ref<{ id: number | string; identifier: number | string; title: string } | null>(null)
 
 const children = ref<TeamIssue[]>([])
 const relations = ref<IssueRelation[]>([])
@@ -481,23 +948,505 @@ const comments = ref<IssueComment[]>([])
 const newCommentBody = ref('')
 const addingComment = ref(false)
 const attachments = ref<IssueAttachment[]>([])
+const claiming = ref(false)
+const claimingId = ref<string | null>(null)
+
+/** 抽屉里那条 Issue 所属的项目我能不能管：全部项目模式下可能不是当前项目 */
+const isMemberOf = (pid: string) => pid === projectId.value
+  ? isMember.value
+  : joinedProjects.value.some(p => p.id === pid)
+
+const actor = computed<Actor>(() => ({
+  username: authStore.username,
+  isMember: detail.value ? isMemberOf(detail.value.issue.projectId) : isMember.value,
+  canManage: detail.value ? (authStore.isAdmin || canManageOf(detail.value.issue.projectId)) : teamStore.canManage,
+  isAdmin: authStore.isAdmin,
+}))
+
+/** 其它项目的「我是负责人」：成员身份表里能看到 */
+const membershipByProject = reactive(new Map<string, string>())
+function canManageOf(pid: string): boolean {
+  return pid === projectId.value
+    ? teamStore.canManage
+    : membershipByProject.get(pid) === 'LEAD'
+}
+
+const perms = computed<IssuePermissions | null>(() => detail.value ? issuePermissions(detail.value.issue, actor.value) : null)
+
+const assignHint = computed(() => {
+  if (!perms.value || !detail.value) return ''
+  if (perms.value.assign.allowed) return detail.value.issue.assigneeId ? '修改后立即生效' : '指派后对方会收到通知'
+  if (perms.value.claim.allowed) return '没人负责的 Issue，项目成员可以自己点「认领」'
+  return perms.value.assign.reason
+})
+
+const detailLabels = computed(() => labelCache.get(detail.value?.issue.projectId ?? '') ?? [])
+const openBlockersOfDetail = computed(() => openBlockers(relations.value))
+const blockingOfDetail = computed(() => {
+  if (!detail.value) return []
+  const out: TeamIssue[] = []
+  for (const inc of incoming.value.get(String(detail.value.issue.id)) ?? []) {
+    if (inc.kind !== 'blocked_by') continue
+    const other = issueById.value.get(String(inc.fromId))
+    if (other && other.status !== 'done') out.push(other)
+  }
+  return out
+})
+
+async function openDetail(issue: { id: number | string; projectId: string }) {
+  try {
+    const d = await issueApi.detail(issue.projectId, Number(issue.id))
+    detail.value = d
+    statusDraft.value = d.issue.status
+    priorityDraft.value = d.issue.priority
+    descDraft.value = d.issue.description
+    assigneeDraft.value = d.issue.assigneeId != null ? String(d.issue.assigneeId) : null
+    detailVisible.value = true
+    if (!agents.value.length) agents.value = await agentApi.list().catch(() => [])
+    await labelsOf(issue.projectId)
+    const labelRows = labelCache.get(issue.projectId) ?? []
+    labelDraft.value = labelRows.filter(l => (d.issue.labels ?? []).includes(l.name)).map(l => Number(l.id))
+    await Promise.all([reloadChildrenAndRelations(), resolveEventNames(d.events), loadParent(d.issue)])
+    // 姓名一次查齐：负责人、创建人、评论作者、子任务负责人、附件上传人
+    names.ensure(
+      [d.issue.assigneeName, d.issue.reporter, ...comments.value.map(c => c.author),
+        ...children.value.map(c => c.assigneeName), ...attachments.value.map(a => a.uploader)].filter((x): x is string => Boolean(x)),
+      [d.issue.assigneeId],
+    )
+  } catch (err: unknown) {
+    notifyApiError(err, '加载详情失败')
+  }
+}
+
+/** 列表里「指派」：打开详情并高亮负责人一栏 */
+function openAssign(row: TeamIssue) {
+  openDetail(row)
+  assignPulse.value = true
+  if (assignPulseTimer) clearTimeout(assignPulseTimer)
+  assignPulseTimer = setTimeout(() => { assignPulse.value = false }, 2600)
+}
+
+async function reloadChildrenAndRelations() {
+  const target = detail.value
+  if (!target) return
+  const pid = target.issue.projectId
+  const iid = target.issue.id
+  // 各面板互不拖累：一个接口失败不该让其它面板也空掉。时间线也一起刷新（发完评论立刻能看到）
+  const [c, r, cm, at, wk, ev] = await Promise.allSettled([
+    issueApi.children(pid, iid),
+    issueApi.relations(pid, iid),
+    issueApi.comments(pid, iid),
+    issueApi.attachments(pid, iid),
+    teamOpsApi.listWakeups(pid, iid),
+    issueApi.detail(pid, iid),
+  ])
+  // 等接口的时候用户点开了另一条 Issue：这批是上一条的，丢弃
+  if (detail.value !== target) return
+  const ok = <T,>(result: PromiseSettledResult<T[]>, fallback: T[]) =>
+    result.status === 'fulfilled' ? result.value : fallback
+  children.value = ok(c, [])
+  relations.value = ok(r, [])
+  comments.value = ok(cm, [])
+  attachments.value = ok(at, [])
+  wakeups.value = ok(wk, [])
+  if (ev.status === 'fulfilled') {
+    target.events = ev.value.events
+    target.issue = ev.value.issue
+    resolveEventNames(ev.value.events)
+    refreshRelationsOf({ projectId: pid, id: iid })
+  }
+}
+
+/** 时间线：指派事件记的是用户 id，按 id 换姓名；其它事件的 actor 是用户名 */
+function resolveEventNames(events: IssueEvent[]) {
+  const ids: string[] = []
+  const usernames: string[] = []
+  for (const e of events) {
+    if (e.actor) usernames.push(e.actor)
+    if (e.kind !== 'assigned') continue
+    for (const v of [e.fromValue, e.toValue]) {
+      if (v && /^\d+$/.test(v)) ids.push(v)
+    }
+  }
+  return names.ensure(usernames, ids)
+}
+
+/** 时间线一句话（全中文）：操作人和被指派人都显示姓名 */
+function eventText(e: IssueEvent): string {
+  const actorName = e.actor?.trim() ? names.nameOf(e.actor) : ''
+  return issueEventText({ ...e, actor: actorName }, names.idNames())
+}
+
+async function loadParent(issue: TeamIssue) {
+  parentInfo.value = null
+  if (!issue.parentId) return
+  const wanted = String(issue.id)
+  const inList = issues.value.find(i => String(i.id) === String(issue.parentId) && i.projectId === issue.projectId)
+  if (inList) {
+    parentInfo.value = { id: inList.id, identifier: inList.identifier, title: inList.title }
+    return
+  }
+  try {
+    const d = await issueApi.detail(issue.projectId, issue.parentId)
+    if (detail.value && String(detail.value.issue.id) === wanted) {
+      parentInfo.value = { id: d.issue.id, identifier: d.issue.identifier, title: d.issue.title }
+    }
+  } catch { /* 父任务看不到就不显示 */ }
+}
+
+function openParent() {
+  if (!parentInfo.value || !detail.value) return
+  openDetail({ id: parentInfo.value.id, projectId: detail.value.issue.projectId })
+}
+
+/** 点评论里的 #12：列表里有就直接打开，没有按序号找一次 */
+async function openByIdentifier(identifier: number) {
+  if (!detail.value) return
+  const pid = detail.value.issue.projectId
+  const hit = issues.value.find(i => i.projectId === pid && Number(i.identifier) === identifier)
+  if (hit) {
+    openDetail(hit)
+    return
+  }
+  try {
+    const rows = await issueApi.search(pid, `#${identifier}`, { limit: 1 })
+    if (rows[0]) openDetail(rows[0])
+  } catch { /* 找不到就不跳 */ }
+}
+
+async function handleAssign(raw: string | string[] | null) {
+  if (!detail.value) return
+  const value = Array.isArray(raw) ? raw[0] ?? null : raw
+  const pid = detail.value.issue.projectId
+  const iid = Number(detail.value.issue.id)
+  const before = detail.value.issue.assigneeId != null ? String(detail.value.issue.assigneeId) : null
+  if (value === before) return
+  try {
+    const updated = await issueApi.assign(pid, iid, value ? Number(value) : null)
+    assigneeDraft.value = updated.assigneeId != null ? String(updated.assigneeId) : null
+    let text = '已取消指派'
+    if (updated.assigneeName) {
+      await names.ensure([updated.assigneeName])
+      text = `已指派给 ${names.nameOf(updated.assigneeName)}，对方会收到通知`
+    }
+    ElMessage.success(text)
+    await openDetail(detail.value.issue)
+    await loadIssues()
+  } catch (err: unknown) {
+    notifyApiError(err, '指派失败')
+    assigneeDraft.value = before
+  }
+}
+
+/** 认领：没人负责的 Issue，项目成员把自己设为负责人（已被别人认领时后端返回 409） */
+async function claim(issue: { id: number | string; projectId: string }) {
+  try {
+    await issueApi.claim(issue.projectId, issue.id)
+    ElMessage.success('已认领，这条 Issue 现在由你负责')
+    if (detail.value && String(detail.value.issue.id) === String(issue.id)) await openDetail(detail.value.issue)
+    await loadIssues()
+  } catch (err: unknown) {
+    notifyApiError(err, '认领失败')
+    // 多半是刚被别人认走了：刷新一下让人看到最新的负责人
+    if (detail.value && String(detail.value.issue.id) === String(issue.id)) await openDetail(detail.value.issue)
+  }
+}
+
+async function handleClaim() {
+  if (!detail.value || claiming.value) return
+  claiming.value = true
+  try {
+    await claim(detail.value.issue)
+  } finally {
+    claiming.value = false
+  }
+}
+
+async function quickClaim(row: TeamIssue) {
+  if (claimingId.value) return
+  claimingId.value = String(row.id)
+  try {
+    await claim(row)
+  } finally {
+    claimingId.value = null
+  }
+}
+
+async function handleSaveLabels(ids: number[]) {
+  if (!detail.value) return
+  savingLabels.value = true
+  try {
+    const updated = await issueApi.setLabels(detail.value.issue.projectId, detail.value.issue.id, ids)
+    if (detail.value) detail.value.issue = { ...detail.value.issue, labels: updated.labels ?? [] }
+    ElMessage.success('标签已更新')
+    await loadIssues()
+  } catch (err: unknown) {
+    notifyApiError(err, '标签更新失败')
+    labelDraft.value = detailLabels.value.filter(l => (detail.value?.issue.labels ?? []).includes(l.name)).map(l => Number(l.id))
+  } finally {
+    savingLabels.value = false
+  }
+}
+
+async function handleAddComment() {
+  if (!detail.value || !newCommentBody.value.trim()) {
+    ElMessage.warning('请输入评论内容')
+    return
+  }
+  addingComment.value = true
+  try {
+    await issueApi.addComment(detail.value.issue.projectId, detail.value.issue.id, newCommentBody.value.trim())
+    newCommentBody.value = ''
+    ElMessage.success('评论已发表')
+    // 评论列表和时间线立刻刷新
+    await reloadChildrenAndRelations()
+  } catch (err: unknown) {
+    notifyApiError(err, '评论失败')
+  } finally {
+    addingComment.value = false
+  }
+}
+
+async function handleDeleteComment(comment: IssueComment) {
+  if (!detail.value) return
+  try {
+    await issueApi.deleteComment(detail.value.issue.projectId, detail.value.issue.id, comment.id)
+    ElMessage.success('评论已删除')
+    await reloadChildrenAndRelations()
+  } catch (err: unknown) {
+    notifyApiError(err, '删除失败')
+  }
+}
+
+function pickFile() {
+  fileInput.value?.click()
+}
+
+async function handleFileChosen(event: Event) {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  if (!file || !detail.value) return
+  uploading.value = true
+  try {
+    await issueApi.uploadAttachment(detail.value.issue.projectId, detail.value.issue.id, file)
+    ElMessage.success('附件已上传')
+    await reloadChildrenAndRelations()
+  } catch (err: unknown) {
+    notifyApiError(err, '上传失败')
+  } finally {
+    uploading.value = false
+  }
+}
+
+function attachmentDownloadUrl(attachment: IssueAttachment) {
+  if (!detail.value) return '#'
+  return issueApi.attachmentDownloadUrl(detail.value.issue.projectId, detail.value.issue.id, attachment.id)
+}
+
+async function handleDeleteAttachment(attachment: IssueAttachment) {
+  if (!detail.value) return
+  try {
+    await issueApi.deleteAttachment(detail.value.issue.projectId, detail.value.issue.id, attachment.id)
+    ElMessage.success('附件已删除')
+    await reloadChildrenAndRelations()
+  } catch (err: unknown) {
+    notifyApiError(err, '删除失败')
+  }
+}
+
+function formatSize(size: number | string) {
+  const bytes = Number(size)
+  if (!bytes) return '0 B'
+  if (bytes < 1024) return bytes + ' B'
+  if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB'
+  return (bytes / 1024 / 1024).toFixed(1) + ' MB'
+}
+
+async function handleAddSubtask() {
+  if (!detail.value || !newSubtaskTitle.value.trim()) {
+    ElMessage.warning('请输入子任务标题')
+    return
+  }
+  addingSubtask.value = true
+  try {
+    await issueApi.create(detail.value.issue.projectId, {
+      title: newSubtaskTitle.value.trim(),
+      parentId: detail.value.issue.id,
+    })
+    newSubtaskTitle.value = ''
+    ElMessage.success('子任务已创建')
+    await reloadChildrenAndRelations()
+    await loadIssues()
+  } catch (err: unknown) {
+    notifyApiError(err, '创建失败')
+  } finally {
+    addingSubtask.value = false
+  }
+}
+
+async function handleAddRelation() {
+  if (!detail.value || !newRelationToId.value) {
+    ElMessage.warning('请先选择目标 issue')
+    return
+  }
+  addingRelation.value = true
+  try {
+    await issueApi.addRelation(detail.value.issue.projectId, detail.value.issue.id,
+      newRelationToId.value, newRelationKind.value)
+    newRelationToId.value = null
+    ElMessage.success('依赖已添加')
+    await reloadChildrenAndRelations()
+  } catch (err: unknown) {
+    notifyApiError(err, '添加失败')
+  } finally {
+    addingRelation.value = false
+  }
+}
+
+async function handleRemoveRelation(relation: IssueRelation) {
+  if (!detail.value) return
+  try {
+    await issueApi.removeRelation(detail.value.issue.projectId, detail.value.issue.id, relation.id)
+    ElMessage.success('依赖已移除')
+    await reloadChildrenAndRelations()
+  } catch (err: unknown) {
+    notifyApiError(err, '移除失败')
+  }
+}
+
+/** 点依赖关系里的目标：列表里有就直接打开，没有就用关系里带的标题信息 */
+function openRelationTarget(r: IssueRelation) {
+  if (!detail.value) return
+  const target = issues.value.find(i => String(i.id) === String(r.toId))
+  openDetail(target ?? { id: r.toId, projectId: detail.value.issue.projectId })
+}
+
+function relationLabel(kind: string) {
+  return { blocked_by: '阻塞于', duplicates: '重复', related: '相关' }[kind] ?? kind
+}
+
+function relationTagType(kind: string): 'danger' | 'warning' | 'info' {
+  const map: Record<string, 'danger' | 'warning' | 'info'> = {
+    blocked_by: 'danger', duplicates: 'warning', related: 'info'
+  }
+  return map[kind] ?? 'info'
+}
+
+/** 流转状态：被未完成的 Issue 阻塞着、又要往前走时先确认（P30） */
+async function handleStatus(value: string) {
+  if (!detail.value) return
+  const blockers = openBlockers(relations.value)
+  if (needsBlockConfirm(value) && blockers.length) {
+    const copy = blockConfirmCopy(value, blockers)
+    try {
+      await ElMessageBox.confirm(copy.body, copy.title, {
+        type: 'warning', confirmButtonText: '仍要流转', cancelButtonText: '再想想', customStyle: { whiteSpace: 'pre-line' },
+      })
+    } catch {
+      statusDraft.value = detail.value.issue.status
+      return
+    }
+  }
+  try {
+    await issueApi.changeStatus(detail.value.issue.projectId, Number(detail.value.issue.id), value, detail.value.issue.revision)
+    ElMessage.success('状态已更新')
+    await openDetail(detail.value.issue)
+    await loadIssues()
+  } catch (err: unknown) {
+    statusDraft.value = detail.value.issue.status
+    notifyApiError(err, '状态更新失败')
+  }
+}
+
+async function handlePriority(value: string) {
+  if (!detail.value) return
+  try {
+    await issueApi.setPriority(detail.value.issue.projectId, Number(detail.value.issue.id), value)
+    await openDetail(detail.value.issue)
+    await loadIssues()
+  } catch (err: unknown) {
+    notifyApiError(err, '优先级更新失败')
+  }
+}
+
+async function handleSaveDesc() {
+  if (!detail.value) return
+  try {
+    await issueApi.update(detail.value.issue.projectId, Number(detail.value.issue.id), {
+      description: descDraft.value,
+      revision: detail.value.issue.revision,
+    })
+    ElMessage.success('已保存')
+    await openDetail(detail.value.issue)
+  } catch (err: unknown) {
+    notifyApiError(err, '保存失败')
+  }
+}
+
+const fileInput = ref<HTMLInputElement | null>(null)
+const uploading = ref(false)
+
+const columnsVisible = ref(false)
+const columnDefs = ref<ColumnDef[]>([])
+const newColumn = reactive({ name: '', type: 'text', options: '' })
+
+/** 「a, b」→ JSON 数组字符串（下拉列的 options 后端存 JSON） */
+function optionsToJson(raw: string) {
+  const items = raw.split(/[,，]/).map(s => s.trim()).filter(Boolean)
+  return items.length ? JSON.stringify(items) : undefined
+}
+
+async function openColumns() {
+  columnsVisible.value = true
+  try {
+    columnDefs.value = await issueApi.columns(projectId.value)
+  } catch {
+    ElMessage.error('加载列定义失败')
+  }
+}
+
+async function handleCreateColumn() {
+  if (!newColumn.name.trim()) {
+    ElMessage.warning('请输入列名')
+    return
+  }
+  try {
+    await issueApi.createColumn(projectId.value, {
+      name: newColumn.name.trim(),
+      type: newColumn.type,
+      options: newColumn.type === 'select' ? optionsToJson(newColumn.options) : undefined,
+    })
+    newColumn.name = ''
+    newColumn.options = ''
+    columnDefs.value = await issueApi.columns(projectId.value)
+  } catch (err: unknown) {
+    notifyApiError(err, '添加失败')
+  }
+}
+
+async function handleDeleteColumn(row: ColumnDef) {
+  try {
+    await issueApi.deleteColumn(projectId.value, row.id)
+    columnDefs.value = await issueApi.columns(projectId.value)
+  } catch (err: unknown) {
+    notifyApiError(err, '删除失败')
+  }
+}
+
+function formatTime(ts: number | string) {
+  if (!ts) return '-'
+  const n = Number(ts)
+  if (!Number.isFinite(n)) return '-'
+  return new Date(n < 1e12 ? n * 1000 : n).toLocaleString()
+}
 
 // ── 唤醒规则（M2.5，issue 详情内维护）──
 interface WakeupRow {
   id: string; kind: string; condition: string; instruction: string | null
   agentId: string | null; active: boolean; lastFiredAt: string | null
 }
-const WAKEUP_KINDS: { value: string; label: string; hint: string }[] = [
-  { value: 'comment', label: '有人评论时', hint: '任何人在这个 issue 下评论就唤醒（「确认/驳回/追问」这类门禁回复除外）' },
-  { value: 'time_once', label: '到某个时间点', hint: '' },
-  { value: 'time_periodic', label: '按周期反复', hint: '' },
-  { value: 'field_change', label: '状态变为…时', hint: '' },
-  { value: 'run_done', label: '上一次运行结束时', hint: '这个 issue 上的智能体运行一结束就唤醒' },
-  { value: 'subtasks_done', label: '子任务全部完成时', hint: '所有子任务都已完成时唤醒' },
-  { value: 'mr_ci', label: '关联 MR 被合并时', hint: 'CodeHub Webhook 送来关联合并请求的合并事件时唤醒' },
-  { value: 'other_issue_status', label: '另一个 issue 变状态时', hint: '' },
-  { value: 'raw_event', label: '收到原始事件时', hint: '按事件模式匹配（高级用法，暂只支持规则 {}）' },
-]
+const WAKEUP_KINDS = wakeupKinds
 const wakeups = ref<WakeupRow[]>([])
 const agents = ref<AgentItem[]>([])
 const addingWakeup = ref(false)
@@ -508,11 +1457,9 @@ const newWakeup = reactive({
   instruction: '',
 })
 
-function wakeupKindLabel(kind: string) {
-  return WAKEUP_KINDS.find(k => k.value === kind)?.label ?? kind
-}
-
 const wakeupReady = computed(() => {
+  // 智能体必选：触发时才知道交给谁执行（2026-12-16 角色复测：留空=默认没有后端解析，只会生成死任务）
+  if (!newWakeup.agentId) return false
   if (newWakeup.kind === 'time_once') return !!newWakeup.at
   if (newWakeup.kind === 'other_issue_status') return !!newWakeup.refIssueId
   return true
@@ -552,8 +1499,9 @@ function wakeupConditionText(w: WakeupRow): string {
       const target = ref ? `#${ref.identifier} ${ref.title}` : `issue #${c.issueId ?? '?'}`
       return `${target} 变为「${statusLabel(String(c.status ?? ''))}」`
     }
-    if (w.kind === 'comment' && c.username) return `仅 ${c.username} 的评论`
-    return wakeupKindLabel(w.kind)
+    if (w.kind === 'comment' && c.username) return `仅 ${names.nameOf(String(c.username))} 的评论`
+    // 没有更细的条件（如「有人评论时」不限定谁）：类别 tag 已经写了，这里别再重复一遍（2026-12-16 复测：同文显示两遍）
+    return ''
   } catch {
     return w.condition
   }
@@ -573,7 +1521,7 @@ async function handleAddWakeup() {
     await reloadChildrenAndRelations()
     ElMessage.success('唤醒规则已添加')
   } catch (err: unknown) {
-    ElMessage.error(err instanceof Error ? err.message : '添加失败')
+    notifyApiError(err, '添加失败')
   } finally {
     addingWakeup.value = false
   }
@@ -584,552 +1532,25 @@ async function handleDeleteWakeup(w: WakeupRow) {
   try {
     await teamOpsApi.deleteWakeup(detail.value.issue.projectId, detail.value.issue.id, w.id)
     await reloadChildrenAndRelations()
-  } catch {
-    ElMessage.error('删除失败')
-  }
-}
-
-const fileInput = ref<HTMLInputElement | null>(null)
-const uploading = ref(false)
-
-const columnsVisible = ref(false)
-const columnDefs = ref<ColumnDef[]>([])
-const newColumn = reactive({ name: '', type: 'text', options: '' })
-
-/** 「a, b」→ JSON 数组字符串（下拉列的 options 后端存 JSON） */
-function optionsToJson(raw: string) {
-  const items = raw.split(/[,，]/).map(s => s.trim()).filter(Boolean)
-  return items.length ? JSON.stringify(items) : undefined
-}
-
-let keywordTimer: ReturnType<typeof setTimeout> | null = null
-function onKeyword() {
-  if (keywordTimer) clearTimeout(keywordTimer)
-  keywordTimer = setTimeout(() => loadIssues(), 250)
-}
-
-async function loadIssues() {
-  if (!projectId.value) {
-    issues.value = []
-    return
-  }
-  loading.value = true
-  const pid = projectId.value
-  try {
-    const rows = await issueApi.list(pid, {
-      status: filters.status || undefined,
-      priority: filters.priority || undefined,
-      assigneeId: assigneeFilter.value ?? undefined,
-      labelId: filters.labelId || undefined,
-      source: filters.source || undefined,
-      q: keyword.value.trim() || undefined,
-    })
-    // 切换项目后到达的过期响应直接丢弃
-    if (pid !== projectId.value) return
-    issues.value = rows
-  } catch {
-    if (pid === projectId.value) ElMessage.error('加载 issue 列表失败')
-  } finally {
-    loading.value = false
-  }
-}
-
-function resetFilters() {
-  filters.status = ''
-  filters.priority = ''
-  filters.labelId = ''
-  filters.source = ''
-  assigneeFilter.value = null
-  keyword.value = ''
-  quick.value = 'all'
-  loadIssues()
-}
-
-async function loadLabelsAndViews() {
-  try {
-    if (projectId.value) {
-      projectLabels.value = await issueApi.labels(projectId.value)
-    }
-    savedViews.value = await viewApi.list()
-  } catch {
-    /* 非关键面板 */
-  }
-}
-
-/** 换了团队项目：清空筛选重新加载（被缓存的实例回到前台时才会执行，见 useTeamProject） */
-function onProjectChange() {
-  quick.value = 'all'
-  filters.status = ''
-  filters.priority = ''
-  filters.labelId = ''
-  filters.source = ''
-  assigneeFilter.value = null
-  keyword.value = ''
-  detailVisible.value = false
-  loadIssues()
-  loadLabelsAndViews()
-}
-
-/** 首页「我负责的 issue」点过来：落地打开那条的详情 */
-function consumeOpenIssue() {
-  const id = teamStore.consumeOpenIssue()
-  if (id && projectId.value) openDetail({ id, projectId: projectId.value })
-}
-
-/** 从缓存回到前台（keep-alive）：接住首页带来的「打开某条 issue」 */
-function onFront() {
-  consumeOpenIssue()
-}
-onActivated(onFront)
-
-function issuesOf(status: string) {
-  return visibleIssues.value.filter(i => i.status === status)
-}
-
-async function openSaveView() {
-  saveViewName.value = ''
-  saveViewVisible.value = true
-}
-
-async function handleSaveView() {
-  if (!saveViewName.value.trim()) {
-    ElMessage.warning('请输入视图名')
-    return
-  }
-  savingView.value = true
-  try {
-    await viewApi.create(saveViewName.value.trim(), {
-      projectId: projectId.value,
-      status: filters.status || null,
-      priority: filters.priority || null,
-      assigneeId: assigneeFilter.value || null,
-      labelId: filters.labelId || null,
-      source: filters.source || null,
-      q: keyword.value.trim() || null,
-    })
-    ElMessage.success('视图已保存')
-    saveViewVisible.value = false
-    await loadLabelsAndViews()
   } catch (err: unknown) {
-    ElMessage.error(err instanceof Error ? err.message : '保存失败')
-  } finally {
-    savingView.value = false
+    notifyApiError(err, '删除失败')
   }
 }
 
-async function applySavedView(view: SavedView) {
-  try {
-    const f = JSON.parse(view.filters || '{}') as Record<string, string | null>
-    if (f.projectId && f.projectId !== projectId.value) {
-      if (!teamStore.projects.some(p => p.id === f.projectId)) {
-        ElMessage.warning('这个视图对应的项目你已不可见')
-        return
-      }
-      teamStore.setCurrent(f.projectId)
-    }
-    filters.status = f.status ?? ''
-    filters.priority = f.priority ?? ''
-    filters.labelId = f.labelId ?? ''
-    filters.source = f.source ?? ''
-    assigneeFilter.value = f.assigneeId ? String(f.assigneeId) : null
-    keyword.value = f.q ?? ''
-    await loadIssues()
-    ElMessage.success(`已应用视图「${view.name}」`)
-  } catch {
-    ElMessage.error('视图数据非法')
-  }
-}
-
-async function handleDeleteView(view: SavedView) {
-  try {
-    await viewApi.remove(view.id)
-    savedViews.value = await viewApi.list()
-  } catch (err: unknown) {
-    ElMessage.error(err instanceof Error ? err.message : '删除失败')
-  }
-}
-
-function openCreate() {
-  createForm.title = ''
-  createForm.description = ''
-  createForm.priority = 'medium'
-  createForm.assigneeId = null
-  createVisible.value = true
-}
-
-async function handleCreate() {
-  if (!createForm.title.trim()) {
-    ElMessage.warning('请输入标题')
-    return
-  }
-  creating.value = true
-  try {
-    await issueApi.create(projectId.value, {
-      title: createForm.title.trim(),
-      description: createForm.description,
-      priority: createForm.priority,
-      assigneeId: createForm.assigneeId ? Number(createForm.assigneeId) : undefined,
-    })
-    ElMessage.success('已创建')
-    createVisible.value = false
-    await loadIssues()
-  } catch (err: unknown) {
-    ElMessage.error(err instanceof Error ? err.message : '创建失败')
-  } finally {
-    creating.value = false
-  }
-}
-
-async function openDetail(issue: { id: number | string; projectId: string }) {
-  try {
-    const d = await issueApi.detail(issue.projectId, Number(issue.id))
-    detail.value = d
-    statusDraft.value = d.issue.status
-    priorityDraft.value = d.issue.priority
-    descDraft.value = d.issue.description
-    assigneeDraft.value = d.issue.assigneeId != null ? String(d.issue.assigneeId) : null
-    detailVisible.value = true
-    if (!agents.value.length) agents.value = await agentApi.list().catch(() => [])
-    await Promise.all([reloadChildrenAndRelations(), resolveEventNames(d.events)])
-  } catch (err: unknown) {
-    ElMessage.error(err instanceof Error ? err.message : '加载详情失败')
-  }
-}
-
-/** 列表里「指派」：打开详情并高亮负责人一栏 */
-function openAssign(row: TeamIssue) {
-  openDetail(row)
-  assignPulse.value = true
-  if (assignPulseTimer) clearTimeout(assignPulseTimer)
-  assignPulseTimer = setTimeout(() => { assignPulse.value = false }, 2600)
-}
-
-/** 详情里改负责人（仅项目负责人/管理员）。 */
-async function handleAssign(raw: string | string[] | null) {
-  if (!detail.value) return
-  const value = Array.isArray(raw) ? raw[0] ?? null : raw
-  const pid = detail.value.issue.projectId
-  const iid = Number(detail.value.issue.id)
-  const before = detail.value.issue.assigneeId != null ? String(detail.value.issue.assigneeId) : null
-  if (value === before) return
-  try {
-    const updated = await issueApi.assign(pid, iid, value ? Number(value) : null)
-    assigneeDraft.value = updated.assigneeId != null ? String(updated.assigneeId) : null
-    ElMessage.success(value ? `已指派给 ${updated.assigneeName ?? '该成员'}，对方会收到通知` : '已取消指派')
-    await openDetail(detail.value.issue)
-    await loadIssues()
-  } catch (err: unknown) {
-    ElMessage.error(err instanceof Error ? err.message : '指派失败')
-    assigneeDraft.value = before
-  }
-}
-
-async function reloadChildrenAndRelations() {
-  if (!detail.value) return
-  const pid = detail.value.issue.projectId
-  const iid = detail.value.issue.id
-  // 各面板互不拖累：一个接口失败不该让其它面板也空掉
-  const [c, r, cm, at, wk] = await Promise.allSettled([
-    issueApi.children(pid, iid),
-    issueApi.relations(pid, iid),
-    issueApi.comments(pid, iid),
-    issueApi.attachments(pid, iid),
-    teamOpsApi.listWakeups(pid, iid),
-  ])
-  const ok = <T,>(result: PromiseSettledResult<T[]>, fallback: T[]) =>
-    result.status === 'fulfilled' ? result.value : fallback
-  children.value = ok(c, [])
-  relations.value = ok(r, [])
-  comments.value = ok(cm, [])
-  attachments.value = ok(at, [])
-  wakeups.value = ok(wk, [])
-}
-
-/** 时间线里指派事件记的是用户 id：按 id 查一次姓名，页面显示「root 指派：未指派 → alice」 */
-const peopleNames = reactive(new Map<string, string>())
-async function resolveEventNames(events: { kind: string; fromValue: string; toValue: string }[]) {
-  const ids = new Set<string>()
-  for (const e of events) {
-    if (e.kind !== 'assigned') continue
-    for (const v of [e.fromValue, e.toValue]) {
-      if (v && /^\d+$/.test(v) && !peopleNames.has(v)) ids.add(v)
-    }
-  }
-  await Promise.all([...ids].map(async id => {
-    try {
-      const hit = (await peopleApi.search(id, 5)).find(p => String(p.id) === id)
-      if (hit) peopleNames.set(id, hit.username)
-    } catch { /* 查不到就保留 id */ }
-  }))
-}
-
-/** 点依赖关系里的目标：列表里有就直接打开，没有就用关系里带的标题信息 */
-function openRelationTarget(r: IssueRelation) {
-  if (!detail.value) return
-  const target = issues.value.find(i => String(i.id) === String(r.toId))
-  openDetail(target ?? { id: r.toId, projectId: detail.value.issue.projectId })
-}
-
-async function handleAddComment() {
-  if (!detail.value || !newCommentBody.value.trim()) {
-    ElMessage.warning('请输入评论内容')
-    return
-  }
-  addingComment.value = true
-  try {
-    await issueApi.addComment(detail.value.issue.projectId, detail.value.issue.id, newCommentBody.value.trim())
-    newCommentBody.value = ''
-    ElMessage.success('评论已发表')
-    await reloadChildrenAndRelations()
-  } catch (err: unknown) {
-    ElMessage.error(err instanceof Error ? err.message : '评论失败')
-  } finally {
-    addingComment.value = false
-  }
-}
-
-async function handleDeleteComment(comment: IssueComment) {
-  if (!detail.value) return
-  try {
-    await issueApi.deleteComment(detail.value.issue.projectId, detail.value.issue.id, comment.id)
-    ElMessage.success('评论已删除')
-    await reloadChildrenAndRelations()
-  } catch (err: unknown) {
-    ElMessage.error(err instanceof Error ? err.message : '删除失败')
-  }
-}
-
-function pickFile() {
-  fileInput.value?.click()
-}
-
-async function handleFileChosen(event: Event) {
-  const input = event.target as HTMLInputElement
-  const file = input.files?.[0]
-  input.value = ''
-  if (!file || !detail.value) return
-  uploading.value = true
-  try {
-    await issueApi.uploadAttachment(detail.value.issue.projectId, detail.value.issue.id, file)
-    ElMessage.success('附件已上传')
-    await reloadChildrenAndRelations()
-  } catch (err: unknown) {
-    ElMessage.error(err instanceof Error ? err.message : '上传失败')
-  } finally {
-    uploading.value = false
-  }
-}
-
-function attachmentDownloadUrl(attachment: IssueAttachment) {
-  if (!detail.value) return '#'
-  return issueApi.attachmentDownloadUrl(detail.value.issue.projectId, detail.value.issue.id, attachment.id)
-}
-
-async function handleDeleteAttachment(attachment: IssueAttachment) {
-  if (!detail.value) return
-  try {
-    await issueApi.deleteAttachment(detail.value.issue.projectId, detail.value.issue.id, attachment.id)
-    ElMessage.success('附件已删除')
-    await reloadChildrenAndRelations()
-  } catch (err: unknown) {
-    ElMessage.error(err instanceof Error ? err.message : '删除失败')
-  }
-}
-
-function formatSize(size: number | string) {
-  const bytes = Number(size)
-  if (!bytes) return '0 B'
-  if (bytes < 1024) return bytes + ' B'
-  if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB'
-  return (bytes / 1024 / 1024).toFixed(1) + ' MB'
-}
-
-async function handleAddSubtask() {
-  if (!detail.value || !newSubtaskTitle.value.trim()) {
-    ElMessage.warning('请输入子任务标题')
-    return
-  }
-  addingSubtask.value = true
-  try {
-    await issueApi.create(detail.value.issue.projectId, {
-      title: newSubtaskTitle.value.trim(),
-      parentId: detail.value.issue.id,
-    })
-    newSubtaskTitle.value = ''
-    ElMessage.success('子任务已创建')
-    await reloadChildrenAndRelations()
-  } catch (err: unknown) {
-    ElMessage.error(err instanceof Error ? err.message : '创建失败')
-  } finally {
-    addingSubtask.value = false
-  }
-}
-
-async function handleAddRelation() {
-  if (!detail.value || !newRelationToId.value) {
-    ElMessage.warning('请先选择目标 issue')
-    return
-  }
-  addingRelation.value = true
-  try {
-    await issueApi.addRelation(detail.value.issue.projectId, detail.value.issue.id,
-      newRelationToId.value, newRelationKind.value)
-    newRelationToId.value = null
-    ElMessage.success('依赖已添加')
-    await reloadChildrenAndRelations()
-  } catch (err: unknown) {
-    ElMessage.error(err instanceof Error ? err.message : '添加失败')
-  } finally {
-    addingRelation.value = false
-  }
-}
-
-async function handleRemoveRelation(relation: IssueRelation) {
-  if (!detail.value) return
-  try {
-    await issueApi.removeRelation(detail.value.issue.projectId, detail.value.issue.id, relation.id)
-    ElMessage.success('依赖已移除')
-    await reloadChildrenAndRelations()
-  } catch (err: unknown) {
-    ElMessage.error(err instanceof Error ? err.message : '移除失败')
-  }
-}
-
-function relationLabel(kind: string) {
-  return { blocked_by: '阻塞于', duplicates: '重复', related: '相关' }[kind] ?? kind
-}
-
-function relationTagType(kind: string): 'danger' | 'warning' | 'info' {
-  const map: Record<string, 'danger' | 'warning' | 'info'> = {
-    blocked_by: 'danger', duplicates: 'warning', related: 'info'
-  }
-  return map[kind] ?? 'info'
-}
-
-async function handleStatus(value: string) {
-  if (!detail.value) return
-  try {
-    await issueApi.changeStatus(detail.value.issue.projectId, Number(detail.value.issue.id), value, detail.value.issue.revision)
-    ElMessage.success('状态已更新')
-    await openDetail(detail.value.issue)
-    await loadIssues()
-  } catch (err: unknown) {
-    ElMessage.error(err instanceof Error ? err.message : '状态更新失败')
-  }
-}
-
-async function handlePriority(value: string) {
-  if (!detail.value) return
-  try {
-    await issueApi.setPriority(detail.value.issue.projectId, Number(detail.value.issue.id), value)
-    await openDetail(detail.value.issue)
-    await loadIssues()
-  } catch (err: unknown) {
-    ElMessage.error(err instanceof Error ? err.message : '优先级更新失败')
-  }
-}
-
-async function handleSaveDesc() {
-  if (!detail.value) return
-  try {
-    await issueApi.update(detail.value.issue.projectId, Number(detail.value.issue.id), {
-      description: descDraft.value,
-      revision: detail.value.issue.revision,
-    })
-    ElMessage.success('已保存')
-    await openDetail(detail.value.issue)
-  } catch (err: unknown) {
-    ElMessage.error(err instanceof Error ? err.message : '保存失败')
-  }
-}
-
-async function openColumns() {
-  columnsVisible.value = true
-  try {
-    columnDefs.value = await issueApi.columns(projectId.value)
-  } catch {
-    ElMessage.error('加载列定义失败')
-  }
-}
-
-async function handleCreateColumn() {
-  if (!newColumn.name.trim()) {
-    ElMessage.warning('请输入列名')
-    return
-  }
-  try {
-    await issueApi.createColumn(projectId.value, {
-      name: newColumn.name.trim(),
-      type: newColumn.type,
-      options: newColumn.type === 'select' ? optionsToJson(newColumn.options) : undefined,
-    })
-    newColumn.name = ''
-    newColumn.options = ''
-    columnDefs.value = await issueApi.columns(projectId.value)
-  } catch (err: unknown) {
-    ElMessage.error(err instanceof Error ? err.message : '添加失败')
-  }
-}
-
-async function handleDeleteColumn(row: ColumnDef) {
-  try {
-    await issueApi.deleteColumn(projectId.value, row.id)
-    columnDefs.value = await issueApi.columns(projectId.value)
-  } catch (err: unknown) {
-    ElMessage.error(err instanceof Error ? err.message : '删除失败')
-  }
-}
-
-function statusLabel(status: string) {
-  return statuses.find(s => s.value === status)?.label ?? status
-}
-
-function priorityLabel(priority: string) {
-  return PRIORITY.find(p => p.value === priority)?.label ?? priority
-}
-
-function statusTagType(status: string): 'success' | 'warning' | 'danger' | 'info' | 'primary' {
-  const map: Record<string, 'success' | 'warning' | 'danger' | 'info' | 'primary'> = {
-    done: 'success', in_progress: 'primary', in_review: 'warning', backlog: 'info', todo: 'danger'
-  }
-  return map[status] ?? 'info'
-}
-
-function priorityTagType(priority: string): 'success' | 'warning' | 'danger' | 'info' {
-  const map: Record<string, 'success' | 'warning' | 'danger' | 'info'> = {
-    urgent: 'danger', high: 'warning', medium: 'info', low: 'success'
-  }
-  return map[priority] ?? 'info'
-}
-
-function eventLabel(e: { kind: string; actor: string; fromValue: string; toValue: string }) {
-  const kinds: Record<string, string> = {
-    created: '创建', status: '状态流转', assigned: '指派', priority: '优先级', labeled: '标签'
-  }
-  const kind = kinds[e.kind] ?? e.kind
-  // 指派事件的值是用户 id（"null" = 未指派）→ 显示姓名；状态流转保留状态码（todo → in_progress）
-  const pretty = (v: string) => {
-    if (e.kind !== 'assigned') return v
-    if (!v || v === 'null') return '未指派'
-    return peopleNames.get(v) ?? `成员#${v}`
-  }
-  const from = e.fromValue ? pretty(e.fromValue) : ''
-  const to = e.toValue ? pretty(e.toValue) : ''
-  const detailText = from && to ? `：${from} → ${to}` : to ? ` → ${to}` : ''
-  return `${e.actor ?? '系统'} ${kind}${detailText}`
-}
-
-function formatTime(ts: number | string) {
-  if (!ts) return '-'
-  return new Date(Number(ts) * 1000).toLocaleString()
-}
-
+// ── 初始化 ──
 onMounted(async () => {
   await teamStore.load()
   // 深链：?project= 指定团队项目（书签 / 外部链接；看板「去派发」等站内跳转已改走共享的当前项目，不带参数）
   const q = route.query
   if (typeof q.project === 'string' && teamStore.projects.some(p => p.id === q.project)) {
     teamStore.setCurrent(q.project)
+  }
+  Object.assign(filters, filtersFromQuery(q))
+  scope.value = q.scope === 'all' ? 'all' : 'project'
+  await loadJoinedProjects()
+  if (scope.value === 'all') {
+    await Promise.all(joinedProjects.value.map(p => labelsOf(p.id)))
+    if (!joinedProjects.value.length) scope.value = 'project'
   }
   await loadIssues()
   await loadLabelsAndViews()
@@ -1149,6 +1570,14 @@ onMounted(async () => {
 
 .link {
   margin-left: 8px;
+}
+
+.scope-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
 }
 
 /* 快速筛选 */
@@ -1211,7 +1640,7 @@ onMounted(async () => {
 
 .inline-add {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 8px;
   margin-top: 8px;
 }
@@ -1219,9 +1648,14 @@ onMounted(async () => {
 .inline-add > .el-input,
 .inline-add > .el-select,
 .inline-add > .user-picker,
-.inline-add > .issue-picker {
+.inline-add > .issue-picker,
+.inline-add > .mention-box {
   flex: 1;
   min-width: 0;
+}
+
+.inline-add > .el-button {
+  flex: none;
 }
 
 /* 详情：状态/优先级并排 */
@@ -1251,6 +1685,11 @@ onMounted(async () => {
   font-size: var(--fs-12);
   line-height: 1.6;
   color: var(--color-text-muted);
+}
+
+.warn-hint {
+  margin: 0 0 8px;
+  color: var(--color-warn);
 }
 
 .wakeup-cond {
@@ -1305,6 +1744,57 @@ onMounted(async () => {
 .comment-body {
   white-space: pre-wrap;
   word-break: break-word;
+}
+
+.ref-link {
+  vertical-align: baseline;
+  font-weight: 600;
+}
+
+.comment-add {
+  align-items: flex-end;
+}
+
+/* 操作被禁用时给的一句原因 */
+.perm-note {
+  margin: 4px 0 0;
+  font-size: var(--fs-12);
+  line-height: 1.6;
+  color: var(--color-text-muted);
+}
+
+.parent-line {
+  margin: 0 0 8px;
+  font-size: var(--fs-14);
+}
+
+.tags-line {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+  min-height: 24px;
+}
+
+.label-dot {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  margin-right: 6px;
+  border-radius: 50%;
+  vertical-align: middle;
+}
+
+/* 列表 / 看板上的关系小字 */
+.rel-line {
+  margin-top: 2px;
+  font-size: var(--fs-12);
+  line-height: 1.5;
+  color: var(--color-text-muted);
+}
+
+.rel-line.blocked {
+  color: var(--color-danger);
 }
 
 .muted {
@@ -1372,6 +1862,15 @@ onMounted(async () => {
   display: flex;
   align-items: center;
   gap: 8px;
+  flex-wrap: wrap;
+}
+
+.picker-empty {
+  margin: 0;
+  padding: 12px;
+  text-align: center;
+  font-size: var(--fs-12);
+  color: var(--color-text-muted);
 }
 
 @media (max-width: 720px) {

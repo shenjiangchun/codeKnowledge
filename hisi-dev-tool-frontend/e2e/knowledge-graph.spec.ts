@@ -11,7 +11,7 @@ test.describe('知识图谱页', () => {
     test.setTimeout(60000)
     const errors = collectPageErrors(page)
     await openAsAdmin(page, request, '/knowledge-graph')
-    await expect(page.locator('body')).toContainText('知识图谱', { timeout: 15000 })
+    await expect(page.locator('body')).toContainText('代码图谱', { timeout: 15000 })
 
     // 前端→后端跨层重算按钮（建图后自动局部重连、0 点全局，这里只做手动兜底）
     await expect(page.getByRole('button', { name: '重算前后端关联' })).toBeVisible({ timeout: 15000 })
