@@ -30,17 +30,22 @@ public class CrossServiceLinkController {
     private boolean linkEnabled;
 
     /**
-     * 全局重算（同步执行，返回匹配结果摘要）。
+     * 重算（同步执行，返回匹配结果摘要）。
+     * 传 projectPaths = 聚合项目范围（调用方与提供方都限定在范围内，范围外目标落 UNRESOLVED）；
+     * 不传 = 全局（旧行为，0 点 cron 同口径）。
      * 2026-12-17：手动入口补开关检查（此前绕过 {@code xservice.link.enabled}，与 0 点定时任务不同口径）。
      */
     @PostMapping("/relink")
-    public ApiResponse<Map<String, Object>> relink() {
+    public ApiResponse<Map<String, Object>> relink(
+            @RequestParam(required = false) String projectPath,
+            @RequestParam(required = false) List<String> projectPaths) {
         if (!linkEnabled) {
             return ApiResponse.<Map<String, Object>>builder().code(409)
                     .message("跨服务重算已关闭（xservice.link.enabled=false）：0 点定时任务不会执行，手动触发同样被禁止；打开开关后重试")
                     .build();
         }
-        return ApiResponse.success(scheduler.relinkAll("manual"));
+        List<String> scope = ProjectPathResolver.resolve(projectPath, projectPaths);
+        return ApiResponse.success(scheduler.relinkAll("manual", scope));
     }
 
     /** 按协议 × 置信度的边统计。 */

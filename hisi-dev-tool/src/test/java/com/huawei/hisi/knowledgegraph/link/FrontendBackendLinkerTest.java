@@ -6,6 +6,8 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.mockito.junit.jupiter.MockitoSettings;
+import org.mockito.quality.Strictness;
 import org.junit.jupiter.api.extension.ExtendWith;
 
 import java.util.ArrayList;
@@ -24,6 +26,7 @@ import static org.mockito.Mockito.when;
  */
 @DisplayName("前后端跨层重连：写边对账")
 @ExtendWith(MockitoExtension.class)
+@MockitoSettings(strictness = Strictness.LENIENT)
 class FrontendBackendLinkerTest {
 
     @Mock
@@ -61,12 +64,12 @@ class FrontendBackendLinkerTest {
                 client("c1", "GET", "/v2/users/${id}"),
                 client("c2", "POST", "/v2/projects"),
                 client("c3", "GET", "/no/where")));
-        when(factReader.httpEntryPoints()).thenReturn(List.of(
+        when(factReader.httpEntryPoints(anyList())).thenReturn(List.of(
                 entry("b1", "GET", "/v2/users/{}", "svc-1"),
                 entry("b2", "POST", "/v2/projects", "svc-1"),
                 entry("b3", "POST", "/v2/projects", "svc-2")));
 
-        FrontendBackendLinker.Result r = linker.relink(null);
+        FrontendBackendLinker.Result r = linker.relink(null, null);
 
         assertEquals(3, r.matched());
         assertEquals(1, r.unresolved());
@@ -84,11 +87,11 @@ class FrontendBackendLinkerTest {
         when(factReader.apiClients(anyList())).thenReturn(List.of(
                 client("c1", "GET", "/v2/users/${id}"),
                 client("c2", "GET", "/no/where")));
-        when(factReader.httpEntryPoints()).thenReturn(List.of(
+        when(factReader.httpEntryPoints(anyList())).thenReturn(List.of(
                 entry("b1", "GET", "/v2/users/{}", "svc-1")));
         when(repo.existingApiClientIds(anyList())).thenReturn(List.of());   // c1/c2 不存在
 
-        FrontendBackendLinker.Result r = linker.relink(List.of("C:/p/web"));
+        FrontendBackendLinker.Result r = linker.relink(List.of("C:/p/web"), null);
         assertEquals(0, r.matched());
         assertEquals(0, r.unresolved());
         assertEquals(2, r.stale());
@@ -97,7 +100,22 @@ class FrontendBackendLinkerTest {
         // 写入数对不上 → 失败
         when(repo.existingApiClientIds(anyList())).thenAnswer(inv -> inv.getArgument(0));
         when(repo.createCallsBackendRelations(anyList())).thenReturn(0L);
-        assertThrows(IllegalStateException.class, () -> linker.relink(null));
+        assertThrows(IllegalStateException.class, () -> linker.relink(null, null));
+    }
+
+    @Test
+    @DisplayName("聚合项目范围：后端入口只读范围内项目；范围外后端落 UNRESOLVED 占位边")
+    void scopedRelink_restrictsEntriesAndFallsBackToUnresolved() {
+        when(factReader.apiClients(List.of("C:/p/web"))).thenReturn(List.of(
+                client("c1", "GET", "/v2/users/${id}")));
+        // 提供方范围只含前端自己(后端不在范围内) → 入口空 → 占位边
+        when(factReader.httpEntryPoints(List.of("C:/p/web"))).thenReturn(List.of());
+
+        FrontendBackendLinker.Result r = linker.relink(List.of("C:/p/web"), List.of("C:/p/web"));
+
+        assertEquals(0, r.matched());
+        assertEquals(1, r.unresolved(), "范围外后端不匹配,落 UNRESOLVED 占位边");
+        assertEquals(1, unresolvedRows.size());
     }
 
     private static Map<String, Object> client(String id, String method, String url) {

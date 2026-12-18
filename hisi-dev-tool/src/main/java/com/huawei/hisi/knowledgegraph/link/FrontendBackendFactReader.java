@@ -33,15 +33,24 @@ public class FrontendBackendFactReader {
 
     /** 全部后端 HTTP 入口（接口上的映射声明不是端点，排除）。 */
     public List<Map<String, Object>> httpEntryPoints() {
+        return httpEntryPoints(List.of());
+    }
+
+    /**
+     * 同上，但限定提供方项目范围：{@code projectPaths} 非空时只取这些项目的后端入口
+     * （聚合项目范围：前端调用只与范围内的后端匹配，范围外落 UNRESOLVED 占位边）。
+     */
+    public List<Map<String, Object>> httpEntryPoints(List<String> projectPaths) {
         String cypher = """
                 MATCH (e:EntryPoint)
-                WHERE (e.entryType = 'HTTP' OR e.entryType = 'FASTAPI_ROUTE')
+                WHERE ($projectPaths = [] OR e.projectPath IN $projectPaths)
+                  AND (e.entryType = 'HTTP' OR e.entryType = 'FASTAPI_ROUTE')
                   AND e.path IS NOT NULL AND e.path <> ''
                   AND (e.interfaceDeclared IS NULL OR e.interfaceDeclared = false)
                 RETURN e.entryId AS entryId, e.httpMethod AS httpMethod, e.path AS path,
                        e.projectPath AS projectPath, e.microService AS serviceName
                 """;
-        return toList(neo4jClient.query(cypher).fetch().all());
+        return toList(neo4jClient.query(cypher).bind(projectPaths).to("projectPaths").fetch().all());
     }
 
     /** 经 CALLS_BACKEND 与给定项目相连的其它项目（两侧都算，占位入口排除），搜索范围展开用。 */
