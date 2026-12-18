@@ -90,6 +90,11 @@ public class FixRunService {
      * 槽位空出来后由 {@link #drain()} 启动。返回 null 表示校验失败。
      */
     public StartResult start(String itemKey, boolean pushRequested) {
+        return start(itemKey, pushRequested, null);
+    }
+
+    /** 带发起者的启动（P0-2 待确认中心按归属过滤；{@code createdBy} 为 null 时视为系统/管理员级）。 */
+    public StartResult start(String itemKey, boolean pushRequested, String createdBy) {
         WorkbenchItem item = workbenchRepository.findByKey(itemKey);
         if (item == null) {
             return StartResult.error("待办不存在");
@@ -118,6 +123,7 @@ public class FixRunService {
                 .stageIndex(0)
                 .iteration(1)
                 .pushRequested(pushRequested && pushEnabled)
+                .createdBy(createdBy)
                 .build();
         runRepository.save(run);
 

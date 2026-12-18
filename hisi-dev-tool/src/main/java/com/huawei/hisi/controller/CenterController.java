@@ -1,5 +1,6 @@
 package com.huawei.hisi.controller;
 
+import com.huawei.hisi.config.SecurityContext;
 import com.huawei.hisi.knowledgegraph.repository.GenerationTaskRepository;
 import com.huawei.hisi.model.ApiResponse;
 import com.huawei.hisi.model.TeamIssue;
@@ -12,11 +13,14 @@ import com.huawei.hisi.repository.AgentRepository;
 import com.huawei.hisi.repository.ChainStateRepository;
 import com.huawei.hisi.repository.IssueRepository;
 import com.huawei.hisi.repository.LogAnalysisRepository;
+import com.huawei.hisi.repository.ProjectRepository;
 import com.huawei.hisi.repository.RuntimeRepository;
+import com.huawei.hisi.repository.UserRepository;
 import com.huawei.hisi.workbench.model.WorkbenchFixRun;
 import com.huawei.hisi.workbench.model.WorkbenchItem;
 import com.huawei.hisi.workbench.repository.WorkbenchFixRunRepository;
 import com.huawei.hisi.workbench.repository.WorkbenchRepository;
+import jakarta.servlet.http.HttpServletRequest;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -53,6 +57,8 @@ public class CenterController {
     private final AgentRepository agentRepository;
     private final ChainStateRepository chainStateRepository;
     private final IssueRepository issueRepository;
+    private final ProjectRepository projectRepository;
+    private final UserRepository userRepository;
 
     /** 统一条目：kind = fix-run | ram-demand | merge | phase2 | kg-task | vector-task | log-report | team-task | gate。 */
     public record CenterItem(
@@ -70,19 +76,59 @@ public class CenterController {
 
     // ──────────────── 待确认中心 ────────────────
 
+    /**
+     * P0-2（2026-12-18 体验轮）：条目按归属过滤——管理员看全部；成员只看「自己发起/参与项目」的条目。
+     * 修复运行按 created_by、分析会话按 userId、团队链人工门按「issue 项目成员」判定。
+     */
     @GetMapping("/pending")
-    public ApiResponse<List<CenterItem>> pending() {
+    public ApiResponse<List<CenterItem>> pending(HttpServletRequest request) {
+        Viewer v = viewerOf(request);
         List<CenterItem> out = new ArrayList<>();
-        pendingFixRuns(out);
-        pendingSessions(out);
-        pendingGates(out);
+        pendingFixRuns(out, v);
+        pendingSessions(out, v);
+        pendingGates(out, v);
         out.sort((a, b) -> Long.compare(b.updatedAt() == null ? 0 : b.updatedAt(),
                 a.updatedAt() == null ? 0 : a.updatedAt()));
         return ApiResponse.success(out);
     }
 
-    private void pendingFixRuns(List<CenterItem> out) {
+    /** 待确认/托盘共用的可见性判定（非静态内部类：借用控制器的 projectRepository/userRepository）。 */
+    private final class Viewer {
+        final String username;
+        final Long userId;
+        final boolean admin;
+
+        Viewer(String username, Long userId, boolean admin) {
+            this.username = username;
+            this.userId = userId;
+            this.admin = admin;
+        }
+
+        boolean owns(String owner) {
+            return admin || (owner != null && owner.equals(username));
+        }
+
+        boolean memberOf(String projectId) {
+            if (admin) {
+                return true;
+            }
+            return userId != null && projectId != null && projectRepository.findMember(projectId, userId).isPresent();
+        }
+    }
+
+    private Viewer viewerOf(HttpServletRequest request) {
+        SecurityContext ctx = (SecurityContext) request.getAttribute(SecurityContext.ATTR_NAME);
+        String username = ctx == null ? null : ctx.username();
+        Long userId = username == null ? null
+                : userRepository.findByUsername(username).map(UserRepository.UserWithPassword::id).orElse(null);
+        return new Viewer(username, userId, ctx != null && ctx.isAdmin());
+    }
+
+    private void pendingFixRuns(List<CenterItem> out, Viewer v) {
         for (WorkbenchFixRun run : runRepository.listByStatus(WorkbenchFixRun.STATUS_WAITING_CONFIRM)) {
+            if (!v.owns(run.getCreatedBy())) {
+                continue;
+            }
             WorkbenchItem item = workbenchRepository.findByKey(run.getItemKey());
             out.add(new CenterItem(
                     "fix-run", String.valueOf(run.getId()),
@@ -92,27 +138,37 @@ public class CenterController {
         }
     }
 
-    private void pendingSessions(List<CenterItem> out) {
+    private void pendingSessions(List<CenterItem> out, Viewer v) {
         for (AgentSession s : sessionRepository.listByStatusesAndSessionType(
                 List.of(SessionStatus.WAITING_CLARIFY.name(), SessionStatus.WAITING_HITL.name()),
                 SessionType.DEMAND.name(), LIMIT)) {
+            if (!v.owns(s.getUserId())) {
+                continue;
+            }
             out.add(sessionItem(s, s.getStatus() == SessionStatus.WAITING_CLARIFY ? "ram-demand-clarify" : "ram-demand-hitl",
                     s.getStatus() == SessionStatus.WAITING_CLARIFY ? "等你回答澄清" : "等你确认节点产出"));
         }
         for (AgentSession s : sessionRepository.listByStatusesAndSessionType(
                 List.of(SessionStatus.WAITING_CONFIRM.name()), SessionType.MERGE_ANALYSIS.name(), LIMIT)) {
+            if (!v.owns(s.getUserId())) {
+                continue;
+            }
             out.add(sessionItem(s, "merge", "结论等你确认"));
         }
     }
 
     /** 团队链停在人工门的 issue：首页「等我决策 N」点进来得看得到（2026-12-16 角色复测：有计数没入口）。 */
-    private void pendingGates(List<CenterItem> out) {
+    private void pendingGates(List<CenterItem> out, Viewer v) {
         for (ChainStateRepository.ChainState state : chainStateRepository.listWaitingGate()) {
             Optional<TeamIssue> found = issueRepository.findById(state.issueId());
             if (found.isEmpty()) {
                 continue;
             }
             TeamIssue i = found.get();
+            // P0-2：只给该 issue 项目的成员/管理员看（此前任何登录用户都能看到其它项目的门，点进去全是死路）
+            if (!v.memberOf(i.projectId())) {
+                continue;
+            }
             String agentName = state.agentId() == null ? "智能体"
                     : agentRepository.findById(state.agentId()).map(AgentRepository.Agent::name).orElse("智能体");
             out.add(new CenterItem("gate", String.valueOf(i.id()),
@@ -135,19 +191,23 @@ public class CenterController {
     // ──────────────── 运行中托盘 ────────────────
 
     @GetMapping("/running")
-    public ApiResponse<List<CenterItem>> running() {
+    public ApiResponse<List<CenterItem>> running(HttpServletRequest request) {
+        Viewer v = viewerOf(request);
         List<CenterItem> out = new ArrayList<>();
-        runningFixRuns(out);
-        runningSessions(out);
-        runningTasks(out);
+        runningFixRuns(out, v);
+        runningSessions(out, v);
+        runningTasks(out, v);
         runningLogReports(out);
         out.sort((a, b) -> Long.compare(b.updatedAt() == null ? 0 : b.updatedAt(),
                 a.updatedAt() == null ? 0 : a.updatedAt()));
         return ApiResponse.success(out);
     }
 
-    private void runningFixRuns(List<CenterItem> out) {
+    private void runningFixRuns(List<CenterItem> out, Viewer v) {
         for (WorkbenchFixRun run : runRepository.listByStatus(WorkbenchFixRun.STATUS_RUNNING)) {
+            if (!v.owns(run.getCreatedBy())) {
+                continue;
+            }
             WorkbenchItem item = workbenchRepository.findByKey(run.getItemKey());
             out.add(new CenterItem(
                     "fix-run", String.valueOf(run.getId()),
@@ -158,30 +218,43 @@ public class CenterController {
         }
         // 排队中的运行：按先来后到给位次
         List<WorkbenchFixRun> queued = runRepository.listByStatus(WorkbenchFixRun.STATUS_QUEUED);
-        for (int i = 0; i < queued.size(); i++) {
-            WorkbenchFixRun run = queued.get(i);
+        int position = 0;
+        for (WorkbenchFixRun run : queued) {
+            if (!v.owns(run.getCreatedBy())) {
+                continue;
+            }
+            position++;
             WorkbenchItem item = workbenchRepository.findByKey(run.getItemKey());
             out.add(new CenterItem(
                     "fix-run", String.valueOf(run.getId()),
                     "修复运行 #" + run.getId() + " · " + (item != null && item.getLocation() != null ? item.getLocation() : ""),
-                    run.getStatus(), Map.of("queuePosition", i + 1, "queuedTotal", queued.size()),
+                    run.getStatus(), Map.of("queuePosition", position, "queuedTotal", queued.size()),
                     run.getProjectPath(), run.getCreatedAt(), run.getUpdatedAt(),
                     "/workbench/run/" + run.getId()));
         }
     }
 
-    private void runningSessions(List<CenterItem> out) {
+    private void runningSessions(List<CenterItem> out, Viewer v) {
         for (AgentSession s : sessionRepository.listByStatusesAndSessionType(
                 List.of(SessionStatus.RUNNING.name()), SessionType.DEMAND.name(), LIMIT)) {
+            if (!v.owns(s.getUserId())) {
+                continue;
+            }
             // current_node 列不更新（恒为 clarify）：进度缺失，消费端只显示「进行中」
             out.add(sessionItem(s, "ram-demand", "进行中"));
         }
         for (AgentSession s : sessionRepository.listByStatusesAndSessionType(
                 List.of(SessionStatus.RUNNING.name()), SessionType.MERGE_ANALYSIS.name(), LIMIT)) {
+            if (!v.owns(s.getUserId())) {
+                continue;
+            }
             out.add(sessionItem(s, "merge", "进行中"));
         }
         for (AgentSession s : sessionRepository.listByStatusesAndSessionType(
                 List.of(SessionStatus.RUNNING.name()), SessionType.PHASE2.name(), LIMIT)) {
+            if (!v.owns(s.getUserId())) {
+                continue;
+            }
             Phase2ProgressRegistry.Progress p = phase2ProgressRegistry.get(s.getId());
             Map<String, Object> progress = p == null ? null : Map.of(
                     "chainsTotal", p.chainsTotal(), "chainsCompleted", p.chainsCompleted(), "currentChain", p.currentChain());
@@ -190,7 +263,7 @@ public class CenterController {
         }
     }
 
-    private void runningTasks(List<CenterItem> out) {
+    private void runningTasks(List<CenterItem> out, Viewer v) {
         generationTaskRepository.findRunningOrPending("KG").forEach(t -> out.add(new CenterItem(
                 "kg-task", String.valueOf(t.getId()), "图谱构建 · " + t.getProjectPath(), t.getStatus(),
                 Map.of("processed", t.getProgress() == null ? 0 : t.getProgress()), t.getProjectPath(),
@@ -204,6 +277,18 @@ public class CenterController {
             if (!(RuntimeRepository.STATUS_QUEUED.equals(t.status())
                     || RuntimeRepository.STATUS_DISPATCHED.equals(t.status())
                     || RuntimeRepository.STATUS_RUNNING.equals(t.status()))) {
+                continue;
+            }
+            // P0-2：有 issue 的任务按「项目成员」过滤；无 issue 的孤儿任务（智能体已不存在等）仅管理员可见
+            if (t.issueId() != null) {
+                Optional<TeamIssue> issueRow = issueRepository.findById(t.issueId());
+                if (issueRow.isPresent() && !v.memberOf(issueRow.get().projectId())) {
+                    continue;
+                }
+                if (issueRow.isEmpty() && !v.admin) {
+                    continue;
+                }
+            } else if (!v.admin) {
                 continue;
             }
             String agentName = t.agentId() == null ? "智能体"

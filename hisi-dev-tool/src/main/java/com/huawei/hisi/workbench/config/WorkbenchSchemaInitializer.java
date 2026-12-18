@@ -96,6 +96,8 @@ public class WorkbenchSchemaInitializer {
         jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_workbench_fix_run_status ON workbench_fix_run(status)");
         // 老库补列（合入分析接入自动修复流后新增）：列不存在才 ALTER
         addColumnIfAbsent("workbench_fix_run", "base_branch", "TEXT");
+        // P0-2 待确认中心按归属过滤：记录发起者，老库补列后存量行为 NULL（视为管理员级）
+        addColumnIfAbsent("workbench_fix_run", "created_by", "TEXT");
 
         log.info("[Workbench-SQLite] Schema initialization complete - 3 tables ensured");
     }

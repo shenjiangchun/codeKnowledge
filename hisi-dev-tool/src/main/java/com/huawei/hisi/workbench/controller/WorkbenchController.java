@@ -1,6 +1,7 @@
 package com.huawei.hisi.workbench.controller;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.huawei.hisi.config.SecurityContext;
 import com.huawei.hisi.model.ApiResponse;
 import com.huawei.hisi.ram.model.AgentEvent;
 import com.huawei.hisi.ram.model.EventType;
@@ -13,6 +14,7 @@ import com.huawei.hisi.workbench.repository.WorkbenchRepository;
 import com.huawei.hisi.workbench.service.DebtItemSyncService;
 import com.huawei.hisi.workbench.service.FixRunService;
 import com.huawei.hisi.workbench.service.WorkbenchStatusMirror;
+import jakarta.servlet.http.HttpServletRequest;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -173,13 +175,14 @@ public class WorkbenchController {
 
     @PostMapping("/items/id/{id}/autofix")
     public ApiResponse<Map<String, Object>> autofix(@PathVariable long id,
-                                                    @RequestBody(required = false) AutofixRequest request) {
+                                                    @RequestBody(required = false) AutofixRequest request,
+                                                    HttpServletRequest httpRequest) {
         WorkbenchItem item = workbenchRepository.findById(id);
         if (item == null) {
             return ApiResponse.error(404, "待办不存在");
         }
         boolean push = request != null && request.pushRequested();
-        FixRunService.StartResult result = fixRunService.start(item.getItemKey(), push);
+        FixRunService.StartResult result = fixRunService.start(item.getItemKey(), push, usernameOf(httpRequest));
         if (!result.ok()) {
             return ApiResponse.error(409, result.error());
         }
@@ -187,7 +190,8 @@ public class WorkbenchController {
     }
 
     @PostMapping("/items/autofix")
-    public ApiResponse<Map<String, Object>> autofixBatch(@RequestBody(required = false) AutofixRequest request) {
+    public ApiResponse<Map<String, Object>> autofixBatch(@RequestBody(required = false) AutofixRequest request,
+                                                         HttpServletRequest httpRequest) {
         if (request == null
                 || ((request.itemIds() == null || request.itemIds().isEmpty())
                     && (request.itemKeys() == null || request.itemKeys().isEmpty()))) {
@@ -222,7 +226,7 @@ public class WorkbenchController {
                 failed.add(label + ": 待办不存在");
                 continue;
             }
-            FixRunService.StartResult result = fixRunService.start(item.getItemKey(), request.pushRequested());
+            FixRunService.StartResult result = fixRunService.start(item.getItemKey(), request.pushRequested(), usernameOf(httpRequest));
             if (result.ok()) {
                 started.add(item.getItemKey());
             } else {
@@ -230,6 +234,12 @@ public class WorkbenchController {
             }
         }
         return ApiResponse.success(Map.of("started", started, "failed", failed));
+    }
+
+    /** 当前登录用户名（待确认中心按归属过滤）；取不到（匿名/系统）返回 null = 管理员级。 */
+    private String usernameOf(HttpServletRequest request) {
+        SecurityContext ctx = (SecurityContext) request.getAttribute(SecurityContext.ATTR_NAME);
+        return ctx == null ? null : ctx.username();
     }
 
     /** 运行列表：进行中的在前，最近 20 条。 */

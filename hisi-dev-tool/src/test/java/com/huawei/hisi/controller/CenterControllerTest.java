@@ -1,9 +1,12 @@
 package com.huawei.hisi.controller;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.huawei.hisi.config.SecurityContext;
 import com.huawei.hisi.knowledgegraph.model.GenerationTask;
 import com.huawei.hisi.knowledgegraph.repository.GenerationTaskRepository;
 import com.huawei.hisi.model.ApiResponse;
+import com.huawei.hisi.model.ProjectMember;
+import com.huawei.hisi.model.TeamIssue;
 import com.huawei.hisi.ram.model.AgentSession;
 import com.huawei.hisi.ram.model.SessionStatus;
 import com.huawei.hisi.ram.model.SessionType;
@@ -13,7 +16,9 @@ import com.huawei.hisi.repository.AgentRepository;
 import com.huawei.hisi.repository.ChainStateRepository;
 import com.huawei.hisi.repository.IssueRepository;
 import com.huawei.hisi.repository.LogAnalysisRepository;
+import com.huawei.hisi.repository.ProjectRepository;
 import com.huawei.hisi.repository.RuntimeRepository;
+import com.huawei.hisi.repository.UserRepository;
 import com.huawei.hisi.workbench.model.WorkbenchFixRun;
 import com.huawei.hisi.workbench.model.WorkbenchItem;
 import com.huawei.hisi.workbench.repository.WorkbenchFixRunRepository;
@@ -46,6 +51,8 @@ class CenterControllerTest {
     private AgentRepository agentRepository;
     private ChainStateRepository chainStateRepository;
     private IssueRepository issueRepository;
+    private ProjectRepository projectRepository;
+    private UserRepository userRepository;
     private MockMvc mockMvc;
 
     @BeforeEach
@@ -60,11 +67,14 @@ class CenterControllerTest {
         agentRepository = mock(AgentRepository.class);
         chainStateRepository = mock(ChainStateRepository.class);
         issueRepository = mock(IssueRepository.class);
+        projectRepository = mock(ProjectRepository.class);
+        userRepository = mock(UserRepository.class);
         when(runtimeRepository.listAllTasks()).thenReturn(List.of());
         when(chainStateRepository.listWaitingGate()).thenReturn(List.of());
         CenterController controller = new CenterController(runRepository, workbenchRepository,
                 sessionRepository, generationTaskRepository, logAnalysisRepository, phase2ProgressRegistry,
-                runtimeRepository, agentRepository, chainStateRepository, issueRepository);
+                runtimeRepository, agentRepository, chainStateRepository, issueRepository,
+                projectRepository, userRepository);
         mockMvc = MockMvcBuilders.standaloneSetup(controller).build();
     }
 
@@ -89,12 +99,46 @@ class CenterControllerTest {
                 List.of("WAITING_CONFIRM"), SessionType.MERGE_ANALYSIS.name(), 50))
                 .thenReturn(List.of(session(2L, SessionStatus.WAITING_CONFIRM, SessionType.MERGE_ANALYSIS, "m-1", "合入分析: a → b")));
 
-        mockMvc.perform(get("/api/center/pending"))
+        mockMvc.perform(get("/api/center/pending")
+                        .requestAttr(SecurityContext.ATTR_NAME, new SecurityContext("admin", "ADMIN")))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.length()").value(3))
                 .andExpect(jsonPath("$.data[?(@.kind=='fix-run')]").exists())
                 .andExpect(jsonPath("$.data[?(@.kind=='ram-demand-clarify')]").exists())
                 .andExpect(jsonPath("$.data[?(@.kind=='merge')]").exists());
+    }
+
+    @Test
+    @DisplayName("P0-2 归属过滤：成员只看到自己发起的会话/修复和所在项目的门，看不到别人的与其它项目的")
+    void pendingFiltersByOwnershipForMembers() throws Exception {
+        when(runRepository.listByStatus(WorkbenchFixRun.STATUS_WAITING_CONFIRM)).thenReturn(List.of(
+                WorkbenchFixRun.builder().id(1L).itemKey("k1").status(WorkbenchFixRun.STATUS_WAITING_CONFIRM)
+                        .createdBy("p3_dev").projectPath("/p").updatedAt(300L).build(),
+                WorkbenchFixRun.builder().id(2L).itemKey("k2").status(WorkbenchFixRun.STATUS_WAITING_CONFIRM)
+                        .createdBy("someone-else").projectPath("/p").updatedAt(200L).build(),
+                WorkbenchFixRun.builder().id(3L).itemKey("k3").status(WorkbenchFixRun.STATUS_WAITING_CONFIRM)
+                        .createdBy(null).projectPath("/p").updatedAt(100L).build()));
+        when(sessionRepository.listByStatusesAndSessionType(
+                List.of("WAITING_CLARIFY", "WAITING_HITL"), SessionType.DEMAND.name(), 50))
+                .thenReturn(List.of(session(1L, SessionStatus.WAITING_CLARIFY, SessionType.DEMAND, "d-1", "我的澄清")));
+        when(sessionRepository.listByStatusesAndSessionType(
+                List.of("WAITING_CONFIRM"), SessionType.MERGE_ANALYSIS.name(), 50)).thenReturn(List.of());
+        TeamIssue mine = new TeamIssue(10L, 10, "proj-mine", null, "我的项目的门", null, null, null, null,
+                null, null, null, null, null, null, null, null, null, null, null);
+        when(chainStateRepository.listWaitingGate()).thenReturn(List.of(
+                new ChainStateRepository.ChainState(10L, 10L, 1L, "gate", null, 100L, null, 100L)));
+        when(issueRepository.findById(10L)).thenReturn(java.util.Optional.of(mine));
+        when(projectRepository.findMember("proj-mine", 77L)).thenReturn(java.util.Optional.of(
+                new ProjectMember(1L, "proj-mine", 77L, "p3_dev", "MEMBER", "APPROVED", 0L)));
+        when(userRepository.findByUsername("p3_dev")).thenReturn(java.util.Optional.of(
+                new UserRepository.UserWithPassword(77L, "p3_dev", null, "MEMBER", "ACTIVE", 0L)));
+
+        mockMvc.perform(get("/api/center/pending")
+                        .requestAttr(SecurityContext.ATTR_NAME, new SecurityContext("p3_dev", "MEMBER")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.length()").value(2))
+                .andExpect(jsonPath("$.data[?(@.kind=='fix-run')]", org.hamcrest.Matchers.hasSize(1)))
+                .andExpect(jsonPath("$.data[?(@.kind=='gate')]").exists());
     }
 
     @Test
@@ -120,7 +164,8 @@ class CenterControllerTest {
         when(logAnalysisRepository.findByStatus("pending")).thenReturn(List.of());
         when(logAnalysisRepository.findByStatus("processing")).thenReturn(List.of());
 
-        mockMvc.perform(get("/api/center/running"))
+        mockMvc.perform(get("/api/center/running")
+                        .requestAttr(SecurityContext.ATTR_NAME, new SecurityContext("admin", "ADMIN")))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.length()").value(4))
                 .andExpect(jsonPath("$.data[?(@.kind=='fix-run' && @.status=='RUNNING')]").exists())

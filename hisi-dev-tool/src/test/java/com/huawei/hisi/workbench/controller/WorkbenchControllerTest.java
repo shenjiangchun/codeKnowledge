@@ -159,9 +159,11 @@ class WorkbenchControllerTest {
     void autofixDelegatesAndReturnsRunView() {
         WorkbenchItem existing = item("k1", WorkbenchItem.STATUS_NEW, "P0", "P1");
         when(repository.findById(existing.getId())).thenReturn(existing);
-        when(fixRunService.start("k1", false)).thenReturn(FixRunService.StartResult.ok(run(7L, "RUNNING")));
+        when(fixRunService.start("k1", false, null)).thenReturn(FixRunService.StartResult.ok(run(7L, "RUNNING")));
 
-        ApiResponse<Map<String, Object>> response = controller.autofix(existing.getId(), new WorkbenchController.AutofixRequest(null, null, false));
+        ApiResponse<Map<String, Object>> response = controller.autofix(existing.getId(),
+                new WorkbenchController.AutofixRequest(null, null, false),
+                mock(jakarta.servlet.http.HttpServletRequest.class));
 
         assertTrue(response.isSuccess());
         assertEquals(7L, ((Number) response.getData().get("id")).longValue());
@@ -173,9 +175,10 @@ class WorkbenchControllerTest {
     void autofixReturns409WhenServiceRefuses() {
         WorkbenchItem existing = item("k1", WorkbenchItem.STATUS_NEW, "P0", "P1");
         when(repository.findById(existing.getId())).thenReturn(existing);
-        when(fixRunService.start("k1", false)).thenReturn(FixRunService.StartResult.error("该待办已有正在进行的修复"));
+        when(fixRunService.start("k1", false, null)).thenReturn(FixRunService.StartResult.error("该待办已有正在进行的修复"));
 
-        ApiResponse<Map<String, Object>> response = controller.autofix(existing.getId(), null);
+        ApiResponse<Map<String, Object>> response = controller.autofix(existing.getId(), null,
+                mock(jakarta.servlet.http.HttpServletRequest.class));
 
         assertFalse(response.isSuccess());
         assertEquals(409, response.getCode());
@@ -189,13 +192,14 @@ class WorkbenchControllerTest {
         when(repository.findById(a.getId())).thenReturn(a);
         when(repository.findById(b.getId())).thenReturn(b);
         when(repository.findById(c.getId())).thenReturn(c);
-        when(fixRunService.start("ka", true)).thenReturn(FixRunService.StartResult.ok(run(1L, "RUNNING")));
+        when(fixRunService.start("ka", true, null)).thenReturn(FixRunService.StartResult.ok(run(1L, "RUNNING")));
         // 在途已满：批量里的这条进入排队，仍算启动成功
-        when(fixRunService.start("kb", true)).thenReturn(FixRunService.StartResult.ok(run(2L, "QUEUED")));
-        when(fixRunService.start("kc", true)).thenReturn(FixRunService.StartResult.error("该待办已有正在进行的修复"));
+        when(fixRunService.start("kb", true, null)).thenReturn(FixRunService.StartResult.ok(run(2L, "QUEUED")));
+        when(fixRunService.start("kc", true, null)).thenReturn(FixRunService.StartResult.error("该待办已有正在进行的修复"));
 
         ApiResponse<Map<String, Object>> response = controller.autofixBatch(
-                new WorkbenchController.AutofixRequest(List.of(a.getId(), b.getId(), c.getId()), null, true));
+                new WorkbenchController.AutofixRequest(List.of(a.getId(), b.getId(), c.getId()), null, true),
+                mock(jakarta.servlet.http.HttpServletRequest.class));
 
         assertTrue(response.isSuccess());
         assertEquals(List.of("ka", "kb"), response.getData().get("started"));

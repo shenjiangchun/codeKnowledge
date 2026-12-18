@@ -41,6 +41,7 @@ public class WorkbenchFixRunRepository {
             .commitHash(rs.getString("commit_hash"))
             .pushed(rs.getInt("pushed") == 1)
             .errorMessage(rs.getString("error_message"))
+            .createdBy(rs.getString("created_by"))
             .createdAt(rs.getObject("created_at") != null ? rs.getLong("created_at") : null)
             .updatedAt(rs.getObject("updated_at") != null ? rs.getLong("updated_at") : null)
             .build();
@@ -52,8 +53,8 @@ public class WorkbenchFixRunRepository {
                 PreparedStatement ps = connection.prepareStatement("""
                     INSERT INTO workbench_fix_run (item_key, session_uuid, session_id, project_path, status,
                         current_stage, stage_index, iteration, chosen_option, push_requested,
-                        worktree_path, branch_name, base_branch, commit_hash, pushed, error_message)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        worktree_path, branch_name, base_branch, commit_hash, pushed, error_message, created_by)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """, Statement.RETURN_GENERATED_KEYS);
                 ps.setString(1, run.getItemKey());
                 ps.setString(2, run.getSessionUuid());
@@ -71,6 +72,7 @@ public class WorkbenchFixRunRepository {
                 ps.setString(14, run.getCommitHash());
                 ps.setInt(15, run.isPushed() ? 1 : 0);
                 ps.setString(16, run.getErrorMessage());
+                ps.setString(17, run.getCreatedBy());
                 return ps;
             }, keyHolder);
             Number key = keyHolder.getKey();

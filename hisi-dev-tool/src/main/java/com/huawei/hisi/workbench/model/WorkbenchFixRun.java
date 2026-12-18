@@ -49,6 +49,8 @@ public class WorkbenchFixRun {
     private String commitHash;
     private boolean pushed;
     private String errorMessage;
+    /** 发起修复的用户名（P0-2 待确认中心按归属过滤；存量行可能为空，视为管理员级） */
+    private String createdBy;
     private Long createdAt;
     private Long updatedAt;
 
