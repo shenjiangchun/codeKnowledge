@@ -13,7 +13,7 @@
 
     <el-card shadow="never">
       <!-- 空状态别对看不到按钮的成员喊「点击新增」（2026-12-16 角色复测） -->
-      <el-table :data="terms" v-loading="loading" :empty-text="isAdmin ? '暂无术语，点击「新增术语」添加' : '暂无术语'" stripe>
+      <el-table :data="terms" v-loading="loading" :empty-text="isAdmin ? '暂无术语，点击「新增术语」添加' : '暂无术语——术语库汇总项目里的领域词汇，由管理员维护，AI 分析会按统一叫法理解项目'" stripe>
         <el-table-column prop="term" label="术语" width="180">
           <template #default="{ row }">
             <el-tag type="success" effect="plain">{{ row.term }}</el-tag>

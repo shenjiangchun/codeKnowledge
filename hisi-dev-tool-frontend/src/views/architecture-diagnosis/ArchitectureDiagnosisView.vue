@@ -52,7 +52,7 @@
             <!-- 历史快照查看提示 -->
             <el-alert v-if="viewingSnapshot" type="warning" :closable="false" class="desc-bar">
               <template #title>
-                正在查看历史快照（保存于 {{ report.generatedAt }}）。「导出 Markdown」将导出此快照；点击「生成报告」回到实时诊断。
+                正在查看历史快照（保存于 {{ report.generatedAt }}）。「导出 Markdown」将导出此快照；点击「刷新报告」回到实时诊断。
               </template>
             </el-alert>
             <!-- 图谱新鲜度：图谱落后于代码时如实说明，并写明过滤了多少过期条目（过滤掉的不计分）。旧报告没有这一行 -->

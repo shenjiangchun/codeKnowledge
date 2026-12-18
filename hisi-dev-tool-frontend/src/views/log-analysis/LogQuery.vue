@@ -250,7 +250,7 @@
         </div>
       </template>
 
-      <el-table :data="logs" v-loading="loading" stripe style="width: 100%">
+      <el-table :data="logs" v-loading="loading" stripe style="width: 100%" :empty-text="searched ? '已查询：0 条命中（这个仓库可能没有采集到日志，或查询条件没有匹配）' : '输入查询条件后点「查询」'">
         <el-table-column prop="level" label="级别" width="80">
           <template #default="{ row }">
             <el-tag :type="getLevelType(row.level)" size="small">{{ row.level || '-' }}</el-tag>
@@ -783,6 +783,7 @@ const analyzeProjectPath = computed(() => {
 
 const loading = ref(false)
 const logs = ref<LogEntry[]>([])
+const searched = ref(false)
 const detailVisible = ref(false)
 const selectedLog = ref<LogEntry | null>(null)
 
@@ -1705,6 +1706,7 @@ const handleQuery = async () => {
     const res = await logAnalysisApi.queryLogs(params)
     // axios 拦截器已解包，res 直接是数据对象
     logs.value = res?.logs || []
+    searched.value = true
     pagination.total = res?.total || 0
 
     if (logs.value.length === 0) {
