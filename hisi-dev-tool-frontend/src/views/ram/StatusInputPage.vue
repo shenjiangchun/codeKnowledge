@@ -273,33 +273,31 @@ async function onSubmit(): Promise<void> {
             {{ emptyProjectCandidatesHint({ canManualPath: true }) }}
           </div>
 
-          <!-- R-14: Advanced options collapsed by default -->
-          <el-collapse class="advanced-collapse">
-            <el-collapse-item>
-              <template #title>
-                <span class="advanced-toggle" @click.stop="showAdvanced = !showAdvanced">
-                  {{ showAdvanced ? '收起高级选项' : '更多选择方式' }}
-                </span>
-              </template>
-              <div v-if="showAdvanced" class="advanced-content">
-                <div class="manual-mode-row">
-                  <el-input
-                    v-model="manualInput"
-                    placeholder="输入项目绝对路径，回车添加（可添加多个）"
-                    clearable
-                    style="flex: 1"
-                    data-test="ram-project-manual"
-                    @keyup.enter="addManualPath"
-                  >
-                    <template #append>
-                      <el-button @click="addManualPath">添加</el-button>
-                    </template>
-                  </el-input>
-                </div>
-                <div class="manual-hint">手动输入的路径将添加到上方下拉列表的已选项目中</div>
+          <!-- R-14: Advanced options collapsed by default。
+               P4 轮修复：原来用 el-collapse + @click.stop 切换，stop 把 collapse 自身的展开也拦了——
+               标题变成「收起高级选项」但面板永远不开（真机 4 种点击复现）。改纯 div 折叠 -->
+          <div class="advanced-collapse">
+            <span class="advanced-toggle" @click="showAdvanced = !showAdvanced">
+              {{ showAdvanced ? '收起高级选项' : '更多选择方式' }}
+            </span>
+            <div v-if="showAdvanced" class="advanced-content">
+              <div class="manual-mode-row">
+                <el-input
+                  v-model="manualInput"
+                  placeholder="输入项目绝对路径，回车添加（可添加多个）"
+                  clearable
+                  style="flex: 1"
+                  data-test="ram-project-manual"
+                  @keyup.enter="addManualPath"
+                >
+                  <template #append>
+                    <el-button @click="addManualPath">添加</el-button>
+                  </template>
+                </el-input>
               </div>
-            </el-collapse-item>
-          </el-collapse>
+              <div class="manual-hint">手动输入的路径将添加到上方下拉列表的已选项目中</div>
+            </div>
+          </div>
         </el-form-item>
 
         <!-- 问题输入 -->

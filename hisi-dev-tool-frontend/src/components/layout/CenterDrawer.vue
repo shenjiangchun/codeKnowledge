@@ -31,6 +31,25 @@ const KIND_LABEL: Record<string, string> = {
   gate: '修复方案',
 }
 
+/** 状态原文翻译（P4 轮：修复运行的 WAITING_CONFIRM 直接英文裸奔）。 */
+const STATUS_LABEL: Record<string, string> = {
+  WAITING_CONFIRM: '等待确认',
+  WAITING_CLARIFY: '等待澄清',
+  WAITING_HITL: '等待人工',
+  RUNNING: '进行中',
+  PENDING: '排队中',
+  QUEUED: '排队中',
+  DISPATCHED: '已派发',
+  FAILED: '失败',
+  DONE: '已完成',
+  ABORTED: '已中止',
+  INTERRUPTED: '已中断',
+}
+
+function statusLabel(item: CenterItem): string {
+  return STATUS_LABEL[item.status] ?? item.status
+}
+
 const title = () => (props.kind === 'pending' ? '待确认中心' : '运行托盘')
 
 watch(
@@ -89,7 +108,7 @@ function go(item: CenterItem) {
         >
           <span class="center-kind tag">{{ kindLabel(item) }}</span>
           <span class="center-title">{{ item.title }}</span>
-          <span class="center-status muted">{{ item.status }}</span>
+          <span class="center-status muted">{{ statusLabel(item) }}</span>
         </button>
         <div v-if="items.length === 0" class="center-empty">
           {{ kind === 'pending' ? '没有待确认的项' : '没有运行中的任务' }}

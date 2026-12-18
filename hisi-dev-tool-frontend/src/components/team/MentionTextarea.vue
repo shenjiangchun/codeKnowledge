@@ -18,7 +18,9 @@ const props = withDefaults(defineProps<{
   maxlength?: number
   /** Ctrl/⌘ + Enter 的动作名：评论框是「发表」，描述框是「保存描述」（同一个词会让新用户把评论写进描述） */
   submitLabel?: string
-}>(), { modelValue: '', placeholder: '', disabled: false, rows: 3, maxlength: 4000, submitLabel: '发表' })
+  /** P4 轮：@ 提及候选限这个项目的成员（不给就退化为全平台通讯录） */
+  projectId?: string
+}>(), { modelValue: '', placeholder: '', disabled: false, rows: 3, maxlength: 4000, submitLabel: '发表', projectId: undefined })
 const emit = defineEmits<{
   (e: 'update:modelValue', v: string): void
   /** Ctrl/⌘ + Enter */
@@ -65,7 +67,7 @@ async function runSearch(q: string) {
   }
   searching.value = true
   try {
-    const rows = await peopleApi.search(q, 30)
+    const rows = await peopleApi.search(q, 30, props.projectId)
     if (my !== seq) return
     names.prime(rows)
     if (!q) defaultPeople = rows.slice(0, 8)

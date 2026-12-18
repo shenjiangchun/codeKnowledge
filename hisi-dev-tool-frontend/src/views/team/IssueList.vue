@@ -179,7 +179,7 @@
             <el-input v-model="createForm.title" placeholder="issue 标题" />
           </el-form-item>
           <el-form-item label="描述（写 @用户名 可以提及成员，对方会收到通知）">
-            <MentionTextarea v-model="createForm.description" :rows="3" placeholder="可选：背景、复现步骤、验收标准" @submit="handleCreate" />
+            <MentionTextarea v-model="createForm.description" :rows="3" :project-id="projectId || undefined" placeholder="可选：背景、复现步骤、验收标准" @submit="handleCreate" />
           </el-form-item>
           <div class="field-grid">
             <el-form-item label="优先级">
@@ -256,7 +256,7 @@
               </div>
             </el-form-item>
             <el-form-item label="描述">
-              <MentionTextarea v-model="descDraft" :rows="4" :disabled="!perms.edit.allowed" submit-label="保存描述" @submit="handleSaveDesc" />
+              <MentionTextarea v-model="descDraft" :rows="4" :project-id="projectId || undefined" :disabled="!perms.edit.allowed" submit-label="保存描述" @submit="handleSaveDesc" />
               <div class="inline-add">
                 <el-button size="small" :disabled="!perms.edit.allowed" @click="handleSaveDesc">保存描述</el-button>
                 <span v-if="!perms.edit.allowed" class="perm-note">{{ perms.edit.reason }}</span>
@@ -344,6 +344,7 @@
             <MentionTextarea
               v-model="newCommentBody"
               :rows="3"
+              :project-id="projectId || undefined"
               :disabled="!perms.comment.allowed"
               placeholder="写评论：输入 @ 可以提及成员，写 #12 可以引用第 12 号 Issue"
               @submit="handleAddComment"
@@ -351,16 +352,17 @@
             <el-button type="primary" plain :loading="addingComment" :disabled="!perms.comment.allowed || !newCommentBody.trim()" @click="handleAddComment">发表</el-button>
           </div>
           <div v-if="perms.comment.allowed" class="wake-row">
-            <el-dropdown v-if="wakeAgents.length" trigger="click" @command="mentionAgent">
-              <el-button size="small" text type="primary" @click="loadWakeAgents">@ 唤醒智能体</el-button>
-              <template #dropdown>
-                <el-dropdown-menu>
-                  <el-dropdown-item v-for="a in wakeAgents" :key="String(a.id)" :command="a.name">{{ a.name }}</el-dropdown-item>
-                </el-dropdown-menu>
-              </template>
-            </el-dropdown>
-            <el-button v-else size="small" text type="primary" @click="loadWakeAgents">@ 唤醒智能体</el-button>
-            <span v-if="!wakeMentions.length" class="muted">评论里 @智能体名才会唤醒它开新任务；普通讨论不会触发</span>
+            <!-- P4 轮：el-dropdown 的 popper 在 el-drawer 里不显示（实测 4 种触发方式都没反应），
+                 改为无浮层方案：点按钮展开/收起智能体 tag 行，点 tag 插入 @名字 -->
+            <el-button size="small" text type="primary" @click="toggleWakePicker">@ 唤醒智能体</el-button>
+            <template v-if="wakePickerOpen">
+              <span class="muted">选一个（点击插入 @智能体名，会唤醒它开工）：</span>
+              <el-tag v-for="a in wakeAgents" :key="String(a.id)" size="small" class="wake-agent-tag" @click="mentionAgent(a.name)">
+                {{ a.name }}
+              </el-tag>
+              <span v-if="!wakeAgents.length" class="muted">没有可用智能体</span>
+            </template>
+            <span v-else-if="!wakeMentions.length" class="muted">评论里 @智能体名才会唤醒它开新任务；普通讨论不会触发</span>
             <el-tag v-for="n in wakeMentions" :key="n" size="small" type="warning" closable @close="removeMention(n)">
               @{{ n }} · 会唤醒智能体
             </el-tag>
@@ -1013,6 +1015,7 @@ const claimingId = ref<string | null>(null)
 // 以可叉掉的 chip 呈现；叉掉 chip 即从正文移除该 @（后端按 @名字 判定，文本与 chip 同步）。
 const wakeAgents = ref<AgentItem[]>([])
 const wakeMentions = ref<string[]>([])
+const wakePickerOpen = ref(false)
 
 async function loadWakeAgents() {
   try {
@@ -1022,11 +1025,19 @@ async function loadWakeAgents() {
   }
 }
 
+function toggleWakePicker() {
+  wakePickerOpen.value = !wakePickerOpen.value
+  if (wakePickerOpen.value && !wakeAgents.value.length) {
+    loadWakeAgents()
+  }
+}
+
 function mentionAgent(name: string) {
   if (wakeMentions.value.includes(name)) return
   wakeMentions.value = [...wakeMentions.value, name]
   const current = newCommentBody.value.trim()
   newCommentBody.value = (current ? current + ' ' : '') + '@' + name
+  wakePickerOpen.value = false
 }
 
 function removeMention(name: string) {

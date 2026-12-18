@@ -1,5 +1,6 @@
 package com.huawei.hisi.ram.chat;
 
+import com.huawei.hisi.config.SecurityContext;
 import com.huawei.hisi.model.ApiResponse;
 import com.huawei.hisi.ram.chat.dto.*;
 import com.huawei.hisi.ram.model.AgentEvent;
@@ -10,6 +11,7 @@ import com.huawei.hisi.ram.repository.AgentEventRepository;
 import com.huawei.hisi.ram.repository.AgentSessionRepository;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import jakarta.servlet.http.HttpServletRequest;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.ResponseEntity;
@@ -113,8 +115,17 @@ public class RamChatController {
     }
 
     @GetMapping("/sessions")
-    public ApiResponse<List<SessionSummaryDto>> listSessions() {
+    public ApiResponse<List<SessionSummaryDto>> listSessions(HttpServletRequest request) {
+        SecurityContext ctx = (SecurityContext) request.getAttribute(SecurityContext.ATTR_NAME);
+        String username = ctx == null ? null : ctx.username();
         List<AgentSession> sessions = sessionRepository.listRecentBySessionType("STATUS", 50);
+        // P4 轮 P2（2026-12-18 体验轮）：会话列表之前返回全部用户的历史会话且无归属标识——
+        // 管理员看全部；其他人只看自己发起的（与 RAM 会话列表同口径）
+        if (ctx == null || !ctx.isAdmin()) {
+            sessions = sessions.stream()
+                    .filter(s -> username != null && username.equals(s.getUserId()))
+                    .toList();
+        }
         return ApiResponse.success(sessions.stream()
                 .map(s -> new SessionSummaryDto(
                         String.valueOf(s.getId()),
