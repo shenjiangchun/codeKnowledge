@@ -1,6 +1,10 @@
 package com.huawei.hisi.knowledgegraph.controller;
 
 import com.huawei.hisi.knowledgegraph.service.KnowledgeGraphQueries;
+import com.huawei.hisi.config.SecurityContext;
+import com.huawei.hisi.utils.PathUtils;
+import jakarta.servlet.http.HttpServletRequest;
+import java.io.File;
 import com.huawei.hisi.knowledgegraph.util.ProjectPathResolver;
 import com.huawei.hisi.knowledgegraph.aggregation.stage.LayeredRuleEngine;
 import com.huawei.hisi.knowledgegraph.aggregation.stage.BuildModuleGraphAssembler;
@@ -4324,5 +4328,37 @@ public class KnowledgeGraphController implements KnowledgeGraphQueries {
         }
         tests.add("端到端测试: 覆盖 " + entryCount + " 个受影响入口点的业务场景");
         return tests;
+    }
+
+    /**
+     * 幽灵方法归档批处理（决策三 A，2026-12-18 用户拍板）：扫描项目源码的文件集合，
+     * 把 filePath 不在集合里的 Method 节点删业务边 + 打 archived 标记（保留节点与向量，
+     * 读取侧统一过滤）。只动幽灵节点，不动现役节点/向量/描述。管理员专用。
+     */
+    @PostMapping("/archive-stale")
+    public ApiResponse<Map<String, Object>> archiveStale(HttpServletRequest request,
+                                                         @RequestBody Map<String, String> body) {
+        SecurityContext ctx = (SecurityContext) request.getAttribute(SecurityContext.ATTR_NAME);
+        if (ctx == null || !ctx.isAdmin()) {
+            return ApiResponse.<Map<String, Object>>builder().code(403).message("仅管理员可执行幽灵归档").build();
+        }
+        String projectPath = body.get("projectPath");
+        if (projectPath == null || projectPath.isBlank()) {
+            return ApiResponse.<Map<String, Object>>builder().code(400).message("projectPath 不能为空").build();
+        }
+        projectPath = PathUtils.normalize(projectPath);
+        try {
+            java.util.List<String> files = new java.util.ArrayList<>();
+            for (File f : knowledgeGraphBuilder.coreService().findJavaFiles(projectPath)) {
+                files.add(PathUtils.normalize(f.getAbsolutePath()));
+            }
+            long archived = knowledgeGraphBuilder.methodNodeRepository()
+                    .archiveMethodsMissingFromFiles(projectPath, files, System.currentTimeMillis() / 1000);
+            log.info("[ArchiveStale] project={} 源码文件 {} 个，归档幽灵方法 {} 个", projectPath, files.size(), archived);
+            return ApiResponse.success(Map.of("projectPath", projectPath, "sourceFiles", files.size(), "archived", archived));
+        } catch (Exception e) {
+            log.error("[ArchiveStale] 归档失败 project={}: {}", projectPath, e.getMessage(), e);
+            return ApiResponse.<Map<String, Object>>builder().code(500).message("归档失败：" + e.getMessage()).build();
+        }
     }
 }

@@ -2289,4 +2289,23 @@ public interface Neo4jMethodNodeRepository extends Neo4jRepository<MethodNode, S
         @Param("projectPath") String projectPath,
         @Param("nodeIds") List<String> nodeIds,
         @Param("archivedAt") long archivedAt);
+
+    /**
+     * 归档批处理（决策三 A 真机）：按 filePath 集合归档——源码里已不存在的文件对应的方法节点
+     * 删业务边、打 archived 标记，保留节点与向量；读取侧统一过滤。不动其它节点。
+     */
+    @Query("""
+        MATCH (m:Method {projectPath: $projectPath})
+        WHERE NOT m.filePath IN $files AND m.archived IS NULL
+        WITH m
+        OPTIONAL MATCH (m)-[r]-()
+        DELETE r
+        WITH m
+        SET m.archived = true, m.archivedAt = $archivedAt
+        RETURN count(m)
+        """)
+    long archiveMethodsMissingFromFiles(
+        @Param("projectPath") String projectPath,
+        @Param("files") List<String> files,
+        @Param("archivedAt") long archivedAt);
 }

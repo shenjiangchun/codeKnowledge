@@ -189,6 +189,16 @@ public class KnowledgeGraphBuilder {
         this.aggregationPipeline = aggregationPipeline;
     }
 
+    /** 幽灵归档批处理（决策三 A）需要跨包访问：源码扫描器。 */
+    public CodeAnalysisCoreService coreService() {
+        return coreService;
+    }
+
+    /** 幽灵归档批处理（决策三 A）需要跨包访问：方法节点仓储。 */
+    public Neo4jMethodNodeRepository methodNodeRepository() {
+        return neo4jMethodNodeRepository;
+    }
+
     /**
      * 为项目构建知识图谱（使用默认屏蔽目录）
      */
