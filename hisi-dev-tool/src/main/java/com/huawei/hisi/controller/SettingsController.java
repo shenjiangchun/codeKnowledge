@@ -369,32 +369,53 @@ public class SettingsController {
         if (s == null || !s.contains("${")) {
             return s;
         }
-        // 嵌套占位符（如 ${HISI_RUNTIME_WORKDIR:${user.home}/...}）逐轮展开，最多 3 轮
-        String current = s;
-        for (int round = 0; round < 3 && current.contains("${"); round++) {
-            current = expandOnce(current);
-        }
-        return current;
-    }
-
-    private static String expandOnce(String s) {
-        java.util.regex.Matcher m = java.util.regex.Pattern
-                .compile("\\$\\{([A-Za-z0-9_.]+)(?::([^}]*))?}").matcher(s);
-        StringBuffer sb = new StringBuffer();
-        while (m.find()) {
-            String key = m.group(1);
-            String def = m.group(2) == null ? "" : m.group(2);
+        // 手动配对 ${...}（支持嵌套默认值）：${VAR:default} → 环境变量 → 系统属性 → 默认值（默认值里还有占位符就递归展开）。
+        // 正则的 [^}]* 会在嵌套默认值（如 ${HISI_RUNTIME_WORKDIR:${user.home}/...}）的第一个 } 处错切，这里不复用。
+        StringBuilder out = new StringBuilder();
+        int i = 0;
+        while (i < s.length()) {
+            int start = s.indexOf("${", i);
+            if (start < 0) {
+                out.append(s, i, s.length());
+                break;
+            }
+            out.append(s, i, start);
+            int depth = 0;
+            int j = start + 1;
+            while (j < s.length()) {
+                char c = s.charAt(j);
+                if (c == '$' && j + 1 < s.length() && s.charAt(j + 1) == '{') {
+                    depth++;
+                    j += 2;
+                    continue;
+                }
+                if (c == '}') {
+                    if (depth == 0) {
+                        break;
+                    }
+                    depth--;
+                }
+                j++;
+            }
+            if (j >= s.length()) {
+                out.append(s, start, s.length());
+                break;
+            }
+            String token = s.substring(start + 2, j);
+            int colon = token.indexOf(':');
+            String key = colon < 0 ? token : token.substring(0, colon);
+            String def = colon < 0 ? "" : token.substring(colon + 1);
             String value = System.getenv(key);
             if (value == null) {
                 value = System.getProperty(key);
             }
             if (value == null) {
-                value = def;
+                value = expandOne(def);
             }
-            m.appendReplacement(sb, java.util.regex.Matcher.quoteReplacement(value));
+            out.append(value);
+            i = j + 1;
         }
-        m.appendTail(sb);
-        return sb.toString();
+        return out.toString();
     }
 
     /** 返回给页面之前把密钥值换成占位；原 Map 不动，返回一份新的。 */
