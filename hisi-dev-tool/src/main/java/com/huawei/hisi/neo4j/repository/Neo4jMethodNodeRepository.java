@@ -2308,4 +2308,43 @@ public interface Neo4jMethodNodeRepository extends Neo4jRepository<MethodNode, S
         @Param("projectPath") String projectPath,
         @Param("files") List<String> files,
         @Param("archivedAt") long archivedAt);
+
+    /**
+     * 复活（决策三 A 类名口径）：className 命中现存类的 archived 方法清标记。
+     * 前缀匹配兼容内部类两种连接符（点号 / $）。
+     */
+    @Query("""
+        MATCH (m:Method {projectPath: $projectPath})
+        WHERE m.archived = true
+          AND (m.className IN $classes
+               OR ANY(c IN $classes WHERE m.className STARTS WITH c + '.')
+               OR ANY(c IN $classes WHERE m.className STARTS WITH c + '$'))
+        SET m.archived = false, m.archivedAt = null
+        RETURN count(m)
+        """)
+    long reviveMethodsOfClasses(
+        @Param("projectPath") String projectPath,
+        @Param("classes") List<String> classes);
+
+    /**
+     * 归档（决策三 A 类名口径）：className 不命中现存类的未归档方法删业务边 + 打标，
+     * 保留节点与向量；读取侧统一过滤。已归档的节点不动。
+     */
+    @Query("""
+        MATCH (m:Method {projectPath: $projectPath})
+        WHERE m.archived IS NULL
+          AND NOT (m.className IN $classes
+               OR ANY(c IN $classes WHERE m.className STARTS WITH c + '.')
+               OR ANY(c IN $classes WHERE m.className STARTS WITH c + '$'))
+        WITH m
+        OPTIONAL MATCH (m)-[r]-()
+        DELETE r
+        WITH m
+        SET m.archived = true, m.archivedAt = $archivedAt
+        RETURN count(m)
+        """)
+    long archiveMethodsMissingFromClasses(
+        @Param("projectPath") String projectPath,
+        @Param("classes") List<String> classes,
+        @Param("archivedAt") long archivedAt);
 }

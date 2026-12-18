@@ -4331,9 +4331,10 @@ public class KnowledgeGraphController implements KnowledgeGraphQueries {
     }
 
     /**
-     * 幽灵方法归档批处理（决策三 A，2026-12-18 用户拍板）：扫描项目源码的文件集合，
-     * 把 filePath 不在集合里的 Method 节点删业务边 + 打 archived 标记（保留节点与向量，
-     * 读取侧统一过滤）。只动幽灵节点，不动现役节点/向量/描述。管理员专用。
+     * 幽灵方法归档批处理（决策三 A，2026-12-18 用户拍板）：类名口径——
+     * 解析现存源码的类全限定名集合，className 命中的 archived 方法复活（清标记），
+     * 未命中的方法删业务边 + 打 archived 标记（保留节点与向量，读取侧统一过滤）。
+     * 相比 filePath 口径不受旧图路径格式差异影响。管理员专用。
      */
     @PostMapping("/archive-stale")
     public ApiResponse<Map<String, Object>> archiveStale(HttpServletRequest request,
@@ -4348,14 +4349,9 @@ public class KnowledgeGraphController implements KnowledgeGraphQueries {
         }
         projectPath = PathUtils.normalize(projectPath);
         try {
-            java.util.List<String> files = new java.util.ArrayList<>();
-            for (File f : knowledgeGraphBuilder.coreService().findJavaFiles(projectPath)) {
-                files.add(PathUtils.normalize(f.getAbsolutePath()));
-            }
-            long archived = knowledgeGraphBuilder.methodNodeRepository()
-                    .archiveMethodsMissingFromFiles(projectPath, files, System.currentTimeMillis() / 1000);
-            log.info("[ArchiveStale] project={} 源码文件 {} 个，归档幽灵方法 {} 个", projectPath, files.size(), archived);
-            return ApiResponse.success(Map.of("projectPath", projectPath, "sourceFiles", files.size(), "archived", archived));
+            Map<String, Object> result = knowledgeGraphBuilder.archiveStaleByClasses(projectPath);
+            log.info("[ArchiveStale] 类名口径批处理完成: {}", result);
+            return ApiResponse.success(result);
         } catch (Exception e) {
             log.error("[ArchiveStale] 归档失败 project={}: {}", projectPath, e.getMessage(), e);
             return ApiResponse.<Map<String, Object>>builder().code(500).message("归档失败：" + e.getMessage()).build();

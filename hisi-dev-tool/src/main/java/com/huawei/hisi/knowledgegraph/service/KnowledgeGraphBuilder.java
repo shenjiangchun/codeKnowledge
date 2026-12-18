@@ -200,6 +200,38 @@ public class KnowledgeGraphBuilder {
     }
 
     /**
+     * 幽灵方法按「类名口径」归档/复活（决策三 A 真机批处理，2026-12-18）：
+     * 解析项目现存源码的类全限定名集合——className 命中的 archived 方法复活（清标记），
+     * 未命中的未归档方法打 archived 标记并删业务边（保留节点与向量）。
+     * 相比 filePath 口径，类名不受旧图路径格式差异影响（2026-06 旧图的 filePath 与现源码不一致）。
+     * 注意：边不重建（调用边需一次完整构建），本方法只做节点活跃性收口。
+     */
+    public Map<String, Object> archiveStaleByClasses(String projectPath) {
+        java.util.Set<String> classes = new java.util.HashSet<>();
+        try {
+            List<Path> roots = coreService.findSourceRoots(Paths.get(projectPath));
+            JavaParser parser = coreService.createJavaParser(buildSolver(roots));
+            for (File f : coreService.findJavaFiles(projectPath)) {
+                com.github.javaparser.ast.CompilationUnit cu = coreService.parseFile(f, parser);
+                if (cu == null) {
+                    continue;
+                }
+                String pkg = cu.getPackageDeclaration().map(p -> p.getNameAsString()).orElse("");
+                cu.getTypes().forEach(t -> t.findAll(com.github.javaparser.ast.body.ClassOrInterfaceDeclaration.class)
+                        .forEach(c -> classes.add(pkg.isEmpty() ? c.getNameAsString() : pkg + "." + c.getNameAsString())));
+            }
+        } catch (Exception e) {
+            log.warn("[ArchiveStale] 解析现存类名失败（归档跳过，不影响其它步骤）: {}", e.getMessage());
+        }
+        java.util.List<String> classList = new java.util.ArrayList<>(classes);
+        long revived = neo4jMethodNodeRepository.reviveMethodsOfClasses(projectPath, classList);
+        long archived = neo4jMethodNodeRepository.archiveMethodsMissingFromClasses(
+                projectPath, classList, System.currentTimeMillis() / 1000);
+        log.info("[ArchiveStale] project={} 现存类 {} 个，复活 {} 个方法，归档 {} 个幽灵方法", projectPath, classes.size(), revived, archived);
+        return Map.of("projectPath", projectPath, "classes", classes.size(), "revived", revived, "archived", archived);
+    }
+
+    /**
      * 为项目构建知识图谱（使用默认屏蔽目录）
      */
     public Map<String, Object> buildKnowledgeGraph(String projectPath) {
