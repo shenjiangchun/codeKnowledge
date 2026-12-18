@@ -399,9 +399,12 @@ onActivated(() => {
       <div class="home-hello">
         <UserAvatar :name="myName" :size="40" />
         <div class="home-hello-text">
-          <h1>你好，{{ myName }}</h1>
+          <h1>{{ authStore.isLoggedIn ? `你好，${myName}` : 'HiSi Dev Tool' }}</h1>
           <p class="home-sub" data-testid="home-project">
-            <template v-if="project">
+            <template v-if="!authStore.isLoggedIn">
+              登录后查看你的团队项目与上手清单。
+            </template>
+            <template v-else-if="project">
               团队项目 <b>{{ project.name }}</b> · {{ roleLabel }}
               <template v-if="multiProject"> · 你加入了 {{ joinedProjectCount }} 个项目</template>
             </template>
@@ -425,7 +428,7 @@ onActivated(() => {
 
     <div class="home-grid">
       <!-- 上手清单：管理员 / 项目负责人 / 普通成员看到的不是同一份 -->
-      <section v-if="showOnboarding" class="card ob" data-testid="onboarding">
+      <section v-if="showOnboarding && authStore.isLoggedIn" class="card ob" data-testid="onboarding">
         <div class="card-head">
           <div class="card-title">
             <h2>开始使用</h2>
@@ -474,16 +477,16 @@ onActivated(() => {
           <el-link type="primary" @click="goPath('/team/inbox')">全部通知</el-link>
         </div>
         <div class="stat-row">
-          <el-link class="stat" @click="goPath('/team/issues')">
+          <el-link class="stat" title="指派给我的，或我创建且还没人认领的" @click="goPath('/team/issues')">
             <b>{{ myOpen.length }}</b><span>我负责的未完成 issue</span>
           </el-link>
-          <el-link class="stat" @click="goPath('/team/inbox')">
+          <el-link class="stat" title="收件箱里未读的通知" @click="goPath('/team/inbox')">
             <b>{{ unread }}</b><span>未读通知</span>
           </el-link>
-          <el-link class="stat" @click="goPath('/team/inbox')">
+          <el-link class="stat" title="停在人工门等决策人拍板的事项（顶栏「待确认」同源）" @click="goPath('/team/inbox')">
             <b :class="{ warn: pendingDecisions }">{{ pendingDecisions }}</b><span>等我决策</span>
           </el-link>
-          <el-link class="stat" @click="goPath('/team/sessions')">
+          <el-link class="stat" title="交给智能体后排队/运行中的任务（与你无关的团队任务也计入，口径=项目内全部在途）" @click="goPath('/team/sessions')">
             <b>{{ activeTaskRows.length }}</b><span>进行中的任务</span>
           </el-link>
         </div>

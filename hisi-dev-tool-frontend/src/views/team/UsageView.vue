@@ -45,7 +45,7 @@
 
     <div class="split">
       <section>
-        <h3 class="section-title">按模型</h3>
+        <h3 class="section-title">按模型<span class="muted" style="margin-left:8px;font-size:12px;font-weight:normal">（历史任务未记录模型的显示「未知」）</span></h3>
         <el-table :data="summary?.byModel ?? []" size="small">
           <el-table-column label="模型" min-width="140">
             <template #default="{ row }">{{ row.keyLabel || row.key }}</template>

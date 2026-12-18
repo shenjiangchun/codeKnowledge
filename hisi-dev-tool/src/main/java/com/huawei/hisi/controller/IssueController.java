@@ -74,8 +74,11 @@ public class IssueController {
                 .map(UserRepository.UserWithPassword::id).orElse(null);
     }
 
-    /** 项目成员身份（APPROVED 才算）。 */
-    private Optional<ProjectMember> membershipOf(String projectId, Long userId) {
+    /** 项目成员身份（APPROVED 才算；拍板 2026-12-18：管理员视同成员——标准权限模型）。 */
+    private Optional<ProjectMember> membershipOf(String projectId, Long userId, boolean admin) {
+        if (admin) {
+            return Optional.of(new ProjectMember(0L, projectId, userId, null, "LEAD", ProjectRepository.STATUS_APPROVED, 0L));
+        }
         if (userId == null) {
             return Optional.empty();
         }
@@ -131,7 +134,7 @@ public class IssueController {
         }
         SecurityContext ctx = (SecurityContext) request.getAttribute(SecurityContext.ATTR_NAME);
         Long userId = userIdOf(ctx);
-        if (membershipOf(projectId, userId).isEmpty()) {
+        if (membershipOf(projectId, userId, ctx != null && ctx.isAdmin()).isEmpty()) {
             return ApiResponse.<TeamIssue>builder().code(403).message("仅项目成员可创建 issue").build();
         }
         String title = str(body.get("title"));
@@ -569,7 +572,7 @@ public class IssueController {
         }
         SecurityContext ctx = (SecurityContext) request.getAttribute(SecurityContext.ATTR_NAME);
         Long userId = userIdOf(ctx);
-        if (membershipOf(projectId, userId).isEmpty()) {
+        if (membershipOf(projectId, userId, ctx != null && ctx.isAdmin()).isEmpty()) {
             return ApiResponse.<IssueRepository.Comment>builder().code(403).message("仅项目成员可评论").build();
         }
         String text = str(body.get("body"));
@@ -601,7 +604,7 @@ public class IssueController {
         }
         SecurityContext ctx = (SecurityContext) request.getAttribute(SecurityContext.ATTR_NAME);
         Long userId = userIdOf(ctx);
-        if (membershipOf(projectId, userId).isEmpty()) {
+        if (membershipOf(projectId, userId, ctx != null && ctx.isAdmin()).isEmpty()) {
             return ApiResponse.<TeamIssue>builder().code(403).message("仅项目成员可认领").build();
         }
         TeamIssue issue = found.get();
@@ -632,7 +635,7 @@ public class IssueController {
         }
         SecurityContext ctx = (SecurityContext) request.getAttribute(SecurityContext.ATTR_NAME);
         Long userId = userIdOf(ctx);
-        if (membershipOf(projectId, userId).isEmpty()) {
+        if (membershipOf(projectId, userId, ctx != null && ctx.isAdmin()).isEmpty()) {
             return ApiResponse.<Map<String, Object>>builder().code(403).message("仅项目成员可派发给智能体").build();
         }
         Long agentId = toLong(body.get("agentId"));

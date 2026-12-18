@@ -43,8 +43,9 @@ export const useTeamStore = defineStore('team', () => {
   /** 能否管理当前项目（任命成员/建小队/指派/改优先级）：管理员或该项目负责人。 */
   const canManage = computed(() => authStore.isAdmin
     || (membership.value?.status === 'APPROVED' && membership.value.role === 'LEAD'))
-  /** 是否当前项目的已批准成员（建单、评论等）。 */
-  const isMember = computed(() => membership.value?.status === 'APPROVED')
+  /** 是否当前项目的已批准成员（建单、评论等）。
+   *  拍板（2026-12-18）：标准权限模型——管理员具备所有成员权限，不必再申请加入项目。 */
+  const isMember = computed(() => authStore.isAdmin || membership.value?.status === 'APPROVED')
 
   function persist() {
     try {

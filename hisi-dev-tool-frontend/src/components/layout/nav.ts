@@ -112,7 +112,7 @@ export const NAV_GROUPS: NavGroup[] = [
     icon: FirstAidKit,
     hint: '出了问题来这里：日志分析、APM 调试',
     items: [
-      { index: '/log-analysis', title: '日志分析', icon: Document, menuKey: 'log-analysis', hint: '日志检索、根因分析与诊断报告', aliases: 'log' },
+      { index: '/log-analysis', title: '日志分析', icon: Document, menuKey: 'log-analysis', hint: '在这里检索日志、看根因分析', aliases: 'log' },
       { index: '/apm-debug', title: 'APM 调试', icon: Operation, menuKey: 'apm-debug', hint: '启动/执行 APM 探针会话并查看链路' },
     ],
   },

@@ -37,6 +37,7 @@
           type="button"
           class="quick-tab"
           role="tab"
+          :title="(tab as { hint?: string }).hint ?? tab.label"
           :aria-selected="quick === tab.key"
           :class="{ on: quick === tab.key }"
           @click="quick = tab.key"
@@ -679,9 +680,12 @@ const visibleIssues = computed(() => {
 })
 
 const quickTabs = computed(() => [
-  { key: 'all' as const, label: '全部', count: filteredIssues.value.length },
-  { key: 'mine' as const, label: '我负责的', count: filteredIssues.value.filter(isMine).length },
-  { key: 'unassigned' as const, label: '未指派', count: filteredIssues.value.filter(i => i.assigneeId == null).length },
+  { key: 'all' as const, label: '全部', count: filteredIssues.value.length,
+    hint: '所有 Issue（含已完成的）' },
+  { key: 'mine' as const, label: '我负责的', count: filteredIssues.value.filter(isMine).length,
+    hint: '指派给我的，或我创建且还没人认领的' },
+  { key: 'unassigned' as const, label: '未指派', count: filteredIssues.value.filter(i => i.assigneeId == null).length,
+    hint: '还没有负责人（你自己创建的单也在里面，点「认领」接手）' },
 ])
 
 const hasFilter = computed(() => hasAnyFilter(filters))
@@ -861,6 +865,7 @@ function onProjectChange() {
   Object.assign(filters, emptyFilters())
   scope.value = 'project'
   detailVisible.value = false
+  stopDetailPolling()
   labelCache.clear()
   loadIssues()
   loadLabelsAndViews()
@@ -1110,8 +1115,40 @@ async function openDetail(issue: { id: number | string; projectId: string }) {
         ...children.value.map(c => c.assigneeName), ...attachments.value.map(a => a.uploader)].filter((x): x is string => Boolean(x)),
       [d.issue.assigneeId],
     )
+    // 拍板 3（2026-12-18）：抽屉轻量轮询——之前挂着不刷新，链跑了 3 个 run 它还显示「还没有交给过智能体」
+    startDetailPolling(issue)
   } catch (err: unknown) {
     notifyApiError(err, '加载详情失败')
+  }
+}
+
+/** 抽屉打开期间每 15 秒轻量刷新详情（评论/时间线/任务区）；关闭即停。 */
+let detailPollTimer: ReturnType<typeof setInterval> | null = null
+
+function startDetailPolling(issue: { id: number | string; projectId: string }) {
+  stopDetailPolling()
+  detailPollTimer = setInterval(async () => {
+    if (!detailVisible.value || !detail.value) {
+      stopDetailPolling()
+      return
+    }
+    try {
+      const d = await issueApi.detail(issue.projectId, Number(issue.id))
+      detail.value = d
+      statusDraft.value = d.issue.status
+      priorityDraft.value = d.issue.priority
+      assigneeDraft.value = d.issue.assigneeId != null ? String(d.issue.assigneeId) : null
+      await Promise.allSettled([reloadChildrenAndRelations(), resolveEventNames(d.events)])
+    } catch {
+      // 轮询失败静默：下个周期再试，不打扰阅读
+    }
+  }, 15000)
+}
+
+function stopDetailPolling() {
+  if (detailPollTimer) {
+    clearInterval(detailPollTimer)
+    detailPollTimer = null
   }
 }
 

@@ -157,9 +157,21 @@ public class CenterController {
         }
     }
 
-    /** 团队链停在人工门的 issue：首页「等我决策 N」点进来得看得到（2026-12-16 角色复测：有计数没入口）。 */
+    /** 团队链停在人工门的 issue：首页「等我决策 N」点进来得看得到（2026-12-16 角色复测：有计数没入口）。
+     *  拍板 2（2026-12-18）：同一 issue 可能有多个等待决策的 run（重试/重复唤醒）——只显示最新一个，
+     *  标题带 run 序号与时间，确认对象不再靠猜。 */
     private void pendingGates(List<CenterItem> out, Viewer v) {
-        for (ChainStateRepository.ChainState state : chainStateRepository.listWaitingGate()) {
+        List<ChainStateRepository.ChainState> states = chainStateRepository.listWaitingGate();
+        // 每 issue 只保留 gatePostedAt 最新的一条
+        Map<Long, ChainStateRepository.ChainState> latest = new LinkedHashMap<>();
+        for (ChainStateRepository.ChainState state : states) {
+            ChainStateRepository.ChainState prev = latest.get(state.issueId());
+            if (prev == null || (state.gatePostedAt() != null
+                    && (prev.gatePostedAt() == null || state.gatePostedAt() > prev.gatePostedAt()))) {
+                latest.put(state.issueId(), state);
+            }
+        }
+        for (ChainStateRepository.ChainState state : latest.values()) {
             Optional<TeamIssue> found = issueRepository.findById(state.issueId());
             if (found.isEmpty()) {
                 continue;
@@ -171,9 +183,13 @@ public class CenterController {
             }
             String agentName = state.agentId() == null ? "智能体"
                     : agentRepository.findById(state.agentId()).map(AgentRepository.Agent::name).orElse("智能体");
+            String title = "#" + i.identifier() + " " + i.title() + " · " + agentName;
+            if (latest.size() > 1 || states.size() > latest.size()) {
+                // 有不止一轮时把触发时间带上，确认对象可辨识
+                title += " · 最新一轮 " + (state.gatePostedAt() == null ? "" : new java.text.SimpleDateFormat("MM-dd HH:mm").format(new java.util.Date(state.gatePostedAt() * 1000)));
+            }
             out.add(new CenterItem("gate", String.valueOf(i.id()),
-                    "#" + i.identifier() + " " + i.title() + " · " + agentName,
-                    "等待决策", null, i.projectId(),
+                    title, "等待决策", null, i.projectId(),
                     state.gatePostedAt(), state.gatePostedAt(),
                     "/team/issues?project=" + i.projectId(), i.id()));
         }

@@ -213,11 +213,15 @@ async function doDispatch() {
     <div v-loading="loading" class="task-list">
       <p v-if="failed" class="muted">智能体任务加载失败，稍后再打开这条 Issue 看看。</p>
       <p v-else-if="!loading && !sorted.length" class="muted">这条 Issue 还没有交给过智能体。</p>
-      <div v-for="t in sorted" :key="t.taskId" class="task-row">
+      <div v-for="(t, idx) in sorted" :key="t.taskId" class="task-row">
         <div class="task-head">
           <el-tag :type="taskStatusTagType(t.status)" size="small">{{ taskStatusLabel(t.status) }}</el-tag>
           <b class="task-agent">{{ agentName(t) }}</b>
           <span v-if="t.stageLabel" class="muted">阶段：{{ t.stageLabel }}</span>
+          <!-- 拍板 2（2026-12-18）：多个等待决策 run 并存时标明哪个是最新方案、确认回复对它生效 -->
+          <el-tag v-if="t.stageLabel === '等待决策'" size="small" type="warning" effect="plain">
+            {{ idx === 0 ? '最新方案 · 回复「确认」对它生效' : '已被新方案取代' }}
+          </el-tag>
           <span class="spring" />
           <span class="muted">{{ formatTime(t.createdAt) }}</span>
         </div>

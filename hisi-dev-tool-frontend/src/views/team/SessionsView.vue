@@ -33,7 +33,9 @@
           <el-alert v-if="taskInfo?.failureReason" type="error" :closable="false"
             :title="'失败原因：' + taskInfo.failureReason" class="mb" />
           <div class="timeline">
-            <div v-for="m in messages" :key="m.seq" class="tl-item" :class="m.type">
+            <el-alert v-if="regressionLines.length" type="success" :closable="false" class="mb"
+            :title="'回归结果：' + regressionLines.join('；')" />
+          <div v-for="m in messages" :key="m.seq" class="tl-item" :class="m.type">
               <div class="tl-meta">
                 <el-tag size="small" type="info">{{ m.type }}</el-tag>
                 <span class="muted">#{{ m.seq }} {{ formatTime(m.createdAt) }}</span>
@@ -71,6 +73,21 @@ const route = useRoute()
 const sessions = ref<SessionLike[]>([])
 const activeTaskId = ref('')
 const messages = ref<TaskMessage[]>([])
+/** 拍板 8（2026-12-18）：测试报告入口最小版——从转录里摘回归结果摘要（此前「测试结果在哪看」没有答案） */
+const regressionLines = computed(() => {
+  const out: string[] = []
+  for (const m of messages.value) {
+    const c = String(m.content ?? '')
+    for (const line of c.split('
+')) {
+      if (/用例\s*\d+\s*条|Tests run|回归[:：]/.test(line) && line.length < 120) {
+        out.push(line.trim())
+        if (out.length >= 3) return out
+      }
+    }
+  }
+  return out
+})
 const taskInfo = ref<TaskRow | null>(null)
 const loading = ref(false)
 

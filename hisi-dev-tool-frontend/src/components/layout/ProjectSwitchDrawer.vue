@@ -142,7 +142,7 @@ const ungrouped = computed(() => {
       </div>
 
       <p class="proj-hint muted">
-        勾选要分析的项目。分组聚合项目可整组勾选，也可展开勾选单个成员；已选项目是知识图谱、架构诊断等页面的数据范围。
+        点每行前面的<b>勾选框</b>选择要分析的项目（勾选分组=整组全选，展开分组可勾单个成员）；已选项目是知识图谱、架构诊断等页面的数据范围。
       </p>
 
       <p v-if="refreshFailed" class="proj-warn" data-testid="project-refresh-failed">
@@ -302,7 +302,16 @@ const ungrouped = computed(() => {
   gap: 4px;
 }
 
-.proj-group-members .proj-item {
+.proj-group-members /* P4 轮：勾选框视觉强化——native checkbox 太小，体验者以为「没有复选框」 */
+.proj-item input[type='checkbox'],
+.proj-group-head input[type='checkbox'] {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--color-text-primary, #303133);
+  cursor: pointer;
+}
+
+.proj-item {
   margin-bottom: 0;
 }
 
