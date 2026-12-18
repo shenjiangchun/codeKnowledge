@@ -62,7 +62,7 @@ class PeopleControllerTest {
 
     @SuppressWarnings("unchecked")
     private List<Map<String, Object>> search(boolean loggedIn, String q, Integer limit) {
-        ApiResponse<List<Map<String, Object>>> resp = controller.search(request(loggedIn), q, limit);
+        ApiResponse<List<Map<String, Object>>> resp = controller.search(request(loggedIn), q, limit, null);
         assertEquals(200, resp.getCode());
         return resp.getData();
     }
@@ -156,7 +156,7 @@ class PeopleControllerTest {
     @Test
     @DisplayName("未登录 401")
     void anonymousRejected() {
-        ApiResponse<List<Map<String, Object>>> resp = controller.search(request(false), "alice", null);
+        ApiResponse<List<Map<String, Object>>> resp = controller.search(request(false), "alice", null, null);
         assertEquals(401, resp.getCode());
     }
 }

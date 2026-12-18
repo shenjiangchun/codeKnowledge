@@ -8,12 +8,12 @@
       <div class="kpi-card">
         <div class="kpi-label">技术债余额</div>
         <div class="kpi-value">{{ kpi.open }}</div>
-        <div class="kpi-sub">P0 {{ kpi.p0 }} · P1 {{ kpi.p1 }} · P2 {{ kpi.p2 }}</div>
+        <div class="kpi-sub">P0 {{ kpi.p0 }} · P1 {{ kpi.p1 }} · P2 {{ kpi.p2 }}（未清零，含进行中）</div>
       </div>
       <div class="kpi-card">
         <div class="kpi-label">清零进度</div>
         <div class="kpi-value">{{ progress }}%</div>
-        <div class="kpi-sub">已清零 {{ kpi.done }} / 共 {{ kpi.total }}</div>
+        <div class="kpi-sub">已清零 {{ kpi.done }} / 共 {{ kpi.total }}（余额 + 已清零 = 共）</div>
       </div>
       <div class="kpi-card">
         <div class="kpi-label">近 7 天清零</div>

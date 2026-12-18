@@ -1,8 +1,10 @@
 <template>
   <div class="semantic-search-panel">
-    <!-- 搜索输入 -->
+    <!-- 搜索输入（P1-6：面板原先只有孤零零一个「搜索」按钮，输入框没有标签，第一次根本找不到） -->
     <div class="search-input-section">
+      <label class="search-label" for="semantic-search-input">用一句话描述你要找的方法</label>
       <el-input
+        id="semantic-search-input"
         v-model="searchQuery"
         placeholder="输入自然语言描述搜索方法，如：处理用户登录的方法、支付回调处理"
         size="large"
@@ -427,6 +429,14 @@ function getFrontendDetailValue(item: VectorSearchResultItem): string {
 
 .search-input-section {
   margin-bottom: 20px;
+}
+
+.search-input-section .search-label {
+  display: block;
+  margin-bottom: 6px;
+  font-size: var(--fs-13, 13px);
+  font-weight: 500;
+  color: var(--el-text-color-regular);
 }
 
 /* 分词子查询展示 */

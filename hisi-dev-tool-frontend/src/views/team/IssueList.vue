@@ -59,7 +59,7 @@
         <el-select v-model="filters.source" style="width: 140px" clearable placeholder="来源" @change="loadIssues">
           <el-option v-for="s in SOURCES" :key="s.value" :label="s.label" :value="s.value" />
         </el-select>
-        <UserPicker :model-value="filters.assigneeId" multiple placeholder="按负责人筛选（可多选）" width="210px" @update:model-value="onAssigneeFilter" />
+        <UserPicker :model-value="filters.assigneeId" multiple placeholder="按负责人筛选（可多选）" width="210px" :project-id="projectId || undefined" @update:model-value="onAssigneeFilter" />
         <el-input v-model="filters.q" placeholder="搜索 #序号 或标题" clearable style="width: 200px" @input="onKeyword" @clear="loadIssues">
           <template #prefix><el-icon><Search /></el-icon></template>
         </el-input>
@@ -188,7 +188,7 @@
               </el-select>
             </el-form-item>
             <el-form-item v-if="canAssign" label="负责人">
-              <UserPicker v-model="createForm.assigneeId" placeholder="留空 = 暂不指派" />
+              <UserPicker v-model="createForm.assigneeId" placeholder="留空 = 暂不指派" :project-id="projectId || undefined" />
             </el-form-item>
           </div>
         </el-form>
@@ -223,6 +223,7 @@
               <div class="assign-row" :class="{ pulse: assignPulse }">
                 <UserPicker
                   v-model="assigneeDraft"
+                  :project-id="projectId || undefined"
                   :disabled="!perms.assign.allowed"
                   :placeholder="perms.assign.allowed ? '点击选择负责人' : (detail.issue.assigneeName ? '' : '未指派')"
                   width="240px"

@@ -210,4 +210,5 @@ public class CrossServiceLinkScheduler {
         CrossServiceLinker.Result r = linker.relink(callers, scoped ? userScope : null);
         log.info("[XService] 局部重连完成: callers={} providers={} matched={} unresolved={} degraded={}",
                 callers, scoped ? userScope : "all", r.matched(), r.unresolved(), r.degraded());
+    }
 }

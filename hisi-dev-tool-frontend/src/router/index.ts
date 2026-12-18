@@ -256,6 +256,11 @@ const routes: RouteRecordRaw[] = [
     }
   },
   {
+    // P0-2 轮 P1：/issues 是直觉地址，重定向到真正的 Issues 页（404 页会渲染顶栏，纯导航检查会假通过）
+    path: '/issues',
+    redirect: '/team/issues',
+  },
+  {
     // 技术债看板（v7.0 M1.7）：KPI 头 + 全局 debt 列表
     path: '/team/debt-board',
     name: 'DebtBoard',

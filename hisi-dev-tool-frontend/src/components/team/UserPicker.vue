@@ -30,6 +30,8 @@ const props = withDefaults(defineProps<{
   /** 父组件已经拿到的人（如项目成员清单）：不必等搜索也能显示——通讯录人多时项目成员未必在默认结果里 */
   knownPeople?: { id: string | number; username: string; displayName?: string; role?: string; status?: string }[]
   disabled?: boolean
+  /** P1-10：给了就只搜这个项目的成员（指派/筛选场景），不给走全平台通讯录 */
+  projectId?: string
 }>(), {
   modelValue: undefined, multiple: false, placeholder: '输入姓名搜索成员', width: '100%', limit: 20,
   excludeIds: () => [], excludeLabel: '已添加', preferIds: () => [], preferLabel: '项目成员',
@@ -76,7 +78,7 @@ async function runSearch(q: string) {
   const my = ++seq
   loading.value = true
   try {
-    const rows = await peopleApi.search(q, props.limit)
+    const rows = await peopleApi.search(q, props.limit, props.projectId)
     if (my !== seq) return
     lastQuery = q
     put(rows)

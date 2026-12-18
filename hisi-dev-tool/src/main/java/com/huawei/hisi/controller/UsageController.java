@@ -2,6 +2,8 @@ package com.huawei.hisi.controller;
 
 import com.huawei.hisi.config.SecurityContext;
 import com.huawei.hisi.model.ApiResponse;
+import com.huawei.hisi.model.Project;
+import com.huawei.hisi.repository.ProjectRepository;
 import com.huawei.hisi.repository.UserRepository;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.RequiredArgsConstructor;
@@ -27,6 +29,7 @@ public class UsageController {
 
     private final JdbcTemplate jdbc;
     private final UserRepository userRepository;
+    private final ProjectRepository projectRepository;
 
     @GetMapping("/summary")
     public ApiResponse<Map<String, Object>> summary(HttpServletRequest request) {
@@ -103,8 +106,29 @@ public class UsageController {
         List<Map<String, Object>> rows = userId == null
                 ? jdbc.queryForList(sql)
                 : jdbc.queryForList(sql, ctx.username(), userId);
-        rows.forEach(row -> row.put("keyLabel", label));
+        // P1-4（2026-12-18 体验轮）：keyLabel 原来固定写死成「用户/项目/模型」三个维度词，
+        // 拆分行里的名称列显示的不是真实名称。现在按 key 解析真实名称（缺失显示「未知」）。
+        rows.forEach(row -> row.put("keyLabel", resolveLabel(label, String.valueOf(row.get("key")))));
         return rows;
+    }
+
+    /** 拆分行的名称列：用户 → 用户名；项目 → 项目名；模型 → 模型名本身；'?'/空 → 未知。 */
+    private String resolveLabel(String dimension, String key) {
+        if (key == null || key.isBlank() || "?".equals(key)) {
+            return "未知";
+        }
+        if ("模型".equals(dimension)) {
+            return key;
+        }
+        if ("用户".equals(dimension)) {
+            return key;   // owner 记的就是用户名，直接显示
+        }
+        try {
+            return projectRepository.findById(key).map(Project::name).orElse("项目 " + key);
+        } catch (Exception e) {
+            log.warn("[Usage] 解析项目名失败 key={}: {}", key, e.getMessage());
+            return key;
+        }
     }
 
     /** 趋势图（v7.0 M4.3）：按天聚合（人/项目/模型同 summary 口径）。 */

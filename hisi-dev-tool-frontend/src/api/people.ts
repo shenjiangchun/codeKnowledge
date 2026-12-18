@@ -23,9 +23,10 @@ export interface PeopleNames {
 }
 
 export const peopleApi = {
-  /** 模糊搜索：q 匹配用户名子串、姓名子串或精确 id；为空按用户名取前 limit 条。任意已登录成员可查。 */
-  search(q: string, limit = 20): Promise<Person[]> {
-    return request.get('/team/people', { params: { q: q || undefined, limit } })
+  /** 模糊搜索：q 匹配用户名子串、姓名子串或精确 id；为空按用户名取前 limit 条。任意已登录成员可查。
+   *  projectId 给定时只列该项目成员（P1-10：指派下拉不再混进全平台账号）。 */
+  search(q: string, limit = 20, projectId?: string): Promise<Person[]> {
+    return request.get('/team/people', { params: { q: q || undefined, limit, projectId: projectId || undefined } })
   },
 
   /**

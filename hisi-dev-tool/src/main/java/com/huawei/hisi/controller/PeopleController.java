@@ -33,18 +33,23 @@ public class PeopleController {
 
     private final UserRepository userRepository;
 
-    /** q 匹配用户名子串、姓名子串或精确 id；为空按用户名取前 limit 条（下拉打开即有内容）。 */
+    /** q 匹配用户名子串、姓名子串或精确 id；为空按用户名取前 limit 条（下拉打开即有内容）。
+     *  带 projectId = 只列该项目成员（P1-10：指派下拉不再混进全平台账号）。 */
     @GetMapping
     public ApiResponse<List<Map<String, Object>>> search(HttpServletRequest request,
                                                           @RequestParam(required = false) String q,
-                                                          @RequestParam(required = false) Integer limit) {
+                                                          @RequestParam(required = false) Integer limit,
+                                                          @RequestParam(required = false) String projectId) {
         SecurityContext ctx = (SecurityContext) request.getAttribute(SecurityContext.ATTR_NAME);
         if (ctx == null) {
             return ApiResponse.<List<Map<String, Object>>>builder().code(401).message("请先登录").build();
         }
         int size = limit == null || limit < 1 ? DEFAULT_LIMIT : Math.min(limit, MAX_LIMIT);
+        List<User> users = (projectId != null && !projectId.isBlank())
+                ? userRepository.searchMembersOfProject(projectId, q, size)
+                : userRepository.searchDirectory(q, size);
         List<Map<String, Object>> rows = new ArrayList<>();
-        for (User u : userRepository.searchDirectory(q, size)) {
+        for (User u : users) {
             Map<String, Object> row = new LinkedHashMap<>();
             row.put("id", u.id());
             row.put("username", u.username());

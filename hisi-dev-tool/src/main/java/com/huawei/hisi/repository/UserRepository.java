@@ -283,6 +283,36 @@ public class UserRepository {
         return jdbc.query(sql.toString().formatted(displayNameColumnExpr()), USER_ROW_MAPPER, args.toArray());
     }
 
+    /**
+     * P1-10（2026-12-18 体验轮）：项目成员通讯录——指派/筛选下拉只列团队成员，
+     * 不再把全平台账号（rel_*、管理员、别组的人）混进来让负责人选错人。
+     */
+    public List<User> searchMembersOfProject(String projectId, String query, int limit) {
+        String q = query == null ? "" : query.trim();
+        List<Object> args = new ArrayList<>();
+        StringBuilder sql = new StringBuilder("""
+                SELECT u.id, u.username, u.role, u.status, u.created_at, %s FROM sys_user u
+                JOIN sys_project_member m ON m.user_id = u.id
+                WHERE m.project_id = ? AND m.status = 'APPROVED'
+                  AND u.status IN ('ACTIVE', 'INVITED')
+                """.formatted(displayNameSelect()));
+        args.add(projectId);
+        if (!q.isEmpty()) {
+            String lower = q.toLowerCase();
+            sql.append("AND (LOWER(u.username) LIKE ? ESCAPE '\\' OR %s LIKE ? ESCAPE '\\' OR u.id = ?) ")
+                    .append("ORDER BY (LOWER(u.username) = ?) DESC, u.username LIMIT ?");
+            args.add("%" + escapeLike(lower) + "%");
+            args.add("%" + escapeLike(lower) + "%");
+            Long id = q.matches("\\d{1,18}") ? Long.parseLong(q) : -1L;
+            args.add(id);
+            args.add(lower);
+        } else {
+            sql.append("ORDER BY u.username LIMIT ?");
+        }
+        args.add(limit);
+        return jdbc.query(sql.toString().formatted(displayNameColumnExpr()), USER_ROW_MAPPER, args.toArray());
+    }
+
     /** 批量取用户名（小队成员等列表回填姓名，避免逐个查）。 */
     public List<User> findUsernamesByIds(Collection<Long> ids) {
         if (ids == null || ids.isEmpty()) {

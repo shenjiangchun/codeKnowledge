@@ -164,7 +164,7 @@ class CrossServiceLinkerTest {
                 "order-service", null, null, "30")));
         existing(List.of(CALLER));
 
-        CrossServiceLinker.Result r = linker.relink(null);
+        CrossServiceLinker.Result r = linker.relink(null, null);
 
         assertEquals(0, r.matched());
         assertEquals(0, r.unresolved(), "自调用不是未解析的跨服务依赖，不该落 UNRESOLVED 占位边");
