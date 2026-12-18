@@ -131,7 +131,9 @@ public class SettingsController {
             }
             log.info("[Settings] Loaded config from {}", source);
             // 密钥值不返回原值（2026-12-14 真机核实：这个接口把配置文件原样返回）；接口本身仅管理员可读（拦截器）
-            return ApiResponse.success(maskSecrets(config));
+            // P1-8（2026-12-18 体验轮）：${VAR:default} 模板变量在展示前展开成环境变量/系统属性实际值（取不到用默认值），
+            // 不再让管理员对着「${CORS_ALLOWED_ORIGINS:*}」这种裸模板猜实际配置
+            return ApiResponse.success(maskSecrets(expandPlaceholders(config)));
         } catch (IOException | NumberFormatException e) {
             log.error("[Settings] Failed to read config", e);
             return ApiResponse.error("Failed to read config: " + e.getMessage());
@@ -332,6 +334,58 @@ public class SettingsController {
             return text;
         }
         return MASK;
+    }
+
+    /**
+     * P1-8：把字符串值里的 {@code ${VAR:default}} 展开成环境变量/系统属性实际值（取不到用默认值），
+     * 嵌套 Map 与 List 递归处理；原 Map 不动，返回一份新的。
+     */
+    @SuppressWarnings("unchecked")
+    static Map<String, Object> expandPlaceholders(Map<String, Object> config) {
+        if (config == null) {
+            return null;
+        }
+        Map<String, Object> out = new LinkedHashMap<>();
+        for (Map.Entry<String, Object> entry : config.entrySet()) {
+            Object value = entry.getValue();
+            if (value instanceof String s) {
+                out.put(entry.getKey(), expandOne(s));
+            } else if (value instanceof Map<?, ?> nested) {
+                out.put(entry.getKey(), expandPlaceholders((Map<String, Object>) nested));
+            } else if (value instanceof List<?> list) {
+                List<Object> expanded = new ArrayList<>();
+                for (Object item : list) {
+                    expanded.add(item instanceof String s ? expandOne(s) : item);
+                }
+                out.put(entry.getKey(), expanded);
+            } else {
+                out.put(entry.getKey(), value);
+            }
+        }
+        return out;
+    }
+
+    private static String expandOne(String s) {
+        if (s == null || !s.contains("${")) {
+            return s;
+        }
+        java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("\\$\\{([A-Za-z0-9_.]+)(?::([^}]*))?}").matcher(s);
+        StringBuffer sb = new StringBuffer();
+        while (m.find()) {
+            String key = m.group(1);
+            String def = m.group(2) == null ? "" : m.group(2);
+            String value = System.getenv(key);
+            if (value == null) {
+                value = System.getProperty(key);
+            }
+            if (value == null) {
+                value = def;
+            }
+            m.appendReplacement(sb, java.util.regex.Matcher.quoteReplacement(value));
+        }
+        m.appendTail(sb);
+        return sb.toString();
     }
 
     /** 返回给页面之前把密钥值换成占位；原 Map 不动，返回一份新的。 */

@@ -234,7 +234,9 @@
           <el-option label="成员" value="MEMBER" />
           <el-option label="负责人" value="LEAD" />
         </el-select>
-        <el-button type="primary" plain :loading="adding" :disabled="!addUserId" @click="handleAddMember">任命</el-button>
+        <el-button type="primary" plain :loading="adding" :disabled="!addUserId"
+          :title="addUserId ? '把这位同事加进项目' : '先在搜索下拉里点选一位成员（输入名字后要点候选人）'"
+          @click="handleAddMember">任命</el-button>
       </div>
       <p v-else class="muted">只有项目负责人和管理员可以任命成员；同事申请加入后会出现在下方待审批。</p>
       <el-table :data="members" v-loading="membersLoading" border stripe size="small" empty-text="这个项目还没有成员">
