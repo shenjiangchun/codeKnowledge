@@ -4357,4 +4357,34 @@ public class KnowledgeGraphController implements KnowledgeGraphQueries {
             return ApiResponse.<Map<String, Object>>builder().code(500).message("归档失败：" + e.getMessage()).build();
         }
     }
+
+    /** 诊断（决策三 A 排障用，管理员）：直查 Method 节点原始字段样例，确认 className/archived 实际值。 */
+    @GetMapping("/debug/stale-sample")
+    public ApiResponse<List<Map<String, Object>>> staleSample(HttpServletRequest request,
+                                                               @RequestParam String projectPath) {
+        SecurityContext ctx = (SecurityContext) request.getAttribute(SecurityContext.ATTR_NAME);
+        if (ctx == null || !ctx.isAdmin()) {
+            return ApiResponse.<List<Map<String, Object>>>builder().code(403).message("仅管理员").build();
+        }
+        try (Session session = neo4jDriver.session(neo4jSessionConfig)) {
+            String p = PathUtils.normalize(projectPath);
+            List<Map<String, Object>> rows = new ArrayList<>();
+            rows.add(Map.of("query", "totalMethods",
+                    "value", String.valueOf(session.run("MATCH (m:Method) RETURN count(m) AS c").single().get("c"))));
+            rows.add(Map.of("query", "totalByProjectPath",
+                    "value", String.valueOf(session.run("MATCH (m:Method {projectPath: $p}) RETURN count(m) AS c", Map.of("p", p)).single().get("c"))));
+            rows.add(Map.of("query", "sampleAny",
+                    "value", session.run("MATCH (m:Method) RETURN m.projectPath AS pp, m.className AS cn, m.archived AS ar LIMIT 6")
+                            .list(r -> String.valueOf(r.get("pp")) + " | " + String.valueOf(r.get("cn")) + " | arch=" + String.valueOf(r.get("ar"))).toString()));
+            rows.add(Map.of("query", "sampleByPath",
+                    "value", session.run("MATCH (m:Method {projectPath: $p}) RETURN m.className AS cn, m.archived AS ar LIMIT 6", Map.of("p", p))
+                            .list(r -> String.valueOf(r.get("cn")) + " | arch=" + String.valueOf(r.get("ar"))).toString()));
+            rows.add(Map.of("query", "distinctProjectPaths",
+                    "value", session.run("MATCH (m:Method) WHERE m.projectPath CONTAINS 'hisi_dev_tool' RETURN DISTINCT m.projectPath AS pp LIMIT 10")
+                            .list(r -> String.valueOf(r.get("pp"))).toString()));
+            return ApiResponse.success(rows);
+        } catch (Exception e) {
+            return ApiResponse.<List<Map<String, Object>>>builder().code(500).message("查询失败：" + e.getMessage()).build();
+        }
+    }
 }
