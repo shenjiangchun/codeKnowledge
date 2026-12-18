@@ -340,6 +340,7 @@
             </div>
           </div>
           <div class="inline-add comment-add">
+            <p class="comment-add-label">评论：@成员会通知对方；只有 @智能体名才会唤醒智能体开新任务</p>
             <MentionTextarea
               v-model="newCommentBody"
               :rows="3"
@@ -1797,6 +1798,13 @@ onMounted(async () => {
 
 .comment-add {
   align-items: flex-end;
+}
+
+.comment-add-label {
+  width: 100%;
+  margin: 0 0 4px;
+  font-size: var(--fs-12);
+  color: var(--color-text-muted);
 }
 
 /* P0-4 唤醒智能体提示行：chip 与说明并排 */
