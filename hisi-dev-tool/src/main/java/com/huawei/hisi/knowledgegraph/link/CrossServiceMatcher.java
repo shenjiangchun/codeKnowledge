@@ -16,6 +16,8 @@ import java.util.Map;
  *   <li>{@code AMBIGUOUS}——同上但命中多个提供方（同名路径出现在多个服务）；全部落库并标出，不替用户挑一个。</li>
  * </ul>
  * 没命中的出站调用由调用方建占位节点并落 {@code UNRESOLVED} 边，保证调用链不在代理方法处断掉。
+ * 例外是对得上、但提供方入口全在调用方自己项目里的调用（本仓内自调用）：{@link Outcome#selfProvided()} 标出来，
+ * 调用方不建占位边——它是项目内的调用，不是没解析出来的跨服务依赖。
  */
 public final class CrossServiceMatcher {
 
@@ -46,8 +48,18 @@ public final class CrossServiceMatcher {
      * @param endpoints 全部已建图项目的提供方入口
      * @param services  projectPath → 服务名
      */
-    public record Outcome(List<Match> matches, int[] hitCountPerOutbound) {
+    public record Outcome(List<Match> matches, int[] hitCountPerOutbound, boolean[] selfProvided) {
+
+        public Outcome(List<Match> matches, int[] hitCountPerOutbound) {
+            this(matches, hitCountPerOutbound, new boolean[hitCountPerOutbound.length]);
+        }
     }
+
+    /**
+     * 一条出站调用的匹配结论。{@code SELF}：契约/路径对得上的入口全部在调用方自己的项目里
+     * （本仓内自调用——自己声明的 Feign 接口由自己的 Controller 提供），不算跨服务调用，也不该落占位边。
+     */
+    enum Hit { NONE, SELF, MATCHED }
 
     public static List<Match> match(List<Map<String, Object>> outbounds, List<Endpoint> endpoints,
                                     Map<String, String> services) {
@@ -95,6 +107,7 @@ public final class CrossServiceMatcher {
 
         List<Match> out = new ArrayList<>();
         int[] hits = new int[outbounds.size()];
+        boolean[] selfOnly = new boolean[outbounds.size()];
         for (int i = 0; i < outbounds.size(); i++) {
             Map<String, Object> ob = outbounds.get(i);
             String callerId = str(ob.get("callerMethodNodeId"));
@@ -105,11 +118,12 @@ public final class CrossServiceMatcher {
             int before = out.size();
             switch (protocol) {
                 case "FEIGN", "DUBBO", "GRPC" -> {
-                    matchContract(out, ob, callerId, callerProject, protocol, bySignature);
-                    // Feign 没有共享 API 契约时退到「服务名 + 动词 + 路径」推定
-                    if (out.size() == before && "FEIGN".equals(protocol)) {
-                        matchHttp(out, ob, callerId, callerProject, byServicePath);
-                        if (out.size() > before) {
+                    Hit contract = matchContract(out, ob, callerId, callerProject, protocol, bySignature);
+                    if (contract != Hit.MATCHED && "FEIGN".equals(protocol)) {
+                        // Feign 没有共享 API 契约时退到「服务名 + 动词 + 路径」推定
+                        Hit http = matchHttp(out, ob, callerId, callerProject, byServicePath);
+                        if (http == Hit.SELF) contract = Hit.SELF;
+                        if (http == Hit.MATCHED) {
                             // 推定出来的 Feign 边：协议仍标 FEIGN，便于展示
                             for (int j = before; j < out.size(); j++) {
                                 Match m = out.get(j);
@@ -118,46 +132,50 @@ public final class CrossServiceMatcher {
                             }
                         }
                     }
+                    selfOnly[i] = contract == Hit.SELF;
                 }
-                case "HTTP" -> matchHttp(out, ob, callerId, callerProject, byServicePath);
-                case "MQ" -> matchMq(out, ob, callerId, callerProject, byTopic);
+                case "HTTP" -> selfOnly[i] = matchHttp(out, ob, callerId, callerProject, byServicePath) == Hit.SELF;
+                case "MQ" -> selfOnly[i] = matchMq(out, ob, callerId, callerProject, byTopic) == Hit.SELF;
                 default -> {
                     // 未知协议：留给出站调用自身的占位边
                 }
             }
             hits[i] = out.size() - before;
         }
-        return new Outcome(out, hits);
+        return new Outcome(out, hits, selfOnly);
     }
 
     // ── 契约精确匹配：Feign（有共享 API 时）/ Dubbo / gRPC ──
-    private static void matchContract(List<Match> out, Map<String, Object> ob, String callerId, String callerProject,
-                                      String protocol, Map<String, List<Endpoint>> bySignature) {
+    private static Hit matchContract(List<Match> out, Map<String, Object> ob, String callerId, String callerProject,
+                                     String protocol, Map<String, List<Endpoint>> bySignature) {
         String iface = str(ob.get("targetInterface")), method = str(ob.get("targetMethod"));
-        if (iface == null || method == null) return;
+        if (iface == null || method == null) return Hit.NONE;
         String params = str(ob.get("paramTypes"));
         String version = str(ob.get("version")), group = str(ob.get("group"));
 
-        List<Endpoint> hits;
+        List<Endpoint> candidates;
         if (params == null || params.isBlank()) {
             // 参数类型没解析出来：按「接口.方法(」前缀找，方法重载时有多个，全部落库为 AMBIGUOUS
             String prefix = iface + "." + method + "(";
-            hits = bySignature.entrySet().stream().filter(e -> e.getKey().startsWith(prefix))
-                    .flatMap(e -> e.getValue().stream()).filter(e -> !e.projectPath().equals(callerProject)).toList();
+            candidates = bySignature.entrySet().stream().filter(e -> e.getKey().startsWith(prefix))
+                    .flatMap(e -> e.getValue().stream()).toList();
         } else {
             String base = iface + "." + method + "(" + params + ")";
             // 消费方明确写了 version/group 时必须精确相等（Dubbo 同一接口多版本并存是常态），不回退到不限定的键；
             // 没写时两个键都能查，由 dedupeByMethod 合并
             String key = (version != null && !version.isBlank()) || (group != null && !group.isBlank())
                     ? base + qualifier(version, group) : base;
-            hits = bySignature.getOrDefault(key, List.of()).stream()
-                    .filter(e -> !e.projectPath().equals(callerProject)).toList();
-            if (hits.isEmpty() && key.equals(base)) {
-                hits = bySignature.entrySet().stream().filter(e -> e.getKey().startsWith(base + "|"))
-                        .flatMap(e -> e.getValue().stream()).filter(e -> !e.projectPath().equals(callerProject)).toList();
+            candidates = bySignature.getOrDefault(key, List.of());
+            // 不带限定也对不上别的项目时，再看带 version/group 登记的入口（与原匹配口径一致）
+            if (crossOnly(candidates, callerProject).isEmpty() && key.equals(base)) {
+                List<Endpoint> qualified = bySignature.entrySet().stream().filter(e -> e.getKey().startsWith(base + "|"))
+                        .flatMap(e -> e.getValue().stream()).toList();
+                if (!qualified.isEmpty()) candidates = qualified;
             }
         }
-        if (hits.isEmpty()) return;
+        // 同一个项目的提供方不算跨服务（本仓内自调用）：只剩它时是 SELF，调用方不建占位边
+        List<Endpoint> hits = crossOnly(candidates, callerProject);
+        if (hits.isEmpty()) return candidates.isEmpty() ? Hit.NONE : Hit.SELF;
         List<Endpoint> unique = dedupeByMethod(hits);
         String evidence = "contract:" + iface + "#" + method;
         for (Endpoint e : unique) {
@@ -165,18 +183,19 @@ public final class CrossServiceMatcher {
             out.add(new Match(callerId, e.methodNodeId(), e.projectPath(), protocol, confidence, evidence,
                     e.serviceName(), iface + "." + method, str(ob.get("callLine"))));
         }
+        return Hit.MATCHED;
     }
 
     // ── HTTP 推定匹配：服务名 + 动词 + 路径模板 ──
-    private static void matchHttp(List<Match> out, Map<String, Object> ob, String callerId, String callerProject,
-                                  Map<String, List<Endpoint>> byServicePath) {
+    private static Hit matchHttp(List<Match> out, Map<String, Object> ob, String callerId, String callerProject,
+                                 Map<String, List<Endpoint>> byServicePath) {
         String targetService = str(ob.get("targetServiceName"));
         String verb = verbOf(str(ob.get("httpMethod")));
         String path = str(ob.get("path"));
-        if (path == null || path.isBlank() || verb == null) return;
+        if (path == null || path.isBlank() || verb == null) return Hit.NONE;
         // 没有服务名（URL 是 localhost/IP 或相对路径）：不跨服务，留给调用方自己项目内的解析
         String service = canonicalService(targetService);
-        if (service == null) return;
+        if (service == null) return Hit.NONE;
 
         // 1) 服务名 + 动词 + 路径全部相等（动词 ANY 匹配任意动词）
         List<Endpoint> named = new ArrayList<>(byServicePath.getOrDefault(pathKey(service, verb, path), List.of()));
@@ -192,19 +211,21 @@ public final class CrossServiceMatcher {
             // 2) 服务名对不上（Feign name ≠ spring.application.name，或项目没解析出服务名）：只按路径全局找，
             //    命中的提供方服务名与调用方写的名字不一致 → 一律 AMBIGUOUS，证据里记下两个名字
             hits = findByPathOnly(byServicePath, verb, path, callerProject);
-            if (hits.isEmpty()) return;
+            if (hits.isEmpty()) return Hit.NONE;
             evidence = "http:" + service + " " + verb + " " + path + " (provider-name-mismatch)";
         }
-        hits = hits.stream().filter(e -> !e.projectPath().equals(callerProject)).toList();
-        if (hits.isEmpty()) return;
+        // 候选全是调用方自己项目的入口（按服务名找自己 / 按路径只找到自己）：本仓内自调用，不算跨服务
+        List<Endpoint> cross = crossOnly(hits, callerProject);
+        if (cross.isEmpty()) return Hit.SELF;
 
-        List<Endpoint> unique = dedupeByMethod(hits);
+        List<Endpoint> unique = dedupeByMethod(cross);
         // 命中多个提供方，或服务名是靠路径猜出来的，都不算「确定」
         String confidence = unique.size() == 1 && byName ? INFERRED : AMBIGUOUS;
         for (Endpoint e : unique) {
             out.add(new Match(callerId, e.methodNodeId(), e.projectPath(), "HTTP", confidence, evidence,
                     e.serviceName(), verb + " " + path, str(ob.get("callLine"))));
         }
+        return Hit.MATCHED;
     }
 
     private static List<Endpoint> findByPathOnly(Map<String, List<Endpoint>> byServicePath, String verb, String path,
@@ -219,26 +240,32 @@ public final class CrossServiceMatcher {
     }
 
     // ── MQ：topic 相等 ──
-    private static void matchMq(List<Match> out, Map<String, Object> ob, String callerId, String callerProject,
-                                Map<String, List<Endpoint>> byTopic) {
+    private static Hit matchMq(List<Match> out, Map<String, Object> ob, String callerId, String callerProject,
+                               Map<String, List<Endpoint>> byTopic) {
         String topic = str(ob.get("topic"));
-        if (topic == null || topic.isBlank()) return;
+        if (topic == null || topic.isBlank()) return Hit.NONE;
         // RabbitMQ 的 exchange|routingKey：消费方 queues 绑定的 routingKey 能对上即命中
-        List<Endpoint> hits = new ArrayList<>(byTopic.getOrDefault(topic, List.of()));
-        if (hits.isEmpty() && topic.contains("|")) {
+        List<Endpoint> candidates = new ArrayList<>(byTopic.getOrDefault(topic, List.of()));
+        if (candidates.isEmpty() && topic.contains("|")) {
             String routingKey = topic.substring(topic.indexOf('|') + 1);
-            if (!routingKey.isBlank()) hits.addAll(byTopic.getOrDefault(routingKey, List.of()));
+            if (!routingKey.isBlank()) candidates.addAll(byTopic.getOrDefault(routingKey, List.of()));
         }
-        hits = hits.stream().filter(e -> !e.projectPath().equals(callerProject)).toList();
-        if (hits.isEmpty()) return;
+        List<Endpoint> hits = crossOnly(candidates, callerProject);
+        if (hits.isEmpty()) return candidates.isEmpty() ? Hit.NONE : Hit.SELF;
         String evidence = "topic:" + topic;
         for (Endpoint e : dedupeByMethod(hits)) {
             out.add(new Match(callerId, e.methodNodeId(), e.projectPath(), "MQ",
                     hits.size() > 1 ? AMBIGUOUS : EXACT, evidence, e.serviceName(), topic, str(ob.get("callLine"))));
         }
+        return Hit.MATCHED;
     }
 
     // ── 辅助 ──
+
+    /** 去掉调用方自己项目里的入口：同项目的提供方不算跨服务。 */
+    private static List<Endpoint> crossOnly(List<Endpoint> endpoints, String callerProject) {
+        return endpoints.stream().filter(e -> !e.projectPath().equals(callerProject)).toList();
+    }
 
     /** 提供方入口所属微服务：入口自带的优先，没有时按项目路径查 {@code :Service} 身份。两边都没有返回 null。 */
     private static String serviceOf(Endpoint e, Map<String, String> services) {

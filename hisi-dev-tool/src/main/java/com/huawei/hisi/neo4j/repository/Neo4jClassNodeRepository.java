@@ -66,6 +66,19 @@ public interface Neo4jClassNodeRepository extends Neo4jRepository<ClassNode, Str
         @Param("className") String className);
 
     /**
+     * 批量挂接 ClassNode -[:HAS_METHOD]-> Method 边（UNWIND + MERGE，幂等）。
+     * 建图时全量挂接：架构诊断的类级/模块级查询（上帝类、枢纽类、循环依赖下钻等）都依赖这条边，
+     * 不能只留给聚合 Stage5 给「划入领域的类」建。
+     */
+    @Query("""
+        UNWIND $pairs AS p
+        MATCH (c:Class {classId: p.classId})
+        MATCH (m:Method {projectPath: p.projectPath, className: p.className})
+        MERGE (c)-[:HAS_METHOD]->(m)
+        """)
+    void connectHasMethods(@Param("pairs") List<Map<String, Object>> pairs);
+
+    /**
      * 按项目路径删除所有 ClassNode（DETACH DELETE 连带清理 BELONGS_TO / HAS_METHOD 边）。
      */
     @Query("MATCH (c:Class {projectPath: $projectPath}) DETACH DELETE c")

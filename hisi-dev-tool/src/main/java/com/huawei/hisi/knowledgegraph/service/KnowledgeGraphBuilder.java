@@ -588,6 +588,18 @@ public class KnowledgeGraphBuilder {
             .collect(java.util.stream.Collectors.toList());
         if (!classNodeMaps.isEmpty()) {
             neo4jClassNodeRepository.mergeAll(classNodeMaps);
+            // Class -[:HAS_METHOD]-> Method 全量挂接：架构诊断的类级/模块级查询都走这条边。
+            // 此前只在聚合 Stage5 给「划入领域的类」建边——领域检测没跑或没覆盖全的项目，类级诊断全空
+            List<Map<String, Object>> hasMethodPairs = new java.util.ArrayList<>(allClassNodes.size());
+            for (ClassNode c : allClassNodes) {
+                Map<String, Object> pair = new HashMap<>();
+                pair.put("classId", c.getClassId());
+                pair.put("projectPath", c.getProjectPath());
+                pair.put("className", c.getClassName());
+                hasMethodPairs.add(pair);
+            }
+            neo4jClassNodeRepository.connectHasMethods(hasMethodPairs);
+            log.info("[Neo4j] 挂接 Class-[:HAS_METHOD]->Method: {} 个类", hasMethodPairs.size());
         }
 
         // 保存类级 import 边（source/target 都需是已落库 ClassNode）

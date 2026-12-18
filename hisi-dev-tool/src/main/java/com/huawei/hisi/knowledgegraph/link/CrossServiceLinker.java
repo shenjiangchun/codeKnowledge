@@ -38,9 +38,14 @@ public class CrossServiceLinker {
      * @param unresolved 占位边数（没对上任何入口，或对上了但提供方方法节点不存在）
      * @param degraded   对上了契约/路径、但提供方方法节点不在图里而降级成占位边的出站调用数（正常应为 0）
      * @param stale      调用方方法节点已不在图里的陈旧出站调用数（跳过不写）
+     * @param selfCalls  本仓内自调用数（契约对得上，但提供方入口全在调用方自己的项目里）：不跨服务，不写边
      */
     public record Result(int matched, int unresolved, int degraded, int stale, int deleted,
-                         Map<String, Integer> byConfidence) {
+                         Map<String, Integer> byConfidence, int selfCalls) {
+
+        public Result(int matched, int unresolved, int degraded, int stale, int deleted, Map<String, Integer> byConfidence) {
+            this(matched, unresolved, degraded, stale, deleted, byConfidence, 0);
+        }
     }
 
     /**
@@ -85,7 +90,7 @@ public class CrossServiceLinker {
         // ── 再写：匹配上的边 + 没对上的占位边 ──
         List<Map<String, Object>> resolvedRows = new ArrayList<>();
         List<Map<String, Object>> unresolvedRows = new ArrayList<>();
-        int degraded = 0, stale = 0, offset = 0;
+        int degraded = 0, stale = 0, selfCalls = 0, offset = 0;
         for (int i = 0; i < outbounds.size(); i++) {
             Map<String, Object> ob = outbounds.get(i);
             int n = hits[i];
@@ -107,7 +112,14 @@ public class CrossServiceLinker {
                 }
             }
             offset += n;
-            if (writable == 0) unresolvedRows.add(unresolvedEdge(ob));
+            if (writable == 0) {
+                if (outcome.selfProvided()[i]) {
+                    // 调用方自己就是提供方（本仓内自调用）：不是跨服务调用，不建占位边
+                    selfCalls += 1;
+                } else {
+                    unresolvedRows.add(unresolvedEdge(ob));
+                }
+            }
         }
         if (stale > 0) {
             log.warn("[XService] {} 条出站调用的调用方方法节点已不在图里（陈旧数据，跳过；下次该项目全量建图会清理）", stale);
@@ -128,11 +140,11 @@ public class CrossServiceLinker {
         for (Map<String, Object> row : resolvedRows) byConfidence.merge(str(row.get("confidence")), 1, Integer::sum);
         byConfidence.put(CrossServiceMatcher.UNRESOLVED, unresolvedRows.size());
         log.info("[XService] relink scope={} outbounds={} endpoints={} → matched={} (EXACT={} INFERRED={} AMBIGUOUS={}) "
-                        + "unresolved={} degraded={} stale={} deleted={}",
+                        + "unresolved={} self={} degraded={} stale={} deleted={}",
                 global ? "all" : onlyCallerProjects, outbounds.size(), endpoints.size(), writtenResolved,
                 byConfidence.getOrDefault(CrossServiceMatcher.EXACT, 0), byConfidence.getOrDefault(CrossServiceMatcher.INFERRED, 0),
-                byConfidence.getOrDefault(CrossServiceMatcher.AMBIGUOUS, 0), writtenUnresolved, degraded, stale, deleted);
-        return new Result(resolvedRows.size(), unresolvedRows.size(), degraded, stale, (int) deleted, byConfidence);
+                byConfidence.getOrDefault(CrossServiceMatcher.AMBIGUOUS, 0), writtenUnresolved, selfCalls, degraded, stale, deleted);
+        return new Result(resolvedRows.size(), unresolvedRows.size(), degraded, stale, (int) deleted, byConfidence, selfCalls);
     }
 
     private List<Endpoint> loadEndpoints() {

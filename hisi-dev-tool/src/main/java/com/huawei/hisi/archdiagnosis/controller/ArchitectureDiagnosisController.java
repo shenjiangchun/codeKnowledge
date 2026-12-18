@@ -8,6 +8,8 @@ import com.huawei.hisi.archdiagnosis.service.ArchDiagnosisReportService;
 import com.huawei.hisi.archdiagnosis.service.ArchReportMarkdownExporter;
 import com.huawei.hisi.knowledgegraph.util.ProjectPathResolver;
 import com.huawei.hisi.model.ApiResponse;
+import com.huawei.hisi.project.remote.model.RemoteProject;
+import com.huawei.hisi.project.remote.service.RemoteProjectService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpHeaders;
@@ -20,9 +22,11 @@ import org.springframework.web.bind.annotation.RestController;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * 架构诊断独立核心能力：报告式诊断 + 可视看板。
@@ -40,6 +44,35 @@ public class ArchitectureDiagnosisController {
     private final ArchReportMarkdownExporter markdownExporter;
     private final VerticalDomainNamer verticalDomainNamer;
     private final ObjectMapper objectMapper;
+    private final RemoteProjectService remoteProjectService;
+
+    /**
+     * 诊断口径与图谱一致：projectPath 在 Neo4j 里是 clone 全路径，而 {@code remote_project.local_path}
+     * 存的是裸名——脚本/agent 直接拿裸名来查会整份报告查空。入口把裸名/相对路径扩成全路径。
+     */
+    private record RemotePathIndex(Map<String, String> fullByLocal, Set<String> fullPaths) {
+    }
+
+    private RemotePathIndex remotePathIndex() {
+        Map<String, String> fullByLocal = new LinkedHashMap<>();
+        Set<String> fullPaths = new HashSet<>();
+        for (RemoteProject r : remoteProjectService.list()) {
+            String full = r.getFullPath();
+            if (full == null || full.isBlank()) {
+                continue;
+            }
+            fullPaths.add(ProjectPathResolver.normalize(full));
+            if (r.getLocalPath() != null && !r.getLocalPath().isBlank()) {
+                fullByLocal.put(ProjectPathResolver.normalize(r.getLocalPath()), ProjectPathResolver.normalize(full));
+            }
+        }
+        return new RemotePathIndex(fullByLocal, fullPaths);
+    }
+
+    private List<String> expandPaths(List<String> projectPaths) {
+        RemotePathIndex idx = remotePathIndex();
+        return ProjectPathResolver.expandToFullPaths(projectPaths, idx.fullByLocal(), idx.fullPaths());
+    }
 
     /** 单一报告端点：四层诊断报告（健康分 + 问题清单 + 各章数据）。persist=false 为实时查询，不落快照。 */
     @GetMapping("/report")
@@ -53,7 +86,7 @@ public class ArchitectureDiagnosisController {
         try {
             // 「实时生成/刷新」：清空垂直领域命名缓存，重算命名（AI 深度分析/导出路径复用缓存）
             verticalDomainNamer.clearCache();
-            return ApiResponse.success(reportService.generate(projectPaths, language, persist));
+            return ApiResponse.success(reportService.generate(expandPaths(projectPaths), language, persist));
         } catch (Exception e) {
             log.error("[ArchDiagnosis] 报告生成失败", e);
             return ApiResponse.error(500, "Report generation failed: " + e.getMessage());
@@ -66,7 +99,10 @@ public class ArchitectureDiagnosisController {
             @RequestParam(required = false) String scope,
             @RequestParam(required = false) String projectPath,
             @RequestParam(defaultValue = "20") int limit) {
-        String resolvedScope = scope != null ? ProjectPathResolver.normalize(scope) : ProjectPathResolver.normalize(projectPath);
+        RemotePathIndex idx = remotePathIndex();
+        String resolvedScope = ProjectPathResolver.expandToFullPaths(
+                        List.of(scope != null ? scope : projectPath), idx.fullByLocal(), idx.fullPaths())
+                .stream().findFirst().orElse("");
         if (resolvedScope == null || resolvedScope.isBlank()) {
             return ApiResponse.error(400, "scope or projectPath required");
         }
@@ -125,7 +161,7 @@ public class ArchitectureDiagnosisController {
             if (projectPaths == null || projectPaths.isEmpty()) {
                 return ResponseEntity.badRequest().body("projectPaths or snapshotId required");
             }
-            report = reportService.generate(projectPaths, language, false);
+            report = reportService.generate(expandPaths(projectPaths), language, false);
             filename = "arch-diagnosis.md";
         }
 
