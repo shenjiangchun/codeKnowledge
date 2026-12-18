@@ -348,6 +348,21 @@
             />
             <el-button type="primary" plain :loading="addingComment" :disabled="!perms.comment.allowed || !newCommentBody.trim()" @click="handleAddComment">发表</el-button>
           </div>
+          <div v-if="perms.comment.allowed" class="wake-row">
+            <el-dropdown v-if="wakeAgents.length" trigger="click" @command="mentionAgent">
+              <el-button size="small" text type="primary" @click="loadWakeAgents">@ 唤醒智能体</el-button>
+              <template #dropdown>
+                <el-dropdown-menu>
+                  <el-dropdown-item v-for="a in wakeAgents" :key="String(a.id)" :command="a.name">{{ a.name }}</el-dropdown-item>
+                </el-dropdown-menu>
+              </template>
+            </el-dropdown>
+            <el-button v-else size="small" text type="primary" @click="loadWakeAgents">@ 唤醒智能体</el-button>
+            <span v-if="!wakeMentions.length" class="muted">评论里 @智能体名才会唤醒它开新任务；普通讨论不会触发</span>
+            <el-tag v-for="n in wakeMentions" :key="n" size="small" type="warning" closable @close="removeMention(n)">
+              @{{ n }} · 会唤醒智能体
+            </el-tag>
+          </div>
           <p v-if="!perms.comment.allowed" class="perm-note">{{ perms.comment.reason }}</p>
 
           <el-divider>附件</el-divider>
@@ -950,6 +965,34 @@ const addingComment = ref(false)
 const attachments = ref<IssueAttachment[]>([])
 const claiming = ref(false)
 const claimingId = ref<string | null>(null)
+
+// P0-4：只有评论里 @提及智能体名才会唤醒它——「@ 唤醒智能体」按钮列出团队智能体，选中后在正文插入 @名字，
+// 以可叉掉的 chip 呈现；叉掉 chip 即从正文移除该 @（后端按 @名字 判定，文本与 chip 同步）。
+const wakeAgents = ref<AgentItem[]>([])
+const wakeMentions = ref<string[]>([])
+
+async function loadWakeAgents() {
+  try {
+    wakeAgents.value = await agentApi.list()
+  } catch {
+    wakeAgents.value = []
+  }
+}
+
+function mentionAgent(name: string) {
+  if (wakeMentions.value.includes(name)) return
+  wakeMentions.value = [...wakeMentions.value, name]
+  const current = newCommentBody.value.trim()
+  newCommentBody.value = (current ? current + ' ' : '') + '@' + name
+}
+
+function removeMention(name: string) {
+  wakeMentions.value = wakeMentions.value.filter(n => n !== name)
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  newCommentBody.value = newCommentBody.value
+    .replace(new RegExp('@' + escaped + '\\s?', 'g'), '')
+    .trimEnd()
+}
 
 /** 抽屉里那条 Issue 所属的项目我能不能管：全部项目模式下可能不是当前项目 */
 const isMemberOf = (pid: string) => pid === projectId.value
@@ -1753,6 +1796,20 @@ onMounted(async () => {
 
 .comment-add {
   align-items: flex-end;
+}
+
+/* P0-4 唤醒智能体提示行：chip 与说明并排 */
+.wake-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.wake-row .muted {
+  font-size: var(--fs-12);
+  color: var(--color-text-muted);
 }
 
 /* 操作被禁用时给的一句原因 */

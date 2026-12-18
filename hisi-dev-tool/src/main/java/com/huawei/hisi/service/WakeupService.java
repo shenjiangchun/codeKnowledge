@@ -88,6 +88,10 @@ public class WakeupService {
      * 评论钩子（事件驱动）：评论规则 + agent 自己的评论不唤醒自己 + 人工门格式不叠加。
      * 「是不是 agent 自己发的」按作者是不是运行时判断（2026-12-15 修正：以前比的是 agent 属主，
      * 属主本人作为负责人评论时规则反而不生效）。
+     *
+     * <p>P0-4（2026-12-18 体验轮拍板，口径 A）：只有评论里 @提及了规则绑定的智能体名才唤醒。
+     * 此前「任何评论都唤醒」导致队友的验收/审阅评论连环开新 run（P3 轮实测：同一 issue 两个等待决策 run、方案互相矛盾）。
+     * 规则未绑定智能体（默认智能体）时，@任意团队智能体名即触发。人工门回复（确认/驳回/追问）依然不唤醒。
      */
     public void onComment(Long issueId, String author, String body) {
         if (RUNTIME_AUTHOR.equals(author)) {
@@ -103,8 +107,42 @@ public class WakeupService {
             if (body != null && (body.startsWith("确认") || body.startsWith("驳回") || body.startsWith("追问"))) {
                 continue;
             }
+            // P0-4：@提及绑定的智能体才唤醒（未绑定的规则 = 默认智能体，@任意团队智能体即触发）
+            if (!mentionsBoundAgent(body, rule)) {
+                continue;
+            }
             fire(rule, "comment:" + author);
         }
+    }
+
+    /** 评论正文里是否 @提及了这条规则该响应的智能体（无绑定时 @任意团队智能体即算）。 */
+    private boolean mentionsBoundAgent(String body, WakeupRepository.Wakeup rule) {
+        if (body == null || body.isBlank()) {
+            return false;
+        }
+        List<String> mentions = extractMentions(body);
+        if (mentions.isEmpty()) {
+            return false;
+        }
+        if (rule.agentId() != null) {
+            return agentRepository.findById(rule.agentId())
+                    .map(a -> mentions.contains(a.name()))
+                    .orElse(false);
+        }
+        return agentRepository.findAll().stream().map(AgentRepository.Agent::name).anyMatch(mentions::contains);
+    }
+
+    /** 正文里所有「@名字」提及（@ 后连续非空白字符，名字可含 -_.，到空白或标点结束）。 */
+    static List<String> extractMentions(String body) {
+        java.util.ArrayList<String> out = new java.util.ArrayList<>();
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("@([\\p{L}\\p{N}_\\-.]+)").matcher(body);
+        while (m.find()) {
+            String name = m.group(1);
+            if (!name.isBlank() && !out.contains(name)) {
+                out.add(name);
+            }
+        }
+        return out;
     }
 
     /**

@@ -106,7 +106,10 @@ class WakeupServiceTest {
         assertEquals(0, queuedTaskCount(), "人工门格式回复触发新 run，不与唤醒叠加");
 
         service.onComment(1L, "bob", "请再跑一遍");
-        assertEquals(1, queuedTaskCount(), "限定人普通评论触发一次运行");
+        assertEquals(0, queuedTaskCount(), "P0-4：没有 @智能体 的普通评论不再唤醒");
+
+        service.onComment(1L, "bob", "@agent-agentowner 请再跑一遍");
+        assertEquals(1, queuedTaskCount(), "限定人评论且 @绑定智能体才触发一次运行");
         RuntimeRepository.TaskRow task = runtimeRepository.listQueued().get(0);
         assertEquals(agent.id(), task.agentId());
         assertEquals(1L, task.issueId());
@@ -194,7 +197,10 @@ class WakeupServiceTest {
         assertEquals(0, queuedTaskCount(), "智能体自己的评论不唤醒自己");
 
         service.onComment(1L, "zhaolei", "我看了，再补一个用例");
-        assertEquals(1, queuedTaskCount(), "属主作为负责人评论时要触发（以前比属主，反而不生效）");
+        assertEquals(0, queuedTaskCount(), "P0-4：没有 @智能体 的评论不唤醒");
+
+        service.onComment(1L, "zhaolei", "@agent-zhaolei 我看了，再补一个用例");
+        assertEquals(1, queuedTaskCount(), "属主作为负责人评论且 @智能体时触发（以前比属主，反而不生效）");
     }
 
     @Test
