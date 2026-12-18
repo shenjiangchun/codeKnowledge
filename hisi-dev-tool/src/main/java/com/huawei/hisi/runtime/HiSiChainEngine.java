@@ -143,6 +143,8 @@ public class HiSiChainEngine {
         // 项目登记的代码目录：带工具的执行器在这里建修复分支干活
         String codeRoot = codeRootOf(issue);
         ctx.put("issueRef", "#" + issue.identifier());
+        // P0-5：项目配置的基线分支（默认 = 主仓 HEAD 分支）；隔离开发目录按它 checkout
+        ctx.put("baseBranchConfig", baseBranchOf(issue));
         // 上一次在开发 / 回归机位失败、被取消或进程中断，之后重新派发：重试轮数重新给满，上一轮的失败原因留在现场里
         if (STAGE_DEV.equals(stage) || STAGE_TEST.equals(stage)) {
             ctx.put("round", 1);
@@ -495,6 +497,19 @@ public class HiSiChainEngine {
         } catch (Exception e) {
             log.warn("[HiSiRuntime] 读取项目代码目录失败 issue={} project={}: {}", issue.id(), issue.projectId(), e.getMessage());
             return null;
+        }
+    }
+
+    /** 项目配置的基线分支（P0-5）；没配置返回空串 = 用主仓 HEAD 分支。 */
+    private String baseBranchOf(TeamIssue issue) {
+        try {
+            return issue.projectId() == null ? ""
+                    : projectRepository.findById(issue.projectId())
+                            .map(p -> p.gitBranchDefault() == null ? "" : p.gitBranchDefault().trim())
+                            .orElse("");
+        } catch (Exception e) {
+            log.warn("[HiSiRuntime] 读取项目基线分支失败 issue={}: {}", issue.id(), e.getMessage());
+            return "";
         }
     }
 

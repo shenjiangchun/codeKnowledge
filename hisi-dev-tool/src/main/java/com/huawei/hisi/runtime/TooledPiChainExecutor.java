@@ -35,9 +35,10 @@ import java.util.stream.Stream;
  * 带工具的执行器（批次 1 第一步，2026-12-15）：让团队链路真的干活。
  *
  * <p>方案、规格、任务清单、答复：带只读工具的 pi（{@code workbench-read}），先读代码再下结论。
- * 开发、测试两步：带工具的 pi（{@code workbench-dev}：读写文件、执行命令、图谱只读工具）在项目代码目录的
- * git worktree 里实现任务清单、写测试、编译；平台自己复核编译、跑回归、提交到修复分支，
- * 交付时带上分支、提交号、改动文件和回归结果，提交后回收 worktree（分支和提交留在项目仓库里）。
+ * 开发、测试两步：带工具的 pi（{@code workbench-dev}：读写文件、执行命令、图谱只读工具）在
+ * worktreeBase 下的隔离开发目录里实现任务清单、写测试、编译（P0-5 起：{@code clone --shared} 项目主仓的
+ * 独立副本，并行 run 互不可见，主仓全程只读）；平台自己复核编译、跑回归、提交到修复分支，
+ * 交付时把分支引回主仓、带上分支/提交号/改动文件和回归结果，随后回收开发目录。
  * 用户的工作目录和现有分支全程不动，推送按设置（默认关）。
  *
  * <p>只出文字的那一半委托 {@link PiChainExecutor}：pi 用不了（没装、会话超时）时文字步骤退回无工具生成并说明。
@@ -593,6 +594,7 @@ public class TooledPiChainExecutor implements ChainExecutor {
             return null;
         }
         String branch = text(state, "branch");
+        String repo = text(state, "repo");
         try {
             for (String file : changed) {
                 git(worktree, "add", "-A", "--", file);
@@ -604,9 +606,19 @@ public class TooledPiChainExecutor implements ChainExecutor {
             String commit = git(worktree, "rev-parse", "HEAD").trim();
             String shortCommit = commit.substring(0, Math.min(8, commit.length()));
             ctx.report("已提交到 " + branch + "：" + shortCommit + "（" + changed.size() + " 个文件）");
+            // P0-5：把修复分支引回项目主仓（本地 ref 传播，无网络无凭据）——
+            // 后续迭代读主仓、负责人人工合入都能看到它。失败不阻塞交付（分支仍留在临时目录里）
+            if (!repo.isEmpty()) {
+                CommandRunner.Result backport = runner.run(worktree,
+                        List.of("git", "push", "--quiet", repo, "refs/heads/" + branch + ":refs/heads/" + branch),
+                        null, 2, TimeUnit.MINUTES, null, null);
+                if (!backport.ok()) {
+                    log.warn("[HiSiRuntime] 修复分支引回主仓失败（不阻塞交付）: {}", tail(backport.output(), 300));
+                }
+            }
             boolean pushed = false;
-            String where = "提交 " + shortCommit + " 在本地仓库 " + text(state, "repo") + " 的分支 " + branch + " 上";
-            String pushNote = "未推送（推送开关关闭）；" + where + "，worktree 已回收";
+            String where = "提交 " + shortCommit + " 在本地仓库 " + repo + " 的分支 " + branch + " 上";
+            String pushNote = "未推送（推送开关关闭）；" + where + "，开发目录已回收";
             if (pushBranch) {
                 CommandRunner.Result push = runner.run(worktree, List.of("git", "push", "-u", "origin", branch),
                         null, 5, TimeUnit.MINUTES, null, null);
@@ -629,23 +641,44 @@ public class TooledPiChainExecutor implements ChainExecutor {
     }
 
     /**
-     * 交付后回收 worktree：提交已经在分支上，检出目录（连同编译产物、装进去的依赖）没有用了，
-     * 不回收的话每派一次单就在磁盘上多留一份完整检出。只回收「这一轮提交了全部改动」的 worktree——
+     * 交付后回收开发目录：提交已经在修复分支上（分支已引回主仓），检出目录（连同编译产物、装进去的依赖）
+     * 没有用了，不回收的话每派一次单就在磁盘上多留一份完整检出。只回收「这一轮提交了全部改动」的目录——
      * 没交付成的（失败、被拦、取消）目录原样保留，方便人去看智能体改了什么。回收失败不影响交付。
+     * P0-5 起开发目录是独立的临时 clone：直接递归删除；主仓从头到尾没被写过，无需清理主仓引用。
      */
     private void recycleWorktree(Map<String, Object> state, Path worktree) {
         String repo = text(state, "repo");
         if (repo.isEmpty()) {
             return;   // 早于回收功能的现场没记仓库路径：不动它
         }
-        CommandRunner.Result removed = runner.run(Path.of(repo),
-                List.of("git", "worktree", "remove", "--force", worktree.toString()),
-                null, 2, TimeUnit.MINUTES, null, null);
-        if (removed.ok()) {
+        try {
+            deleteRecursively(worktree);
             state.remove("worktree");
             state.put("worktreeRecycled", true);
-        } else {
-            log.warn("[HiSiRuntime] worktree 没有回收成功，目录保留：{} {}", worktree, tail(removed.output(), 300));
+        } catch (IOException e) {
+            log.warn("[HiSiRuntime] 开发目录没有回收成功，目录保留：{} {}", worktree, e.getMessage());
+        }
+    }
+
+    /** 递归删除目录（P0-5 起开发目录是独立 clone，不是 git worktree，没有主仓引用要清理）。 */
+    private void deleteRecursively(Path root) throws IOException {
+        if (root == null || !Files.exists(root)) {
+            return;
+        }
+        try (var stream = Files.walk(root)) {
+            for (Path p : stream.sorted(java.util.Comparator.reverseOrder()).toList()) {
+                try {
+                    Files.deleteIfExists(p);
+                } catch (IOException e) {
+                    // Windows 下 .git 对象文件带只读属性：清掉再删
+                    try {
+                        Files.setAttribute(p, "dos:readonly", false);
+                    } catch (IOException ignored) {
+                        // 非 Windows / 属性不支持：忽略，下面再试一次
+                    }
+                    Files.deleteIfExists(p);
+                }
+            }
         }
     }
 
@@ -687,6 +720,11 @@ public class TooledPiChainExecutor implements ChainExecutor {
         if (base.isEmpty() || "HEAD".equals(base)) {
             throw new IllegalStateException("项目代码目录不是 git 仓库或 HEAD 游离，无法创建修复分支：" + repo);
         }
+        // P0-5：项目配置的基线分支优先（项目设置里可填；留空 = 主仓 HEAD 分支）
+        String configuredBase = text(state, "baseBranchConfig").trim();
+        if (!configuredBase.isEmpty() && branchExists(repo, configuredBase)) {
+            base = configuredBase;
+        }
         String issueRef = text(state, "issueRef").replace("#", "");
         String branch = "fix/issue-" + (issueRef.isEmpty() ? ctx.issueId() : issueRef);
         String seed = text(state, "worktreeSeed");
@@ -698,17 +736,25 @@ public class TooledPiChainExecutor implements ChainExecutor {
         if (branchTaken(repo, wanted) || Files.exists(worktreeBase.resolve(safe(wanted)))) {
             wanted = branch + "-" + seed;
         }
-        Path path = worktreeBase.resolve(safe(wanted));
+        // P0-5（2026-12-18 拍板）：隔离开发目录——在 worktreeBase 下 clone --shared 主仓
+        // （同机共享对象库，秒级、不重复占盘），分支只存在于这个临时 clone，主仓保持只读；
+        // 交付时把分支引回主仓供后续迭代/合入看到。并行 run 之间互不可见、互不干扰。
+        Path clone = worktreeBase.resolve(safe(wanted));
         Files.createDirectories(worktreeBase);
-        git(repo, "worktree", "add", "-b", wanted, path.toString(), base);
-        state.put("worktree", path.toString());
+        git(worktreeBase, "clone", "--shared", "-b", base, repo.toString(), clone.toString());
+        git(clone, "checkout", "-b", wanted);
+        state.put("worktree", clone.toString());
         state.put("repo", repo.toString());
         state.put("branch", wanted);
         state.put("baseBranch", base);
         state.put("worktreeSeed", seed);
-        state.put("headBefore", git(path, "rev-parse", "HEAD").trim());
-        ctx.report("已创建修复分支 " + wanted + "（基于 " + base + "），worktree：" + path);
-        return path;
+        state.put("headBefore", git(clone, "rev-parse", "HEAD").trim());
+        ctx.report("已创建隔离开发目录（基于 " + base + "），修复分支 " + wanted + "：" + clone);
+        return clone;
+    }
+
+    private boolean branchExists(Path repo, String branch) {
+        return gitQuiet(repo, "rev-parse", "--verify", "--quiet", "refs/heads/" + branch).length() > 0;
     }
 
     private boolean branchTaken(Path repo, String branch) {
