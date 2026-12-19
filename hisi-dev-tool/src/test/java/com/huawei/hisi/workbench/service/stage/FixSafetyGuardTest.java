@@ -172,6 +172,52 @@ class FixSafetyGuardTest {
                 mock(PiFlowClient.class), new ObjectMapper()).execute(ctx), events, 77L);
     }
 
+    @Test
+    void rootEntryLookupCountsOnlyWhenRootEntriesHasSomething() {
+        // 入口查询的返回永远带着 4 个键（空的也是空数组）：空数组不算「在入口点的调用链上」
+        Map<String, Object> empty = new LinkedHashMap<>();
+        empty.put("rootEntries", new ArrayList<>());
+        empty.put("directCallers", new ArrayList<>());
+        assertFalse(EvidenceStage.hasRootEntries(empty));
+        assertFalse(EvidenceStage.hasRootEntries(null));
+        assertTrue(EvidenceStage.hasRootEntries(roots(Map.of("entryKey", "POST /api/bookings"))));
+        assertEquals("POST /api/bookings，DELETE /api/bookings/{id}", EvidenceStage.rootEntryLabels(roots(
+                Map.of("entryKey", "POST /api/bookings"), Map.of("entryKey", "DELETE /api/bookings/{id}"))));
+        // 没有入口键时退回「全限定类名.方法」（真实数据总带 entryKey，这条只是兜底）
+        assertEquals("com.x.BookingService.cancel", EvidenceStage.rootEntryLabels(
+                roots(Map.of("className", "com.x.BookingService", "methodName", "cancel"))));
+    }
+
+    @Test
+    void ghostClassWhoseMethodsAreOnAnEntryPointCallChainFailsTheRun() throws IOException {
+        Path project = temp.resolve("onchain");
+        write(project, "src/main/java/com/x/Helper.java",
+                "package com.x;\n\npublic class Helper {\n    public int f() {\n        return 1;\n    }\n}\n");
+        // 图谱说这个方法从入口可达（控制器调它）：别的文件一个字都没提它，也不是幽灵类
+        KnowledgeGraphQueries graph = mock(KnowledgeGraphQueries.class);
+        when(graph.getMethodsByClass(anyString(), isNull(), anyList()))
+                .thenReturn(ApiResponse.<List<Map<String, Object>>>success(List.of(Map.of("methodName", "f"))));
+        when(graph.getRootEntries(anyString(), anyString(), isNull(), anyList()))
+                .thenReturn(ApiResponse.success(roots(Map.of("entryKey", "POST /api/x"))));
+        InMemoryAgentEvents events = new InMemoryAgentEvents();
+        WorkbenchItem item = ghostItem(project, "com.x.Helper");
+        StageContext ctx = new StageContext(
+                WorkbenchFixRun.builder().id(9L).itemKey(item.getItemKey()).sessionId(78L).build(), item,
+                new WorkbenchEventSink(events, new ObjectMapper()), new HashMap<>(), null);
+
+        StageHandler.StageOutcome outcome = new EvidenceStage(graph, mock(AgentEventRepository.class), new ObjectMapper()).execute(ctx);
+
+        assertEquals(StageHandler.StageOutcome.FAILED, outcome.kind());
+        assertTrue(outcome.message().contains("的方法在入口点的调用链上"), outcome.message());
+        assertTrue(String.valueOf(events.findBySessionId(78L)).contains("POST /api/x"));
+    }
+
+    private static Map<String, Object> roots(Map<String, Object>... entries) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("rootEntries", new ArrayList<>(List.of(entries)));
+        return out;
+    }
+
     // ──────────────────────────── 全链路 E2E：基线护栏 ────────────────────────────
 
     @Test

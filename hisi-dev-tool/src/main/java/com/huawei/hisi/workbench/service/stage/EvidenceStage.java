@@ -108,7 +108,7 @@ public class EvidenceStage implements StageHandler {
                 String premise = entryReason != null
                         ? className + " 是框架入口类（" + entryReason + "），由框架启动或回调，调用图里本来就看不到调用方，删除会让项目起不来或丢功能"
                         : graph.entryLinked()
-                        ? className + " 的方法挂着入口点（HTTP / MQ / 定时任务等），由框架或外部请求调用，不是死代码"
+                        ? className + " 的方法在入口点的调用链上（有入口点可达），不是死代码"
                         : !references.none()
                         ? className + " 在项目主源码 / 配置里仍有 " + references.total() + " 处引用（" + references.first()
                                 + "）。调用图里零入度只说明没有方法调用边——常量引用、继承、配置里的类名都不产生调用边，删除会破坏引用它的代码"
@@ -274,9 +274,11 @@ public class EvidenceStage implements StageHandler {
             try {
                 ApiResponse<Map<String, Object>> entries =
                         knowledgeGraphController.getRootEntries(className, method, null, projectPaths);
-                if (entries.isSuccess() && entries.getData() != null && !entries.getData().isEmpty()) {
+                // 返回的 Map 永远带着 4 个键（空的也是空数组）：要看 rootEntries 里有没有东西，不能拿「Map 非空」当命中。
+                // 2026-12-19 真机：按「Map 非空」判，任何类都被说成「挂着入口点」，待办不成立的理由是错的
+                if (entries.isSuccess() && hasRootEntries(entries.getData())) {
                     entryLinked = true;
-                    addAnchor(anchors, "entry", "可达入口（" + method + "）：" + entries.getData().keySet());
+                    addAnchor(anchors, "entry", "可达入口（" + method + "）：" + rootEntryLabels(entries.getData()));
                 }
             } catch (Exception e) {
                 ctx.log("入口检索失败：" + e.getMessage());
@@ -299,6 +301,32 @@ public class EvidenceStage implements StageHandler {
 
     /** 一个类的方法逐个查入口与调用方，最多查这么多（幽灵类嫌疑本来就只有零星几个方法）。 */
     private static final int MAX_CLASS_METHODS = 8;
+
+    /** 入口查询的结果里，{@code rootEntries}（可达的根入口）非空才算「在入口点的调用链上」。 */
+    static boolean hasRootEntries(Map<String, Object> rootEntries) {
+        return rootEntries != null && rootEntries.get("rootEntries") instanceof List<?> roots && !roots.isEmpty();
+    }
+
+    /** 根入口的标签（最多 5 个）：{@code 入口键} 或 {@code 类.方法}。 */
+    @SuppressWarnings("unchecked")
+    static String rootEntryLabels(Map<String, Object> rootEntries) {
+        List<String> out = new ArrayList<>();
+        if (rootEntries != null && rootEntries.get("rootEntries") instanceof List<?> roots) {
+            for (Object root : roots) {
+                if (out.size() >= 5) {
+                    break;
+                }
+                if (root instanceof Map<?, ?> entry) {
+                    Map<String, Object> map = (Map<String, Object>) entry;
+                    out.add(String.valueOf(map.getOrDefault("entryKey",
+                            map.getOrDefault("className", "") + "." + map.getOrDefault("methodName", ""))));
+                } else {
+                    out.add(String.valueOf(root));
+                }
+            }
+        }
+        return String.join("，", out);
+    }
 
     private static final Pattern METHOD_LINE = Pattern.compile(
             "^\\s*(?:(?:public|protected|private|static|final|abstract|synchronized|native|default)\\s+)+[\\w.<>\\[\\],? ]+\\s+\\w+\\s*\\(");
