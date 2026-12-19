@@ -71,7 +71,8 @@ public final class ProjectFactsScanner {
                                List<PackageStat> packages,
                                List<ClassStat> largestClasses,
                                GitHead gitHead,
-                               SourceFreshness.Index index) {
+                               SourceFreshness.Index index,
+                               int testFiles, long testLines) {
         /** 一个主源码都没扫到：路径不可读，或者不是 Java / Kotlin 仓库。 */
         public boolean isEmpty() {
             return sourceFiles == 0;
@@ -80,7 +81,7 @@ public final class ProjectFactsScanner {
 
     /** 什么都没扫到（路径不可读）时的结果。 */
     static final ProjectFacts EMPTY = new ProjectFacts(0, 0, 0, List.of(), List.of(), List.of(),
-            new GitHead(null, null, null), SourceFreshness.index(null));
+            new GitHead(null, null, null), SourceFreshness.index(null), 0, 0);
 
     /** 提示词里最多列多少个包、多少个最大的类。 */
     static final int MAX_PACKAGES = 12;
@@ -165,8 +166,20 @@ public final class ProjectFactsScanner {
                 .filter(c -> c.lines() >= LARGE_CLASS_MIN_LINES)
                 .limit(MAX_LARGEST_CLASSES)
                 .toList();
+        // 测试源码只数规模：不数的话模型看到「源码 11 个文件」会把没列出来的测试写成「无测试」（2026-12-19 真机）
+        long testLines = 0;
+        int testFiles = 0;
+        for (SourceFreshness.SourceFile test : index.tests()) {
+            String text = read(test.path());
+            if (text == null) {
+                continue;
+            }
+            testFiles++;
+            testLines += text.lines().count();
+        }
         return new ProjectFacts(index.sources().size(), kotlin, lines, List.copyOf(holders),
-                packages.stream().limit(MAX_PACKAGES).toList(), largest, gitHead(projectRoot), index);
+                packages.stream().limit(MAX_PACKAGES).toList(), largest, gitHead(projectRoot), index,
+                testFiles, testLines);
     }
 
     /** 代码当前的提交号与最后提交时间；不是 git 仓库、没有提交或读不了时各项为 null。 */
@@ -277,6 +290,7 @@ public final class ProjectFactsScanner {
         } else {
             sb.append("- 主源码：").append(facts.sourceFiles()).append(" 个文件（其中 Kotlin ")
                     .append(facts.kotlinFiles()).append(" 个），共 ").append(facts.sourceLines()).append(" 行。\n");
+            sb.append(testLine(facts)).append("\n");
             sb.append("- 直接持有仓库 / Mapper / EntityManager / 数据库驱动的控制器：")
                     .append(facts.controllersHoldingInfra().size()).append(" 个");
             if (!facts.controllersHoldingInfra().isEmpty()) {
@@ -309,7 +323,15 @@ public final class ProjectFactsScanner {
             sb.append(freshness.describe());
         }
         sb.append("\n解读这些数字时直接引用；确定性扫描没有覆盖的方面（调用关系、业务含义等）再结合图谱数据回答。\n");
+        sb.append("扫描结果里没有列出的事实，不要写成「没有」或「缺乏」：例如有没有测试、测试规模多大，以上面的测试源码数字为准。\n");
         return sb.toString();
+    }
+
+    /** 测试源码那一行：有就给规模，没有就明说没扫到。 */
+    static String testLine(ProjectFacts facts) {
+        return facts.testFiles() == 0
+                ? "- 测试源码：src/test 等测试源集下没有扫到 Java / Kotlin 文件。"
+                : "- 测试源码：" + facts.testFiles() + " 个文件，共 " + facts.testLines() + " 行。";
     }
 
     private static String shortName(String className) {

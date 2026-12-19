@@ -65,8 +65,9 @@ public class ProjectOverviewLlmClient {
             7. 推荐部分指导如何解决问题或深入理解
             8. markdown_report 包含完整报告，结构清晰，直接回答用户问题
             9. **绝对禁止**在 JSON 之外添加任何文本——只输出纯 JSON
-            10. 提示词里给了「确定性扫描结果（以此为准）」：包体量、文件行数、哪些控制器直接持有仓库或驱动、图谱新鲜度，
-                这些数字直接引用，不要按图谱检索结果另估；「最该治理的包」按扫描出的体量和控制器依赖来排
+            10. 提示词里给了「确定性扫描结果（以此为准）」：包体量、文件行数、哪些控制器直接持有仓库或驱动、图谱新鲜度、测试源码规模，
+                这些数字直接引用，不要按图谱检索结果另估；「最该治理的包」按扫描出的体量和控制器依赖来排；
+                扫描结果里没有列出的事实不要写成「没有」或「缺乏」——有没有测试、测试多大规模以扫描给出的测试源码数字为准
             """;
 
     private final AgentLlmClient llm;
@@ -341,7 +342,9 @@ public class ProjectOverviewLlmClient {
             md.append("用户问题「").append(question).append("」需要模型结合图谱数据回答，本次没有生成。\n\n");
         }
         md.append("主源码 ").append(facts.sourceFiles()).append(" 个文件（Kotlin ").append(facts.kotlinFiles())
-                .append(" 个），共 ").append(facts.sourceLines()).append(" 行。\n\n");
+                .append(" 个），共 ").append(facts.sourceLines()).append(" 行；");
+        md.append(facts.testFiles() == 0 ? "没扫到测试源码" : "测试源码 " + facts.testFiles() + " 个文件、"
+                + facts.testLines() + " 行").append("。\n\n");
         md.append("### 直接持有仓库 / Mapper / EntityManager / 数据库驱动的控制器（")
                 .append(facts.controllersHoldingInfra().size()).append(" 个）\n\n");
         if (facts.controllersHoldingInfra().isEmpty()) {

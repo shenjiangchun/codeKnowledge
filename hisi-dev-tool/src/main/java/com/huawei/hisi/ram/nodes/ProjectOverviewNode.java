@@ -183,7 +183,10 @@ public class ProjectOverviewNode implements DagNode {
         ProjectFactsScanner.ProjectFacts facts = freshness.facts();
         if (facts != null && !facts.isEmpty()) {
             sb.append("\n> **确定性扫描**：主源码 ").append(facts.sourceFiles()).append(" 个文件、")
-                    .append(facts.sourceLines()).append(" 行；直接持有仓库 / Mapper / EntityManager / 数据库驱动的控制器 ")
+                    .append(facts.sourceLines()).append(" 行；")
+                    .append(facts.testFiles() == 0 ? "没扫到测试源码" : "测试源码 " + facts.testFiles() + " 个文件、"
+                            + facts.testLines() + " 行")
+                    .append("；直接持有仓库 / Mapper / EntityManager / 数据库驱动的控制器 ")
                     .append(facts.controllersHoldingInfra().size()).append(" 个");
             if (!facts.controllersHoldingInfra().isEmpty()) {
                 sb.append("（").append(facts.controllersHoldingInfra().stream()
@@ -226,6 +229,8 @@ public class ProjectOverviewNode implements DagNode {
         out.put("source_files", facts.sourceFiles());
         out.put("kotlin_files", facts.kotlinFiles());
         out.put("source_lines", facts.sourceLines());
+        out.put("test_files", facts.testFiles());
+        out.put("test_lines", facts.testLines());
         out.put("controllers_holding_infra", facts.controllersHoldingInfra().stream()
                 .map(h -> Map.of("className", h.className(), "file", h.file(), "holds", h.holds()))
                 .toList());

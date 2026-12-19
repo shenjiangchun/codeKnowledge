@@ -2,6 +2,7 @@ package com.huawei.hisi.ram.controller;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.huawei.hisi.config.SecurityContext;
 import com.huawei.hisi.model.ApiResponse;
 import com.huawei.hisi.ram.model.AgentEvent;
 import com.huawei.hisi.ram.model.AgentSession;
@@ -15,6 +16,7 @@ import com.huawei.hisi.ram.service.SessionMappingService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import jakarta.annotation.PreDestroy;
+import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.web.bind.annotation.*;
 
@@ -72,6 +74,13 @@ public class RamStatusController {
         });
     }
 
+    /** 项目现状会话的归属人：登录用户名（历史列表按它过滤）；拿不到登录态时退回固定值。 */
+    static String statusOwner(HttpServletRequest request) {
+        SecurityContext ctx = request == null ? null
+                : (SecurityContext) request.getAttribute(SecurityContext.ATTR_NAME);
+        return ctx != null && ctx.username() != null && !ctx.username().isBlank() ? ctx.username() : "status-analysis";
+    }
+
     public record StatusStartRequest(String projectPath, String mode, String question) {}
     public record StatusStartResponse(String sessionId) {}
     public record StatusReportResponse(String status, Map<String, Object> report) {}
@@ -83,7 +92,8 @@ public class RamStatusController {
      * <p>Creates a new session and executes ProjectOverviewNode asynchronously.</p>
      */
     @PostMapping("/start")
-    public ApiResponse<StatusStartResponse> startStatusAnalysis(@RequestBody StatusStartRequest request) {
+    public ApiResponse<StatusStartResponse> startStatusAnalysis(@RequestBody StatusStartRequest request,
+                                                                HttpServletRequest httpRequest) {
         log.info("[RAM][POST /status/start] request={}", request);
         if (request == null || request.projectPath() == null || request.projectPath().isBlank()) {
             return ApiResponse.error(400, "projectPath is required");
@@ -92,9 +102,12 @@ public class RamStatusController {
         String handle = UUID.randomUUID().toString();
         String mode = request.mode() != null ? request.mode() : "quick";
         String question = request.question() != null ? request.question() : "";
+        // 会话归属写发起人：历史列表从 2026-12-16 起按人隔离（只列自己发起的），写固定值「status-analysis」
+        // 等于谁都看不到自己的历史——2026-12-19 真机：成员刚跑完的项目现状分析，「历史会话」仍是空的
+        String owner = statusOwner(httpRequest);
 
         // Pre-create session
-        AgentSession seeded = sessionRepository.save(AgentSession.newRunning("status-analysis", SessionType.STATUS));
+        AgentSession seeded = sessionRepository.save(AgentSession.newRunning(owner, SessionType.STATUS));
         long backendId = seeded.getId();
         seeded.setUuid(handle);
         seeded.setIntent("项目现状分析: " + (question.isBlank() ? request.projectPath() : question));

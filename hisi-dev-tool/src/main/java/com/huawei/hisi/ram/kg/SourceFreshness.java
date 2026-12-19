@@ -55,17 +55,25 @@ public final class SourceFreshness {
     /** 仓库主源码的索引：{@link #index} 遍历一次得到，之后的查询都查内存。 */
     public static final class Index {
         private final List<SourceFile> sources;
+        /** 测试源集（src/test 等）下的源码文件：不算「主源码里还存在」，只用来数测试规模。 */
+        private final List<SourceFile> tests;
         /** 源码根以下的相对路径（{@code 包路径/文件名}），按类名查在不在用。 */
         private final Set<String> underSourceRoot;
 
-        private Index(List<SourceFile> sources, Set<String> underSourceRoot) {
+        private Index(List<SourceFile> sources, List<SourceFile> tests, Set<String> underSourceRoot) {
             this.sources = sources;
+            this.tests = tests;
             this.underSourceRoot = underSourceRoot;
         }
 
         /** 全部主源码文件，按路径排序。 */
         public List<SourceFile> sources() {
             return sources;
+        }
+
+        /** 测试源集下的源码文件，按路径排序（模块记成 {@code app/src/test}）。 */
+        public List<SourceFile> tests() {
+            return tests;
         }
 
         /** 一个主源码都没扫到：路径不可读，或者不是 Java / Kotlin 仓库。这时查不到不能算「类不存在」。 */
@@ -106,11 +114,12 @@ public final class SourceFreshness {
             "test", "tests", "androidtest", "testfixtures", "integrationtest", "unittests");
     private static final Set<String> SOURCE_DIRS = Set.of("java", "kotlin");
 
-    /** 遍历仓库的主源码；路径不可读时得到空索引。 */
+    /** 遍历仓库的主源码（顺带记下测试源集里的文件）；路径不可读时得到空索引。 */
     public static Index index(Path projectRoot) {
         List<SourceFile> sources = new ArrayList<>();
+        List<SourceFile> tests = new ArrayList<>();
         if (projectRoot == null || !Files.isDirectory(projectRoot)) {
-            return new Index(sources, Set.of());
+            return new Index(sources, tests, Set.of());
         }
         Path root = projectRoot.toAbsolutePath().normalize();
         int rootDepth = root.getNameCount();
@@ -122,7 +131,8 @@ public final class SourceFreshness {
                         return FileVisitResult.CONTINUE;
                     }
                     // 已经在源码根下面就不再跳过任何目录：包名里也可能有 build、out 这样的词
-                    if (sourceRootStart(dir, rootDepth) < 0 && SKIPPED_DIRS.contains(dir.getFileName().toString())) {
+                    if (sourceRootStart(dir, rootDepth) < 0 && sourceRootStart(dir, rootDepth, true) < 0
+                            && SKIPPED_DIRS.contains(dir.getFileName().toString())) {
                         return FileVisitResult.SKIP_SUBTREE;
                     }
                     return FileVisitResult.CONTINUE;
@@ -140,6 +150,11 @@ public final class SourceFreshness {
                     }
                     Path abs = file.toAbsolutePath().normalize();
                     int start = sourceRootStart(abs, rootDepth);
+                    boolean testFile = false;
+                    if (start < 0) {
+                        start = sourceRootStart(abs, rootDepth, true);
+                        testFile = start >= 0;
+                    }
                     if (start < 0) {
                         return FileVisitResult.CONTINUE;
                     }
@@ -147,33 +162,45 @@ public final class SourceFreshness {
                     // start 是源码根（java/kotlin 目录）之后第一个元素的下标；它前面两位是「源集」和「src」
                     String module = join(abs, rootDepth, start - 2);
                     String pkg = count - start - 1 > 0 ? join(abs, start, count - 2).replace('/', '.') : "";
-                    sources.add(new SourceFile(abs, module, pkg, kotlin));
+                    SourceFile sourceFile = new SourceFile(abs, module, pkg, kotlin);
+                    if (testFile) {
+                        tests.add(sourceFile);
+                    } else {
+                        sources.add(sourceFile);
+                    }
                     return FileVisitResult.CONTINUE;
                 }
             });
         } catch (IOException | RuntimeException e) {
             // 读到一半失败：已经扫到的照常可用
         }
-        sources.sort(Comparator.comparing((SourceFile s) -> s.path().toString()));
+        Comparator<SourceFile> byPath = Comparator.comparing((SourceFile s) -> s.path().toString());
+        sources.sort(byPath);
+        tests.sort(byPath);
         Set<String> underSourceRoot = new LinkedHashSet<>();
         for (SourceFile s : sources) {
             String fileName = s.path().getFileName().toString();
             underSourceRoot.add(s.pkg().isEmpty() ? fileName : s.pkg().replace('.', '/') + "/" + fileName);
         }
-        return new Index(List.copyOf(sources), underSourceRoot);
+        return new Index(List.copyOf(sources), List.copyOf(tests), underSourceRoot);
     }
 
     /**
      * 路径里主源码根（{@code src/<非测试源集>/java|kotlin}）之后的第一个元素的下标；不在主源码根下面时为 -1。
      */
     private static int sourceRootStart(Path path, int rootDepth) {
+        return sourceRootStart(path, rootDepth, false);
+    }
+
+    /** 同上；{@code test} 为 true 时找的是测试源码根（{@code src/test|tests|…/java|kotlin}）。 */
+    private static int sourceRootStart(Path path, int rootDepth, boolean test) {
         int count = path.getNameCount();
         for (int i = rootDepth; i + 2 < count - 1; i++) {
             if (!"src".equals(path.getName(i).toString())) {
                 continue;
             }
             String sourceSet = path.getName(i + 1).toString().toLowerCase(Locale.ROOT);
-            if (TEST_SOURCE_SETS.contains(sourceSet)) {
+            if (TEST_SOURCE_SETS.contains(sourceSet) != test) {
                 continue;
             }
             if (SOURCE_DIRS.contains(path.getName(i + 2).toString())) {

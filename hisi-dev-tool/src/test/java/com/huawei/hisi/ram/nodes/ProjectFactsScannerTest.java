@@ -13,6 +13,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.List;
@@ -39,6 +40,15 @@ class ProjectFactsScannerTest {
         assertThat(facts.isEmpty()).isFalse();
         assertThat(facts.sourceFiles()).as("6 个 Java 主源码 + 1 个 Kotlin；test 源集里的不算").isEqualTo(7);
         assertThat(facts.kotlinFiles()).isEqualTo(1);
+        assertThat(facts.testFiles()).as("test 源集里的文件单独计数，不算进主源码").isEqualTo(1);
+        assertThat(facts.testLines()).isPositive();
+        assertThat(facts.index().tests()).extracting(SourceFreshness.SourceFile::path)
+                .singleElement().asString().endsWith("TestController.java");
+        long mainLines = 0;
+        for (SourceFreshness.SourceFile source : facts.index().sources()) {
+            mainLines += Files.readString(source.path()).lines().count();
+        }
+        assertThat(facts.sourceLines()).as("主源码行数只含主源码文件").isEqualTo(mainLines);
         assertThat(facts.controllersHoldingInfra())
                 .extracting(InfraHolder::className)
                 .containsExactly("com.x.svc.BigController", "com.x.web.AnnotatedEndpoint",
@@ -109,6 +119,20 @@ class ProjectFactsScannerTest {
     }
 
     @Test
+    @DisplayName("没有测试源集时明说没扫到测试，不留给模型去猜")
+    void noTestSourcesIsStatedExplicitly() throws IOException {
+        Path plain = repo.resolve("plain");
+        Files.createDirectories(plain.resolve("src/main/java/a"));
+        Files.writeString(plain.resolve("src/main/java/a/A.java"), "package a;\nclass A {}\n");
+
+        ProjectFacts facts = ProjectFactsScanner.scan(plain);
+
+        assertThat(facts.testFiles()).isZero();
+        assertThat(ProjectFactsScanner.promptBlock(facts, null))
+                .contains("测试源码：src/test 等测试源集下没有扫到 Java / Kotlin 文件");
+    }
+
+    @Test
     @DisplayName("写进提示词的「确定性扫描结果」：清单与数字都在；图谱与代码是否同一提交、过期了几个类都说清楚")
     void promptBlockStatesFactsAndFreshness() {
         PackageStat web = new PackageStat("app/src/main", "com.x.web", 6, 40);
@@ -118,13 +142,16 @@ class ProjectFactsScannerTest {
                         List.of("OrderRepository"))),
                 List.of(svc, web),
                 List.of(new ClassStat("com.x.svc.BigController", "lib/BigController.kt", 320L)),
-                new GitHead("abc12345", "main", 1797262600L), SourceFreshness.index(null));
+                new GitHead("abc12345", "main", 1797262600L), SourceFreshness.index(null), 3, 410);
 
         String same = ProjectFactsScanner.promptBlock(facts, new Freshness(facts, "abc12345", "main",
                 Instant.parse("2026-12-13T02:00:00Z"), facts.gitHead(), 2, List.of("com.x.web.GoneController"), true));
         assertThat(same)
                 .contains("## 确定性扫描结果（以此为准）")
                 .contains("7 个文件").contains("360 行")
+                // 模型曾凭「源码 11 个文件」写出「项目无测试文件」（2026-12-19 真机，实际 45 个测试）：测试规模要作为事实给出
+                .contains("测试源码：3 个文件，共 410 行")
+                .contains("不要写成「没有」或「缺乏」")
                 .contains("控制器：1 个：OrderController[OrderRepository]")
                 .contains("lib/src/main com.x.svc：1 个文件 / 320 行")
                 .contains("BigController（lib/BigController.kt，320 行）")
