@@ -28,6 +28,8 @@ export interface ScanSnapshot {
   local: Proj[]
   /** 已克隆到服务器的远端项目 */
   remote: Proj[]
+  /** 已建图项目 + 团队项目登记的代码目录（拍板 2026-12-19：团队选的仓库直接进分析项目候选，不再只靠全局扫描根） */
+  known: Proj[]
   /** 项目名称分组 */
   groups: ProjectNameGroup[]
   /** 这次扫描完成的时间（毫秒时间戳） */
@@ -98,6 +100,7 @@ export function decideOpenAction(opts: {
 export function buildSnapshot(
   local: Part<Proj[]>,
   remote: Part<Proj[]>,
+  known: Part<Proj[]>,
   groups: Part<ProjectNameGroup[]>,
   prev: ScanSnapshot | null,
   now: number,
@@ -105,6 +108,7 @@ export function buildSnapshot(
   return {
     local: local.ok ? local.value : (prev?.local ?? []),
     remote: remote.ok ? remote.value : (prev?.remote ?? []),
+    known: known.ok ? known.value : (prev?.known ?? []),
     groups: groups.ok ? groups.value : (prev?.groups ?? []),
     scannedAt: now,
   }
@@ -115,6 +119,8 @@ export interface ScanFetchers {
   /** 扫描服务器项目目录里的 git 仓库（慢） */
   scanGitRepos(): Promise<unknown>
   listRemoteProjects(): Promise<RemoteProject[]>
+  /** 已建图项目路径 + 团队项目登记的代码目录（string[]） */
+  listKnownProjects(): Promise<unknown>
   getGroups(): Promise<ProjectNameGroup[]>
 }
 
@@ -173,10 +179,14 @@ export function createScanCache(
     if (background) refreshFailed.value = false
     else initialFailed.value = false
     try {
-      const [localRaw, remotePart, groupsPart] = await Promise.all([
+      const [localRaw, remotePart, knownPart, groupsPart] = await Promise.all([
         fetchers.scanGitRepos(),
         fetchers.listRemoteProjects().then(
           (list): Part<Proj[]> => ({ ok: true, value: toRemoteProjects(list) }),
+          (): Part<Proj[]> => ({ ok: false }),
+        ),
+        fetchers.listKnownProjects().then(
+          (raw): Part<Proj[]> => ({ ok: true, value: toLocalProjects(raw) }),
           (): Part<Proj[]> => ({ ok: false }),
         ),
         fetchers.getGroups().then(
@@ -184,9 +194,9 @@ export function createScanCache(
           (): Part<ProjectNameGroup[]> => ({ ok: false }),
         ),
       ])
-      // 本地仓库扫描是主体：它失败 = 这一整次失败（走下面的 catch）；远端项目 / 分组失败只是沿用旧值
+      // 本地仓库扫描是主体：它失败 = 这一整次失败（走下面的 catch）；远端项目 / 已建图 / 分组失败只是沿用旧值
       snapshot.value = buildSnapshot(
-        { ok: true, value: toLocalProjects(localRaw) }, remotePart, groupsPart, prev, now(),
+        { ok: true, value: toLocalProjects(localRaw) }, remotePart, knownPart, groupsPart, prev, now(),
       )
       if (invalidMark.value === markAtStart) invalidMark.value = null
     } catch {
@@ -222,7 +232,15 @@ export function createScanCache(
 
   return {
     snapshot,
-    projects: computed(() => (snapshot.value ? mergeProjects(snapshot.value.local, snapshot.value.remote) : [])),
+    projects: computed(() => {
+      if (!snapshot.value) return []
+      const base = mergeProjects(snapshot.value.local, snapshot.value.remote)
+      const byPath = new Map(base.map(p => [p.path, p]))
+      for (const p of snapshot.value.known) {
+        if (!byPath.has(p.path)) byPath.set(p.path, p)
+      }
+      return [...byPath.values()].sort((a, b) => a.name.localeCompare(b.name))
+    }),
     scannedAt: computed(() => snapshot.value?.scannedAt ?? null),
     initialLoading: computed(() => phase.value === 'initial'),
     refreshing: computed(() => phase.value === 'background'),
@@ -241,6 +259,32 @@ export function createScanCache(
 export const projectScanCache = createScanCache({
   scanGitRepos: () => projectApi.scanGitRepos(),
   listRemoteProjects: () => listRemoteProjects(),
+  listKnownProjects: async () => {
+    // 已建图项目（/api/projects/list = KG distinctProjectPaths）+ 团队项目登记的代码目录——两者形状不同，这里统一成 {name,path}[]
+    const out: { name: string; path: string }[] = []
+    try {
+      const known = (await projectApi.getProjects()) as unknown
+      if (Array.isArray(known)) {
+        for (const item of known) {
+          if (typeof item === 'string' && item) {
+            const name = item.replace(/[\/]+$/, '').split(/[\/]/).pop() || item
+            out.push({ name, path: item })
+          }
+        }
+      }
+    } catch { /* 已建图清单拿不到不影响扫描主体 */ }
+    try {
+      const { teamApi } = await import('@/api/team')
+      const teams = await teamApi.listProjects()
+      for (const t of teams) {
+        if (t.canonicalRoot && !out.some(p => p.path === t.canonicalRoot)) {
+          const name = String(t.canonicalRoot).replace(/[\/]+$/, '').split(/[\/]/).pop() || String(t.canonicalRoot)
+          out.push({ name, path: t.canonicalRoot })
+        }
+      }
+    } catch { /* 团队项目清单拿不到不影响 */ }
+    return out
+  },
   getGroups: () => projectNameGroupApi.getGroups(),
 })
 

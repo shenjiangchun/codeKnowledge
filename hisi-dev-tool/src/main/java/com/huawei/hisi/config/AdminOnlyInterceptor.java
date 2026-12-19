@@ -172,6 +172,15 @@ public class AdminOnlyInterceptor implements HandlerInterceptor {
             return true;
         }
 
+        // 拍板（2026-12-19）：技术债发现与修复放行负责人/成员——待办同步与自动修复登录即可进入，
+        // 由 WorkbenchController 按项目归属裁决（发起者写 created_by，待确认中心按归属过滤）
+        if ("POST".equals(method)
+                && (uri.equals("/api/workbench/items/sync")
+                    || uri.equals("/api/workbench/items/autofix")
+                    || (uri.startsWith("/api/workbench/items/id/") && uri.endsWith("/autofix")))) {
+            return true;
+        }
+
         if (!ctx.isAdmin()) {
             writeError(response, HttpStatus.FORBIDDEN, 403, "仅管理员可执行此操作");
             return false;
@@ -222,11 +231,8 @@ public class AdminOnlyInterceptor implements HandlerInterceptor {
         if (uri.equals("/api/git/commits")) {
             return true;
         }
-        // 带写副作用的 GET：persist 默认为 true，向 SQLite 写入架构快照；仅显式 persist=false 为纯读
-        if (uri.equals("/api/architecture-diagnosis/report")) {
-            String persist = request.getParameter("persist");
-            return !"false".equalsIgnoreCase(persist);
-        }
+        // 拍板（2026-12-19）：技术债发现放行负责人/成员——架构快照持久化（persist 默认 true）不再仅管理员。
+        // 移除了原来的 admin-only 规则：登录即可调用，快照归属与数据范围由控制器按项目裁决
         return false;
     }
 

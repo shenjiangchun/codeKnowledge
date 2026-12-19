@@ -64,6 +64,7 @@ function harness() {
   let remoteImpl: () => Promise<RemoteProject[]> = async () => []
   let groupsImpl: () => Promise<ProjectNameGroup[]> = async () => []
   const fetchers: ScanFetchers = {
+  listKnownProjects: () => Promise.resolve([]),
     scanGitRepos: () => { calls.scan++; return scanImpl() },
     listRemoteProjects: () => { calls.remote++; return remoteImpl() },
     getGroups: () => { calls.groups++; return groupsImpl() },
@@ -137,13 +138,14 @@ describe('抽屉里的项目清单', () => {
     const prev: ScanSnapshot = {
       local: [{ name: 'a', path: '/a' }],
       remote: [{ name: 'r', path: '/r' }],
+      known: [{ name: 'k', path: '/k' }],
       groups: [{ groupName: 'G', groupPattern: '.*', projectNames: ['a'] }],
       scannedAt: 1,
     }
-    expect(buildSnapshot({ ok: true, value: [{ name: 'b', path: '/b' }] }, { ok: false }, { ok: false }, prev, 99))
-      .toEqual({ local: [{ name: 'b', path: '/b' }], remote: prev.remote, groups: prev.groups, scannedAt: 99 })
-    expect(buildSnapshot({ ok: true, value: [] }, { ok: false }, { ok: false }, null, 99))
-      .toEqual({ local: [], remote: [], groups: [], scannedAt: 99 })
+    expect(buildSnapshot({ ok: true, value: [{ name: 'b', path: '/b' }] }, { ok: false }, { ok: false }, { ok: false }, prev, 99))
+      .toEqual({ local: [{ name: 'b', path: '/b' }], remote: prev.remote, known: prev.known, groups: prev.groups, scannedAt: 99 })
+    expect(buildSnapshot({ ok: true, value: [] }, { ok: false }, { ok: false }, { ok: false }, null, 99))
+      .toEqual({ local: [], remote: [], known: [], groups: [], scannedAt: 99 })
   })
 })
 
