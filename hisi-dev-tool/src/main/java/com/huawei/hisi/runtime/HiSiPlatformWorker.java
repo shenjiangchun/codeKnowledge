@@ -37,6 +37,8 @@ public class HiSiPlatformWorker {
     private boolean enabled;
 
     private volatile Long platformRuntimeId;
+    /** 本次进程是否已经收尾过「重启前留在运行中的任务」；只做一次，必须在本进程认领任何任务之前。 */
+    private volatile boolean recovered;
     private final ScheduledExecutorService scheduler =
             Executors.newSingleThreadScheduledExecutor(r -> {
                 Thread t = new Thread(r, "hisi-platform-worker");
@@ -70,6 +72,10 @@ public class HiSiPlatformWorker {
         try {
             long runtimeId = platformRuntime();
             protocolService.heartbeat(runtimeId);
+            if (!recovered) {
+                recovered = true;
+                recoverInterrupted(runtimeId);
+            }
             for (RuntimeRepository.TaskRow task : repository.listQueued()) {
                 if (task.agentId() == null) {
                     continue;
@@ -103,6 +109,27 @@ public class HiSiPlatformWorker {
             log.warn("[HiSiRuntime] 平台 worker 周期异常: {}", e.getMessage());
         }
     }
+
+    /**
+     * 平台重启后的收尾：重启前正在本平台跑的任务，执行线程已经不在了，状态却还停在「运行中」——
+     * 2026-12-19 真机：任务在回归阶段遇到后端重启，之后一直显示「回归 85%」，取消也只是置了个没人读的取消位。
+     * 这里直接判失败并写明原因，成员可以在任务卡片上重试（链引擎从现场机位续跑）。
+     * 只收本平台运行时的任务：成员本机运行时的任务走「离线宽限期」那套逻辑，不在这里动。
+     * 平台与库是一对一部署（SQLite），所以重启后本运行时名下的运行中任务一定没有线程在跑。
+     */
+    void recoverInterrupted(long runtimeId) {
+        for (RuntimeRepository.TaskRow task : repository.listRunning()) {
+            if (task.runtimeId() == null || task.runtimeId() != runtimeId) {
+                continue;
+            }
+            if (protocolService.fail(task.id(), RESTART_INTERRUPTED)) {
+                log.warn("[HiSiRuntime] 平台重启前的任务收尾为失败 task={} issue={}（可重试）", task.id(), task.issueId());
+            }
+        }
+    }
+
+    /** 重启收尾写进任务失败原因的话。 */
+    static final String RESTART_INTERRUPTED = "平台重启，任务中断（可重试）";
 
     /** 这个智能体的任务归不归平台跑：执行位置留空，或选的就是平台内置运行时；选了别的运行时的不抢。 */
     static boolean runsHere(AgentRepository.Agent agent, long platformRuntimeId) {
