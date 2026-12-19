@@ -122,7 +122,7 @@ class ArchSmellDetectorServiceTest {
     }
 
     @Test
-    @DisplayName("幽灵类：查询必须排除启动类（main）和挂着入口点的方法——它们由框架调用，不是死代码")
+    @DisplayName("幽灵类：查询必须排除启动类（main）和挂着入口点的方法——它们由框架调用，不是死代码；出入度按调用边实时数")
     void ghostClassesQueryExcludesFrameworkEntries() {
         Result empty = resultOf(List.of());
         when(session.run(anyString(), anyMap())).thenReturn(empty);
@@ -135,6 +135,10 @@ class ArchSmellDetectorServiceTest {
         assertThat(query.getValue())
                 .contains("NOT any(m IN methods WHERE coalesce(m.methodName, '') = 'main')")
                 .contains("MATCH (ep:EntryPoint {methodNodeId: m.nodeId}) WHERE ep.projectPath = c.projectPath");
+        // 同一天真机：缓存度数要等建图后的聚合阶段才写入，在那之前做诊断，被调用的服务类也成了「零出入度」
+        assertThat(query.getValue())
+                .contains("count(DISTINCT caller) AS methodIn, count(DISTINCT callee) AS methodOut")
+                .doesNotContain("m.inDegree");
     }
 
     @Test

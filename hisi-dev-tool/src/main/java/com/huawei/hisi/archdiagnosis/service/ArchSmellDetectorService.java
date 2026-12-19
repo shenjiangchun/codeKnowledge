@@ -125,6 +125,10 @@ public class ArchSmellDetectorService {
      * （HTTP / MQ / 定时任务等 {@code EntryPoint}）的方法都不算幽灵；类上标了框架回调注解的
      * （{@code @Configuration}、{@code @Aspect}、各类 Listener）图谱里没有注解，由源码扫描那层再滤一遍
      * （{@code ArchSourceFindings#withoutFrameworkEntries}）。
+     *
+     * <p>出入度按调用边实时数，不读 {@code Method.inDegree / outDegree}：那两个属性是建图之后「架构现状聚合」阶段
+     * 才写入的缓存，而建图任务显示完成后聚合还要在后台再跑两三分钟（2026-12-19 真机：任务 22 秒完成、聚合 2.5 分钟后才
+     * 结束）。在这个窗口里做诊断，所有方法的缓存度数都是空，被调用的服务类也成了「零出入度」的幽灵类，误报还同步进了待办。
      */
     public Map<String, Object> ghostClasses(List<String> paths) {
         List<Map<String, Object>> items = new ArrayList<>();
@@ -133,9 +137,11 @@ public class ArchSmellDetectorService {
                 "MATCH (c:Class) WHERE c.projectPath IN $paths\n" +
                 "  AND NOT c.className =~ '.*(Test|Tests)$'\n" +
                 "OPTIONAL MATCH (c)-[:HAS_METHOD]->(m:Method)\n" +
+                "OPTIONAL MATCH (caller:Method)-[:CALLS]->(m)\n" +
+                "OPTIONAL MATCH (m)-[:CALLS]->(callee:Method)\n" +
+                "WITH c, m, count(DISTINCT caller) AS methodIn, count(DISTINCT callee) AS methodOut\n" +
                 "WITH c, collect(m) AS methods, count(m) AS methodCount,\n" +
-                "     coalesce(sum(coalesce(m.inDegree, 0)), 0) AS inDegree,\n" +
-                "     coalesce(sum(coalesce(m.outDegree, 0)), 0) AS outDegree\n" +
+                "     coalesce(sum(methodIn), 0) AS inDegree, coalesce(sum(methodOut), 0) AS outDegree\n" +
                 "WHERE methodCount = 0 OR (inDegree = 0 AND outDegree = 0\n" +
                 "  AND NOT any(m IN methods WHERE coalesce(m.methodName, '') = 'main')\n" +
                 "  AND NOT any(m IN methods WHERE EXISTS {\n" +
