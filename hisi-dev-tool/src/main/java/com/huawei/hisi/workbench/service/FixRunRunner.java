@@ -280,7 +280,8 @@ public class FixRunRunner {
      * 事件按 seq 升序返回，后面的覆盖前面的即可。
      */
     @SuppressWarnings("unchecked")
-    static Map<String, Object> artifactsOf(List<AgentEvent> events, ObjectMapper objectMapper) {        Map<String, Object> artifacts = new HashMap<>();
+    static Map<String, Object> artifactsOf(List<AgentEvent> events, ObjectMapper objectMapper) {
+        Map<String, Object> artifacts = new HashMap<>();
         for (AgentEvent event : events) {
             if (event.getType() != EventType.CHECKPOINT || event.getPayload() == null) {
                 continue;

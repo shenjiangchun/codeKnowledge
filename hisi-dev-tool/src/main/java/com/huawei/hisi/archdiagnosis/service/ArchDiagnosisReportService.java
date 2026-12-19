@@ -392,7 +392,8 @@ public class ArchDiagnosisReportService {
     }
 
     /** 项目级聚合检测（复用已拉取数据，不重复查询）：大泥球 + 全局循环依赖。 */
-    private void collectProjectAggregations(ReportBuilder b) {        Map<String, Object> project = b.chapter("project");
+    private void collectProjectAggregations(ReportBuilder b) {
+        Map<String, Object> project = b.chapter("project");
         Map<String, Object> module = b.chapter("module");
 
         @SuppressWarnings("unchecked")
