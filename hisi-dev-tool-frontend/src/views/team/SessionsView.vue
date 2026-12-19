@@ -78,8 +78,7 @@ const regressionLines = computed(() => {
   const out: string[] = []
   for (const m of messages.value) {
     const c = String(m.content ?? '')
-    for (const line of c.split('
-')) {
+    for (const line of c.split('\n')) {
       if (/用例\s*\d+\s*条|Tests run|回归[:：]/.test(line) && line.length < 120) {
         out.push(line.trim())
         if (out.length >= 3) return out

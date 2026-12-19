@@ -270,5 +270,7 @@ onBeforeUnmount(() => {
   margin-top: 4px;
   font-size: var(--fs-12);
   color: var(--color-text-muted);
+  /* P5 轮修复：字数统计层拦截了「发表」按钮点击（B2/B5 两轮复现）——纯展示层，不接指针事件 */
+  pointer-events: none;
 }
 </style>
