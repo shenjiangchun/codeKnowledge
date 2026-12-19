@@ -782,9 +782,10 @@ public class EvidenceStage implements StageHandler {
         try {
             ApiResponse<Map<String, Object>> entries = knowledgeGraphController
                     .getRootEntries(className, methodName, null, projectPaths);
-            if (entries.isSuccess() && entries.getData() != null && !entries.getData().isEmpty()) {
+            // 返回的 Map 永远带着 4 个键：原来把 keySet 当成了入口，锚点里写的是「[rootEntries, crossService, …]」
+            if (entries.isSuccess() && hasRootEntries(entries.getData())) {
                 anchors.add(Map.of("source", "entry",
-                        "text", "可达入口：" + entries.getData().keySet()));
+                        "text", "可达入口：" + rootEntryLabels(entries.getData())));
                 status = "found";
             }
         } catch (Exception e) {
@@ -793,13 +794,60 @@ public class EvidenceStage implements StageHandler {
         return status;
     }
 
-    private static String callerLabel(Map<String, Object> caller) {
+    static String callerLabel(Map<String, Object> caller) {
         Object cls = caller.get("className");
         Object method = caller.get("methodName");
-        if (cls == null) {
-            return String.valueOf(caller);
+        if (cls != null) {
+            return cls + (method == null ? "" : "#" + method);
         }
-        return cls + (method == null ? "" : "#" + method);
+        // 反查入口返回的是整条链 {entryKey, chain={深度=[节点…]}}：只留「入口键 ← 类.方法 ← …」。
+        // 原来落到 String.valueOf(整张 Map)，把方法体、文件路径、行号全拍进证据锚点（2026-12-19 真机：一条锚点上千字）
+        if (caller.get("chain") instanceof Map<?, ?> byDepth) {
+            Map<Integer, List<Object>> ordered = new LinkedHashMap<>();
+            for (Map.Entry<?, ?> e : byDepth.entrySet()) {
+                Integer depth = e.getKey() instanceof Number n ? n.intValue() : depthOf(String.valueOf(e.getKey()));
+                if (depth != null && e.getValue() instanceof List<?> nodes && !nodes.isEmpty()) {
+                    ordered.computeIfAbsent(depth, k -> new ArrayList<>()).addAll(nodes);
+                }
+            }
+            List<Integer> depths = new ArrayList<>(ordered.keySet());
+            depths.sort(null);
+            List<String> parts = new ArrayList<>();
+            if (caller.get("entryKey") != null) {
+                parts.add(String.valueOf(caller.get("entryKey")));
+            }
+            for (int i = 0; i < depths.size() && i < MAX_LABEL_DEPTH; i++) {
+                List<String> level = new ArrayList<>();
+                for (Object node : ordered.get(depths.get(i))) {
+                    if (node instanceof Map<?, ?> m && m.get("methodName") != null) {
+                        level.add(m.get("className") + "#" + m.get("methodName"));
+                    }
+                }
+                if (level.isEmpty()) {
+                    continue;
+                }
+                parts.add(level.size() > MAX_LABEL_LEVEL
+                        ? String.join(" / ", level.subList(0, MAX_LABEL_LEVEL)) + " …共 " + level.size() + " 个"
+                        : String.join(" / ", level));
+            }
+            if (depths.size() > MAX_LABEL_DEPTH) {
+                parts.add("…共 " + depths.size() + " 层");
+            }
+            return String.join(" ← ", parts);
+        }
+        return String.valueOf(caller);
+    }
+
+    /** 上游调用链标签最多带多少层、每层带几个方法（锚点是给人和模型看的线索，不是调用链全文）。 */
+    private static final int MAX_LABEL_DEPTH = 12;
+    private static final int MAX_LABEL_LEVEL = 3;
+
+    private static Integer depthOf(String key) {
+        try {
+            return Integer.valueOf(key);
+        } catch (NumberFormatException e) {
+            return null;
+        }
     }
 
     private static String confidenceOf(String graphStatus, int anchorCount) {

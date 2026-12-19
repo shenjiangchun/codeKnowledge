@@ -6,6 +6,8 @@ import org.springframework.stereotype.Component;
 import java.io.BufferedReader;
 import java.io.File;
 import java.io.InputStreamReader;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -54,6 +56,21 @@ public class GitExecutor {
      * Stage specific paths and commit with the given message.
      * 使用选择性 add 而非 git add -A，避免提交无关文件。
      */
+    /**
+     * 平台自己在工作区里落的路径：E2E 的合入分析索引、被测服务的隔离目录与启动日志。交付时不带进分支
+     * （2026-12-19 真机：交付分支里多了 .hisi-devtool/merge-analysis/20.json 和 e2e-start.log）。
+     */
+    static final List<String> PLATFORM_OWN_PATHS = List.of(".hisi-devtool", "e2e-start.log");
+
+    /** 默认暂存命令：全部改动（含新增文件），但排除平台自己的路径。 */
+    static List<String> addAllCommand() {
+        List<String> command = new ArrayList<>(List.of("git", "add", "-A", "--", "."));
+        for (String own : PLATFORM_OWN_PATHS) {
+            command.add(":(exclude)" + own);
+        }
+        return command;
+    }
+
     public void commitAll(String worktreePath, String message, String... paths) {
         log.info("[GitExecutor] committing in {}", worktreePath);
         if (paths != null && paths.length > 0) {
@@ -63,7 +80,7 @@ public class GitExecutor {
         } else {
             // 默认 stage 全部改动（含新增文件）。旧的「-u + src/」在 Maven 多模块仓库上会挂：
             // 仓库根没有 src/，`git add src/` 直接 fatal（真机 2026-12-16 工作台自动修复 ship 阶段复现）。
-            exec(worktreePath, "git", "add", "-A");
+            exec(worktreePath, addAllCommand().toArray(new String[0]));
         }
         exec(worktreePath, "git", "commit", "-m", message, "--allow-empty");
         log.info("[GitExecutor] commit done");

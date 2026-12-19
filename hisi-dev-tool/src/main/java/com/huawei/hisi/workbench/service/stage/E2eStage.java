@@ -238,6 +238,9 @@ public class E2eStage implements StageHandler {
         String failure = "服务启动失败";
         boolean agentLaunched = false;
         int agentPort = 0;
+        List<Map<String, Object>> apiResults = List.of();
+        boolean apiOk = false;
+        boolean frontendOk = false;
         try {
             // 启动方式不再依赖「有没有 @SpringBootApplication」硬规则（多模块/非 Spring 项目会误判，2026-12-17 实测）：
             // 先让智能体按 skill 提示词自己决定启动方式并报告端口，失败再回落确定性启动，再失败才如实说明起不来
@@ -270,14 +273,13 @@ public class E2eStage implements StageHandler {
             steps.add("健康检查：" + health);
             ctx.log(steps.get(steps.size() - 1));
 
-            List<Map<String, Object>> apiResults = runApiCases(apiCasesAll, port, worktree, ctx);
+            apiResults = runApiCases(apiCasesAll, port, worktree, ctx);
             long apiPassed = apiResults.stream().filter(r -> Boolean.TRUE.equals(r.get("passed"))).count();
-            boolean apiOk = apiPassed == apiResults.size();
+            apiOk = apiPassed == apiResults.size();
             steps.add("API 用例：" + apiResults.size() + " 条，通过 " + apiPassed);
             output.put("apiResults", apiResults);
 
             Map<String, Object> frontend = runFrontendE2e(worktree, e2eCases, ctx);
-            boolean frontendOk;
             if (frontend == null) {
                 // 没跑就是没跑：Spec 定义了前端用例而项目没有 Playwright 套件时，不能算通过
                 frontendOk = e2eCases.isEmpty();
@@ -301,6 +303,18 @@ public class E2eStage implements StageHandler {
             steps.add("停止服务");
         }
 
+        // 基线对照：没通过的接口用例在修复前的服务上同样不成立的，是用例自身的问题，不算这次修复的账
+        if (!apiOk) {
+            int excused = judgeAgainstBaseline(ctx, worktree, apiCasesAll, apiResults, steps);
+            output.put("apiResults", apiResults);
+            if (excused > 0) {
+                apiOk = apiResults.stream().allMatch(r -> !Boolean.FALSE.equals(r.get("passed"))
+                        || Boolean.TRUE.equals(r.get("baselineFailed")));
+                allPassed = apiOk && frontendOk;
+                failure = describeFailures(counted(apiResults), frontendOk);
+            }
+        }
+
         output.put("steps", steps);
         output.put("passed", allPassed);
         if (!allPassed) {
@@ -311,8 +325,124 @@ public class E2eStage implements StageHandler {
             ctx.log("全链路 E2E 通过");
             return StageOutcome.done(output);
         }
-        ctx.log("E2E 未通过：" + failure);
+        ctx.log(failure);
         return StageOutcome.retry(output, failure);
+    }
+
+    // ──────────────────────────── 基线对照 ────────────────────────────
+
+    /**
+     * 基线对照：修复分支上没通过的接口用例，拿修复前（基线分支）的服务再跑一遍。
+     * 在基线上同样不成立的，是用例自身的问题（前置数据没准备、期望码与接口契约不符），不算这次修复的账。
+     * 2026-12-19 真机：Spec 写的用例假设「会议室 1 已存在」、期望 200（接口契约是 201），修复流被打回开发，
+     * 智能体为了过用例往服务里加了「启动时预置一间默认会议室」——任务范围外的行为被一条坏用例改掉了。
+     * 基线检不出、建不出、起不来时不下结论，未通过的用例照旧计入。返回被判「用例自身问题」的条数。
+     */
+    private int judgeAgainstBaseline(StageContext ctx, Path worktree, List<Map<String, Object>> apiCases,
+                                     List<Map<String, Object>> apiResults, List<String> steps) {
+        String baseline = ctx.item().getProjectPath();
+        String baseBranch = ctx.run().getBaseBranch();
+        if (isBlank(baseline) || isBlank(baseBranch) || !Files.isDirectory(Path.of(baseline))) {
+            return 0;
+        }
+        List<Integer> failing = new ArrayList<>();
+        for (int i = 0; i < apiResults.size(); i++) {
+            if (Boolean.FALSE.equals(apiResults.get(i).get("passed"))) {
+                failing.add(i);
+            }
+        }
+        if (failing.isEmpty()) {
+            return 0;
+        }
+        Path baselineDir = Path.of(baseline);
+        Path baselineWt = null;
+        String sessionId = "wb-e2e-" + ctx.run().getId() + "-baseline";
+        AtomicReference<TargetProcessInfo> infoRef = new AtomicReference<>();
+        AtomicReference<String> statusRef = new AtomicReference<>("LAUNCHING");
+        try {
+            baselineWt = Files.createTempDirectory(worktree.getParent(), "wb-baseline-");
+            CommandRunner.Result checkedOut = runner.run(baselineDir,
+                    List.of("git", "worktree", "add", "--detach", slash(baselineWt), baseBranch),
+                    ctx::log, 5, TimeUnit.MINUTES, null, null);
+            if (!checkedOut.ok()) {
+                steps.add("基线对照：没有做成（基线 " + baseBranch + " 检出失败），未通过用例照旧计入");
+                return 0;
+            }
+            if (!build(baselineWt, ctx).ok()) {
+                steps.add("基线对照：没有做成（基线构建失败），未通过用例照旧计入");
+                return 0;
+            }
+            String startFailure = startService(baselineWt, sessionId, infoRef, statusRef, ctx);
+            if (startFailure != null || infoRef.get() == null || healthCheck(infoRef.get().getTargetPort()) == null) {
+                steps.add("基线对照：没有做成（基线服务没有起来），未通过用例照旧计入");
+                return 0;
+            }
+            List<Map<String, Object>> failingCases = new ArrayList<>();
+            for (int i : failing) {
+                failingCases.add(apiCases.get(i));
+            }
+            List<Map<String, Object>> baselineResults =
+                    runApiCases(failingCases, infoRef.get().getTargetPort(), baselineWt, ctx);
+            int excused = markBaselineFailed(apiResults, failing, baselineResults);
+            steps.add(excused == 0
+                    ? "基线对照：未通过用例在修复前（" + baseBranch + "）都能通过，是这次修复引入的问题"
+                    : "基线对照：" + excused + " 条未通过用例在修复前（" + baseBranch + "）同样不成立——用例自身的问题"
+                            + "（前置数据没准备 / 期望码与接口契约不符），不计入本次修复的判定：" + baselineFailedNames(apiResults));
+            return excused;
+        } catch (Exception e) {
+            ctx.log("基线对照没有做成：" + e.getMessage());
+            steps.add("基线对照：没有做成（" + e.getMessage() + "），未通过用例照旧计入");
+            return 0;
+        } finally {
+            processManager.shutdown(sessionId);
+            if (baselineWt != null) {
+                runner.run(baselineDir, List.of("git", "worktree", "remove", "--force", slash(baselineWt)),
+                        ctx::log, 2, TimeUnit.MINUTES, null, null);
+                runner.run(baselineDir, List.of("git", "worktree", "prune"),
+                        ctx::log, 2, TimeUnit.MINUTES, null, null);
+            }
+        }
+    }
+
+    /**
+     * 两边都真的发了请求、失败后的状态码一样，才算「用例自身的问题」。修复新增的接口在基线上没有路由
+     * （基线结果是「路径不在接口映射中」，没有状态码），修复引入的新失败（基线 200、修复后 500）都不算。
+     */
+    static int markBaselineFailed(List<Map<String, Object>> apiResults, List<Integer> failing,
+                                  List<Map<String, Object>> baselineResults) {
+        int excused = 0;
+        for (int k = 0; k < failing.size() && k < baselineResults.size(); k++) {
+            Map<String, Object> fix = apiResults.get(failing.get(k));
+            Map<String, Object> base = baselineResults.get(k);
+            Object baseStatus = base.get("status");
+            if (baseStatus != null && Boolean.FALSE.equals(base.get("passed")) && baseStatus.equals(fix.get("status"))) {
+                fix.put("baselineFailed", true);
+                fix.put("baselineStatus", baseStatus);
+                excused++;
+            }
+        }
+        return excused;
+    }
+
+    /** 计入判定的用例结果（被基线对照判为用例自身问题的除外）。 */
+    static List<Map<String, Object>> counted(List<Map<String, Object>> apiResults) {
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (Map<String, Object> result : apiResults) {
+            if (!Boolean.TRUE.equals(result.get("baselineFailed"))) {
+                out.add(result);
+            }
+        }
+        return out;
+    }
+
+    static String baselineFailedNames(List<Map<String, Object>> apiResults) {
+        List<String> names = new ArrayList<>();
+        for (Map<String, Object> result : apiResults) {
+            if (Boolean.TRUE.equals(result.get("baselineFailed"))) {
+                names.add(result.get("name") + "（两边都是 " + result.get("status") + "）");
+            }
+        }
+        return String.join("、", names);
     }
 
     private StageHandler.StageOutcome retryAfter(StageContext ctx, Map<String, Object> output,
@@ -764,7 +894,8 @@ public class E2eStage implements StageHandler {
             - 先搞清楚项目的启动方式：读 pom.xml（注意多模块布局——启动模块可能在某一个子模块里）、
               build.gradle、package.json、manage.py、README 里的启动说明；不要假设一定有 @SpringBootApplication。
             - 选一条能后台运行的启动命令（例如 mvn spring-boot:run -pl <模块>、java -jar <jar>、
-              npm run dev、python manage.py runserver），把输出重定向到日志文件（例如 e2e-start.log）。
+              npm run dev、python manage.py runserver），把输出重定向到日志文件 .hisi-devtool/e2e-start.log
+              （项目根下的 .hisi-devtool 是平台自己的目录，交付时不会进分支；日志不要写在别的位置）。
             - 启动后轮询端口（netstat / 日志里的端口行 / 健康端点），确认服务真的在监听。
             - 不要执行 git 写操作；不要改任何源码文件；不要安装依赖，除非启动必需。
             - 最后一条消息只输出一个 JSON 对象（不要代码围栏、不要其它文字）：

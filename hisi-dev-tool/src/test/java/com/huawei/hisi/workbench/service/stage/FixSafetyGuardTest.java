@@ -189,6 +189,81 @@ class FixSafetyGuardTest {
     }
 
     @Test
+    void callerLabelSummarisesAChainInsteadOfDumpingTheMap() {
+        // 反查入口给的是整条链：锚点只留「入口键 ← 类.方法」，不把带方法体 / 路径的整张 Map 拍成文本
+        Map<Object, Object> chain = new LinkedHashMap<>();
+        chain.put(0, List.of(Map.of("className", "com.x.BookingController", "methodName", "create", "methodBody", "x".repeat(500))));
+        chain.put(1, List.of(Map.of("className", "com.x.BookingService", "methodName", "createBooking")));
+        Map<String, Object> affecting = new LinkedHashMap<>();
+        affecting.put("entryKey", "POST /api/bookings");
+        affecting.put("chain", chain);
+        assertEquals("POST /api/bookings ← com.x.BookingController#create ← com.x.BookingService#createBooking",
+                EvidenceStage.callerLabel(affecting));
+
+        // 经 JSON 往返后深度键会变成字符串
+        Map<Object, Object> stringKeys = new LinkedHashMap<>();
+        stringKeys.put("0", List.of(Map.of("className", "A", "methodName", "a")));
+        stringKeys.put("1", List.of(Map.of("className", "B", "methodName", "b")));
+        Map<String, Object> roundTripped = new LinkedHashMap<>();
+        roundTripped.put("entryKey", "GET /x");
+        roundTripped.put("chain", stringKeys);
+        assertEquals("GET /x ← A#a ← B#b", EvidenceStage.callerLabel(roundTripped));
+
+        // 同一层方法多时只带前几个
+        Map<Object, Object> wide = new LinkedHashMap<>();
+        wide.put(0, List.of(Map.of("className", "A", "methodName", "a"), Map.of("className", "B", "methodName", "b"),
+                Map.of("className", "C", "methodName", "c"), Map.of("className", "D", "methodName", "d")));
+        Map<String, Object> many = new LinkedHashMap<>();
+        many.put("entryKey", "GET /w");
+        many.put("chain", wide);
+        assertEquals("GET /w ← A#a / B#b / C#c …共 4 个", EvidenceStage.callerLabel(many));
+
+        assertEquals("com.x.A#m", EvidenceStage.callerLabel(Map.of("className", "com.x.A", "methodName", "m")));
+    }
+
+    @Test
+    void failingApiCasesThatAlsoFailOnTheBaselineAreNotHeldAgainstTheFix() {
+        // 2026-12-19 真机：Spec 的用例假设「会议室 1 已存在」、期望 200（契约是 201）。修复前后是同样的结果——
+        // 用例自身的问题，不能算到修复头上（算了就把智能体打回开发，它为了过用例往服务里加了「启动时预置默认会议室」）
+        List<Map<String, Object>> fix = new ArrayList<>();
+        fix.add(apiResult("参数非法 400", true, 400));
+        fix.add(apiResult("创建预订（假设会议室 1 已存在）", false, 404));
+        fix.add(apiResult("修复新增的接口", false, 500));
+        fix.add(apiResult("期望码写成 200", false, 201));
+        fix.add(apiResult("路径不存在", false, null));
+        fix.add(apiResult("基线能过、修复后挂", false, 500));
+        List<Map<String, Object>> baseline = List.of(
+                apiResult("创建预订", false, 404),       // 两边都 404：用例自身的问题
+                apiResult("修复新增的接口", false, null), // 基线没有这个路由（没有状态码）：不算
+                apiResult("期望码写成 200", false, 201),  // 两边都 201：用例自身的问题
+                apiResult("路径不存在", false, null),
+                apiResult("基线能过、修复后挂", true, 200)); // 修复引入的失败：必须算
+
+        int excused = E2eStage.markBaselineFailed(fix, List.of(1, 2, 3, 4, 5), baseline);
+
+        assertEquals(2, excused);
+        assertEquals(true, fix.get(1).get("baselineFailed"));
+        assertEquals(true, fix.get(3).get("baselineFailed"));
+        assertNull(fix.get(2).get("baselineFailed"));
+        assertNull(fix.get(4).get("baselineFailed"));
+        assertNull(fix.get(5).get("baselineFailed"));
+        assertEquals(List.of("参数非法 400", "修复新增的接口", "路径不存在", "基线能过、修复后挂"),
+                E2eStage.counted(fix).stream().map(r -> String.valueOf(r.get("name"))).toList());
+        assertEquals("创建预订（假设会议室 1 已存在）（两边都是 404）、期望码写成 200（两边都是 201）",
+                E2eStage.baselineFailedNames(fix));
+    }
+
+    private static Map<String, Object> apiResult(String name, boolean passed, Integer status) {
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("name", name);
+        result.put("passed", passed);
+        if (status != null) {
+            result.put("status", status);
+        }
+        return result;
+    }
+
+    @Test
     void ghostClassWhoseMethodsAreOnAnEntryPointCallChainFailsTheRun() throws IOException {
         Path project = temp.resolve("onchain");
         write(project, "src/main/java/com/x/Helper.java",
