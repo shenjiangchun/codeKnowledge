@@ -46,6 +46,9 @@ final class ArchSourceFindings {
     private final GraphFreshness graphFreshness;
     private final SourceArchitectureScanner.Result scan;
     private final GraphItemRefresher refresher;
+    /** 幽灵类里去掉的框架入口类：条数与举例（报告开头用） */
+    private int frameworkEntryGhosts;
+    private final List<String> frameworkEntryExamples = new ArrayList<>();
 
     private ArchSourceFindings(List<String> paths, GraphFreshness graphFreshness) {
         this.paths = paths;
@@ -188,6 +191,56 @@ final class ArchSourceFindings {
         return out;
     }
 
+    /**
+     * 幽灵类里去掉框架入口类：启动类（main）、标了 {@code @Configuration} / {@code @Aspect} / 各类 Listener 等回调注解的类。
+     * 它们由框架反射调用，调用图里本来就看不到调用方，不是死代码。2026-12-19 真机：Spring Boot 启动类被判成幽灵类，
+     * 自动修复流据此把启动类删了。源码扫描不适用时不过滤（如实保留图谱口径）；去掉了几个写进信封的
+     * {@code excludedFrameworkEntries}，报告开头也会说一声。
+     */
+    @SuppressWarnings("unchecked")
+    Map<String, Object> withoutFrameworkEntries(Map<String, Object> envelope) {
+        if (envelope == null || !scan.applicable()) {
+            return envelope;
+        }
+        List<Map<String, Object>> kept = new ArrayList<>();
+        List<String> removed = new ArrayList<>();
+        if (envelope.get("items") instanceof List<?> items) {
+            for (Object o : items) {
+                if (!(o instanceof Map<?, ?> m)) {
+                    continue;
+                }
+                String className = m.get("className") == null ? "" : String.valueOf(m.get("className")).trim();
+                String reason = scan.frameworkEntryReason(className);
+                if (reason == null) {
+                    kept.add((Map<String, Object>) m);
+                } else {
+                    removed.add(SourceArchitectureScanner.shortName(className) + "（" + reason + "）");
+                }
+            }
+        }
+        if (removed.isEmpty()) {
+            return envelope;
+        }
+        frameworkEntryGhosts += removed.size();
+        for (String example : removed) {
+            if (frameworkEntryExamples.size() < GraphFreshness.MAX_STALE_EXAMPLES) {
+                frameworkEntryExamples.add(example);
+            }
+        }
+        Map<String, Object> out = new LinkedHashMap<>(envelope);
+        out.put("items", kept);
+        Map<String, Object> excluded = new LinkedHashMap<>();
+        excluded.put("count", removed.size());
+        excluded.put("examples", List.copyOf(removed));
+        out.put("excludedFrameworkEntries", excluded);
+        return out;
+    }
+
+    /** 幽灵类里因为「框架入口」去掉的条数。 */
+    int frameworkEntryGhosts() {
+        return frameworkEntryGhosts;
+    }
+
     // ─────────────────────── 扣分 ───────────────────────
 
     /** 把三项登记成问题（每项有计数、有扣分）。扫描不适用时什么都不登记。 */
@@ -327,6 +380,10 @@ final class ArchSourceFindings {
             lines.add("图谱过期：已过滤 " + refresher.filtered() + " 条来自已不存在的类的条目（涉及 "
                     + refresher.missingClassCount() + " 个类，举例：" + String.join("、", refresher.examples())
                     + "），没有为它们扣分");
+        }
+        if (frameworkEntryGhosts > 0) {
+            lines.add("幽灵类：已排除 " + frameworkEntryGhosts + " 个框架入口类（启动类 / 框架回调，举例："
+                    + String.join("、", frameworkEntryExamples) + "），它们由框架调用，不算死代码");
         }
         if (scan.parseFailures() > 0) {
             lines.add("有 " + scan.parseFailures() + " 个文件解析不了（语法太新或文件损坏），它们的依赖没有计入");

@@ -2,7 +2,7 @@ package com.huawei.hisi.workbench.service.stage;
 
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.huawei.hisi.knowledgegraph.service.KnowledgeGraphQueries;
+import com.huawei.hisi.archdiagnosis.service.FrameworkEntries;
 import com.huawei.hisi.knowledgegraph.service.KnowledgeGraphQueries;
 import com.huawei.hisi.model.ApiResponse;
 import com.huawei.hisi.ram.model.AgentEvent;
@@ -16,20 +16,29 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Deque;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 /**
  * 阶段 1 · 代码实证：结合图谱把待办钉到具体代码上，产出带引用的证据包。
  *
  * <p>位置信息能解析出「类#方法」时查方法节点、上游调用方与入口点，再读本地源码取方法片段和
  * 该类的 HTTP 接口映射；查不到图谱时保留待办自带的证据，并明确标注置信度，不让流程在证据不足时装懂。
+ *
+ * <p>位置只有一个类名时（幽灵类、贫血数据类这类类级待办）同样读源码、查图谱、数全项目引用。
+ * 幽灵类待办在这里先核验前提：类是框架入口、或者项目里仍有引用，就不是幽灵类，修复流到此终止——
+ * 2026-12-19 真机，一条「幽灵类（isolated）」待办其实指向 Spring Boot 启动类，修复流把启动类删了还判了完成。
  */
 @Slf4j
 @Component
@@ -71,10 +80,60 @@ public class EvidenceStage implements StageHandler {
         } else if (className != null && methodName != null) {
             graphStatus = collectGraphEvidence(ctx, className, methodName, projectPaths, anchors);
         }
+        if (className == null && methodName == null) {
+            // 类级待办（幽灵类、贫血数据类、超大类…）的位置是类名而不是「类#方法」：以前这类待办不读源码，
+            // 证据包里只有「检测来源」和「健康分」两行，模型照样能据此提出「删除该类」
+            className = classLocationOf(item);
+        }
+        boolean classLevel = className != null && methodName == null;
+        Path classFile = classLevel ? sourceFileOf(item.getProjectPath(), className) : null;
+        String source = classFile != null ? readText(classFile)
+                : className == null || classLevel ? null : readSource(item.getProjectPath(), className);
+        if (classLevel) {
+            ClassGraph graph = collectClassGraphEvidence(ctx, className, projectPaths, anchors);
+            graphStatus = graph.status();
+            addAnchor(anchors, "source", classSummary(className, source, classFile));
+            String entryReason = FrameworkEntries.reasonOfSource(source);
+            if (entryReason != null) {
+                addAnchor(anchors, "framework_entry", className + " 是框架入口类（" + entryReason
+                        + "）：由框架启动或回调，调用图里看不到它的调用方，不是死代码");
+            }
+            if (isGhostClass(item)) {
+                References references = referencesInProject(item.getProjectPath(), className, classFile);
+                addAnchor(anchors, "references", references.describe(className));
+
+                // 幽灵类待办的前提核验（确定性门禁）：类是框架入口、方法挂着入口点、项目里仍有引用——占任何一条都不是幽灵类。
+                // 不能交给后面的方案阶段去判断：2026-12-19 真机，模型自己写了「无法确认是否真的无运行期使用」，
+                // 还是把「删除启动类」列成了 low 风险方案
+                String premise = entryReason != null
+                        ? className + " 是框架入口类（" + entryReason + "），由框架启动或回调，调用图里本来就看不到调用方，删除会让项目起不来或丢功能"
+                        : graph.entryLinked()
+                        ? className + " 的方法挂着入口点（HTTP / MQ / 定时任务等），由框架或外部请求调用，不是死代码"
+                        : !references.none()
+                        ? className + " 在项目主源码 / 配置里仍有 " + references.total() + " 处引用（" + references.first()
+                                + "）。调用图里零入度只说明没有方法调用边——常量引用、继承、配置里的类名都不产生调用边，删除会破坏引用它的代码"
+                        : null;
+                if (premise != null) {
+                    String reason = "待办不成立：" + premise + "。请忽略此待办或人工复核";
+                    if (entryReason != null || graph.entryLinked()) {
+                        reason += "；幽灵类规则已不再把框架入口类计入，重新诊断后不会再报";
+                    }
+                    output.put("className", className);
+                    output.put("methodName", null);
+                    output.put("graphStatus", graphStatus);
+                    output.put("anchors", numbered(anchors));
+                    output.put("premise", "false");
+                    output.put("premiseReason", reason);
+                    output.put("confidence", confidenceOf(graphStatus, anchors.size()));
+                    ctx.publish("evidence", output);
+                    ctx.log(reason);
+                    return StageOutcome.failed(reason);
+                }
+            }
+        }
 
         // 本地源码：目标方法的源码片段 + 该类的真实 HTTP 接口映射（Spec 里的 api 用例以此为准，不靠模型猜路径）
         if (className != null) {
-            String source = readSource(item.getProjectPath(), className);
             if (source != null) {
                 List<String> mappings = HttpMappingScanner.scanFile(source);
                 if (mappings.isEmpty()) {
@@ -106,11 +165,12 @@ public class EvidenceStage implements StageHandler {
                 ctx.log("未在本地找到 " + className + " 的源码文件");
             }
         }
-        // 架构类待办没有单一入口类：给出项目全部接口映射（截断），供 Spec 挑选回归用的 api 用例。
+        // 架构类待办没有单一入口类（或者类源码没找到）：给出项目全部接口映射（截断），供 Spec 挑选回归用的 api 用例。
         // 2026-12-17 真机：arch_rule 来源（控制器直接依赖仓库/超大类等规则发现）同样没有类#方法位置——
         // 此前只给 arch_ai 补接口清单，arch_rule 的 Spec 合法地只写 unit 用例，E2E 却按双空判失败（互相矛盾）
-        if (className == null && (WorkbenchItem.SOURCE_ARCH_AI.equals(item.getSource())
-                || WorkbenchItem.SOURCE_ARCH_RULE.equals(item.getSource()))) {
+        if (!output.containsKey("httpMappings")
+                && (WorkbenchItem.SOURCE_ARCH_AI.equals(item.getSource())
+                    || WorkbenchItem.SOURCE_ARCH_RULE.equals(item.getSource()))) {
             List<String> all = HttpMappingScanner.scan(Path.of(item.getProjectPath()));
             if (!all.isEmpty()) {
                 output.put("httpMappings", new ArrayList<>(all.subList(0, Math.min(all.size(), 40))));
@@ -124,18 +184,10 @@ public class EvidenceStage implements StageHandler {
         if (anchors.isEmpty()) {
             addAnchor(anchors, "item", "待办未携带证据，位置：" + item.getLocation());
         }
-        // 锚点编号最后统一分配：保证唯一且连续（报告自带的证据行里还有它自己的 [E1] 标签，不要混用）
-        for (int i = 0; i < anchors.size(); i++) {
-            Map<String, Object> numbered = new LinkedHashMap<>();
-            numbered.put("id", "E" + (i + 1));
-            numbered.putAll(anchors.get(i));
-            anchors.set(i, numbered);
-        }
-
         output.put("className", className);
         output.put("methodName", methodName);
         output.put("graphStatus", graphStatus);
-        output.put("anchors", anchors);
+        output.put("anchors", numbered(anchors));
         String confidence = confidenceOf(graphStatus, anchors.size());
         output.put("confidence", confidence);
 
@@ -150,6 +202,256 @@ public class EvidenceStage implements StageHandler {
 
     private static void addAnchor(List<Map<String, Object>> anchors, String source, String text) {
         anchors.add(Map.of("source", source, "text", text));
+    }
+
+    /** 锚点编号最后统一分配：保证唯一且连续（报告自带的证据行里还有它自己的 [E1] 标签，不要混用）。 */
+    private static List<Map<String, Object>> numbered(List<Map<String, Object>> anchors) {
+        List<Map<String, Object>> out = new ArrayList<>(anchors.size());
+        for (int i = 0; i < anchors.size(); i++) {
+            Map<String, Object> numbered = new LinkedHashMap<>();
+            numbered.put("id", "E" + (i + 1));
+            numbered.putAll(anchors.get(i));
+            out.add(numbered);
+        }
+        return out;
+    }
+
+    // ──────────────────────────── 类级待办 ────────────────────────────
+
+    private static final Pattern CLASS_NAME = Pattern.compile("[A-Za-z_]\\w*(?:\\.[A-Za-z_]\\w*)*");
+
+    /** 规则产出的幽灵类待办（标题形如「幽灵类：com.x.Foo（isolated）」）。 */
+    static boolean isGhostClass(WorkbenchItem item) {
+        return item != null && item.getTitle() != null && item.getTitle().trim().startsWith("幽灵类");
+    }
+
+    /**
+     * 类级待办的位置是不是一个能找到源码的类：全限定名按路径找，简单名按文件名找。
+     * 找不到源码的一律不当成类——架构规则待办在类名缺失时位置是维度名（class / method），
+     * 深度分析的待办位置可能是包名或一段描述。
+     */
+    private String classLocationOf(WorkbenchItem item) {
+        String location = item.getLocation() == null ? "" : item.getLocation().trim();
+        if (location.isEmpty() || !CLASS_NAME.matcher(location).matches()) {
+            return null;
+        }
+        String resolved = resolveClassName(item.getProjectPath(), location, item.getEvidenceJson());
+        return resolved != null && sourceFileOf(item.getProjectPath(), resolved) != null ? resolved : null;
+    }
+
+    /** 类级证据（图谱）：这个类在图谱里的方法、各方法的上游调用方与可达入口。 */
+    private record ClassGraph(String status, boolean entryLinked) {
+    }
+
+    private ClassGraph collectClassGraphEvidence(StageContext ctx, String className, List<String> projectPaths,
+                                                 List<Map<String, Object>> anchors) {
+        String status = "not_found";
+        boolean entryLinked = false;
+        List<String> methods = new ArrayList<>();
+        try {
+            ApiResponse<List<Map<String, Object>>> rows =
+                    knowledgeGraphController.getMethodsByClass(className, null, projectPaths);
+            if (rows.isSuccess() && rows.getData() != null) {
+                for (Map<String, Object> row : rows.getData()) {
+                    methods.add(String.valueOf(row.getOrDefault("methodName", "?")));
+                }
+            }
+        } catch (Exception e) {
+            ctx.log("类的方法检索失败：" + e.getMessage());
+        }
+        if (methods.isEmpty()) {
+            addAnchor(anchors, "graph_class", "图谱里没有 " + className + " 的方法节点");
+        } else {
+            status = "found";
+            addAnchor(anchors, "graph_class", "图谱里 " + className + " 有 " + methods.size() + " 个方法："
+                    + String.join("、", methods));
+        }
+        int shown = 0;
+        for (String method : methods) {
+            if (shown++ >= MAX_CLASS_METHODS) {
+                break;
+            }
+            try {
+                ApiResponse<Map<String, Object>> entries =
+                        knowledgeGraphController.getRootEntries(className, method, null, projectPaths);
+                if (entries.isSuccess() && entries.getData() != null && !entries.getData().isEmpty()) {
+                    entryLinked = true;
+                    addAnchor(anchors, "entry", "可达入口（" + method + "）：" + entries.getData().keySet());
+                }
+            } catch (Exception e) {
+                ctx.log("入口检索失败：" + e.getMessage());
+            }
+            try {
+                ApiResponse<List<Map<String, Object>>> callers =
+                        knowledgeGraphController.getCallChainsAffecting(className, method, null, projectPaths);
+                if (callers.isSuccess() && callers.getData() != null) {
+                    int count = Math.min(callers.getData().size(), 3);
+                    for (int i = 0; i < count; i++) {
+                        addAnchor(anchors, "caller", "上游调用方（" + method + "）：" + callerLabel(callers.getData().get(i)));
+                    }
+                }
+            } catch (Exception e) {
+                ctx.log("调用链检索失败：" + e.getMessage());
+            }
+        }
+        return new ClassGraph(status, entryLinked);
+    }
+
+    /** 一个类的方法逐个查入口与调用方，最多查这么多（幽灵类嫌疑本来就只有零星几个方法）。 */
+    private static final int MAX_CLASS_METHODS = 8;
+
+    private static final Pattern METHOD_LINE = Pattern.compile(
+            "^\\s*(?:(?:public|protected|private|static|final|abstract|synchronized|native|default)\\s+)+[\\w.<>\\[\\],? ]+\\s+\\w+\\s*\\(");
+
+    /** 类摘要：源码文件、类声明（连同类上的注解）、各方法签名。给模型看的摘要，不是完整源码。 */
+    static String classSummary(String className, String source, Path file) {
+        String simple = simpleName(className);
+        String[] lines = source.replace("\r\n", "\n").split("\n");
+        StringBuilder out = new StringBuilder("类 ").append(className).append("（源码文件 ")
+                .append(file.toString().replace('\\', '/')).append("，共 ").append(lines.length).append(" 行）\n");
+        int declaration = -1;
+        for (int i = 0; i < lines.length; i++) {
+            String trimmed = lines[i].trim();
+            if (!trimmed.startsWith("//") && !trimmed.startsWith("*")
+                    && Pattern.compile("\\b(class|interface|enum|record|@interface)\\s+" + Pattern.quote(simple) + "\\b")
+                            .matcher(lines[i]).find()) {
+                declaration = i;
+                break;
+            }
+        }
+        if (declaration >= 0) {
+            int from = declaration;
+            while (from > 0 && lines[from - 1].trim().startsWith("@")) {
+                from--;
+            }
+            for (int i = from; i <= declaration; i++) {
+                out.append("  ").append(i + 1).append(" | ").append(lines[i].trim()).append('\n');
+            }
+        }
+        List<String> signatures = new ArrayList<>();
+        for (String line : lines) {
+            String trimmed = line.trim();
+            if (!trimmed.startsWith("//") && !trimmed.startsWith("*") && METHOD_LINE.matcher(line).find()) {
+                signatures.add(trimmed);
+            }
+        }
+        out.append("方法（").append(signatures.size()).append("）：")
+                .append(signatures.isEmpty() ? "无" : String.join("；", signatures));
+        return limit(out.toString(), 2400);
+    }
+
+    /** 全限定名的最后一段（嵌套类 {@code Outer$Inner} 取 {@code Inner}）。 */
+    static String simpleName(String className) {
+        int cut = Math.max(className.lastIndexOf('.'), className.lastIndexOf('$'));
+        return cut >= 0 ? className.substring(cut + 1) : className;
+    }
+
+    /** 项目里其它文件对这个类的引用：总处数与举例（{@code 相对路径:行号}）。 */
+    record References(int total, List<String> examples) {
+        boolean none() {
+            return total == 0;
+        }
+
+        String first() {
+            return examples.isEmpty() ? "" : examples.get(0);
+        }
+
+        String describe(String className) {
+            if (total == 0) {
+                return "项目主源码 / 配置里没有其它文件引用 " + simpleName(className)
+                        + "（*.java / *.kt / *.xml / *.yml / *.properties 整词匹配；测试源码与文档未计入）";
+            }
+            return "项目主源码 / 配置里引用 " + simpleName(className) + " 的位置共 " + total + " 处"
+                    + (total > examples.size() ? "，举例" : "") + "：" + String.join("，", examples);
+        }
+    }
+
+    /** 数引用时不进 的目录（构建产物、依赖、版本库；点开头的目录一律不进）。 */
+    private static final Set<String> SKIPPED_DIRS = Set.of("target", "build", "node_modules", "out", "dist", "bin");
+    /** 数引用时算数的文件：主源码与可能写类名的配置文件。 */
+    private static final Set<String> REFERENCE_FILES = Set.of(
+            "java", "kt", "groovy", "xml", "yml", "yaml", "properties");
+    private static final int MAX_REFERENCE_FILES = 20000;
+
+    /**
+     * 项目里除了这个类自己的文件，还有哪些主源码 / 配置文件提到它的简单类名（整词匹配）。
+     * 不读测试源码：死类连着死测试一起删是合理的；文档里提到不算引用。同名类会算进来——宁可多算，不能漏。
+     */
+    static References referencesInProject(String projectRoot, String className, Path ownFile) {
+        if (projectRoot == null || className == null) {
+            return new References(0, List.of());
+        }
+        Path root = Path.of(projectRoot);
+        if (!Files.isDirectory(root)) {
+            return new References(0, List.of());
+        }
+        Pattern word = Pattern.compile("\\b" + Pattern.quote(simpleName(className)) + "\\b");
+        Path own = ownFile == null ? null : ownFile.toAbsolutePath().normalize();
+        int total = 0;
+        List<String> examples = new ArrayList<>();
+        Deque<Path> queue = new ArrayDeque<>();
+        queue.add(root);
+        int scanned = 0;
+        while (!queue.isEmpty() && scanned < MAX_REFERENCE_FILES) {
+            Path dir = queue.poll();
+            List<Path> children;
+            try (Stream<Path> listed = Files.list(dir)) {
+                children = listed.toList();
+            } catch (IOException e) {
+                continue;
+            }
+            for (Path child : children) {
+                String name = child.getFileName().toString();
+                if (Files.isDirectory(child)) {
+                    Path parent = child.getParent();
+                    boolean sourceSet = parent != null && "src".equals(String.valueOf(parent.getFileName()));
+                    if (!name.startsWith(".") && !SKIPPED_DIRS.contains(name)
+                            && !(sourceSet && (name.equals("test") || name.equals("tests")))) {
+                        queue.add(child);
+                    }
+                    continue;
+                }
+                int dot = name.lastIndexOf('.');
+                if (dot < 0 || !REFERENCE_FILES.contains(name.substring(dot + 1).toLowerCase(java.util.Locale.ROOT))) {
+                    continue;
+                }
+                Path normalized = child.toAbsolutePath().normalize();
+                if (normalized.equals(own)) {
+                    continue;
+                }
+                scanned++;
+                String text;
+                try {
+                    if (Files.size(normalized) > 4L * 1024 * 1024) {
+                        continue;
+                    }
+                    text = new String(Files.readAllBytes(normalized), StandardCharsets.UTF_8);
+                } catch (IOException | RuntimeException e) {
+                    continue;
+                }
+                String[] lines = text.split("\n", -1);
+                for (int i = 0; i < lines.length; i++) {
+                    if (!word.matcher(lines[i]).find()) {
+                        continue;
+                    }
+                    total++;
+                    if (examples.size() < MAX_REFERENCE_EXAMPLES) {
+                        examples.add(root.relativize(normalized).toString().replace('\\', '/') + ":" + (i + 1));
+                    }
+                }
+            }
+        }
+        return new References(total, examples);
+    }
+
+    private static final int MAX_REFERENCE_EXAMPLES = 8;
+
+    private static String readText(Path file) {
+        try {
+            return Files.readString(file, StandardCharsets.UTF_8);
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     private static final String ARCH_EVIDENCE_PREFIX = "架构证据：";
@@ -352,9 +654,10 @@ public class EvidenceStage implements StageHandler {
         return roots;
     }
 
-    /** 按全限定名在项目根或一层子模块的 src/main/java 下找源码文件。 */
-    static String readSource(String projectRoot, String className) {
-        Path relative = Path.of("src", "main", "java", className.replace('.', '/') + ".java");
+    /** 按全限定名在项目根或一层子模块的 src/main/java 下找源码文件；嵌套类（Outer$Inner）在外层类自己的文件里。 */
+    static Path sourceFileOf(String projectRoot, String className) {
+        String outer = className.contains("$") ? className.substring(0, className.indexOf('$')) : className;
+        Path relative = Path.of("src", "main", "java", outer.replace('.', '/') + ".java");
         Path root = Path.of(projectRoot);
         List<Path> candidates = new ArrayList<>();
         candidates.add(root.resolve(relative));
@@ -365,14 +668,15 @@ public class EvidenceStage implements StageHandler {
         }
         for (Path candidate : candidates) {
             if (Files.isRegularFile(candidate)) {
-                try {
-                    return Files.readString(candidate, StandardCharsets.UTF_8);
-                } catch (Exception ignored) {
-                    return null;
-                }
+                return candidate;
             }
         }
         return null;
+    }
+
+    static String readSource(String projectRoot, String className) {
+        Path file = sourceFileOf(projectRoot, className);
+        return file == null ? null : readText(file);
     }
 
     /** 取一个方法的源码：从方法签名前 3 行（带注解）到方法体结束，最多 60 行、2400 字符。 */

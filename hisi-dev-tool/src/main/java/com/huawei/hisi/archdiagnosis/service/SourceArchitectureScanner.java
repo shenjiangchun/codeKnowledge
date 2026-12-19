@@ -148,13 +148,16 @@ public final class SourceArchitectureScanner {
         private final Map<String, List<String>> bySimple;
         /** 解析不了、只按文件名登记的类（简单名） */
         private final Set<String> placeholders;
+        /** 框架入口（启动类 / 框架按注解回调的类）的全限定名 → 原因；嵌套类带 {@code $}，各自单独记。 */
+        private final Map<String, String> frameworkEntries;
 
         Result(boolean applicable, int scannedFiles, int parseFailures, int kotlinFilesSkipped,
                List<ClassInfo> classes, List<LayerViolation> layerViolations, int controllerCount,
                int violatingControllerCount, Map<String, Integer> violationsByKind, List<OversizedClass> oversizedClasses,
                List<Cycle> packageCycles, boolean packageCyclesTruncated,
                List<Cycle> classCycles, boolean classCyclesTruncated, Map<String, Integer> packages,
-               Map<String, ClassInfo> byFqn, Map<String, List<String>> bySimple, Set<String> placeholders) {
+               Map<String, ClassInfo> byFqn, Map<String, List<String>> bySimple, Set<String> placeholders,
+               Map<String, String> frameworkEntries) {
             this.applicable = applicable;
             this.scannedFiles = scannedFiles;
             this.parseFailures = parseFailures;
@@ -173,6 +176,7 @@ public final class SourceArchitectureScanner {
             this.byFqn = byFqn;
             this.bySimple = bySimple;
             this.placeholders = placeholders;
+            this.frameworkEntries = frameworkEntries;
         }
 
         /** 扫描适不适用：一个 Java 主源码都没解析到（目录不可读、不是 Java 仓库）时为 false。 */
@@ -264,6 +268,30 @@ public final class SourceArchitectureScanner {
             return info == null ? null : info.packageName();
         }
 
+        /**
+         * 这个类是不是框架入口（启动类 / 框架按注解回调的类）：是的话返回原因（{@code main 方法}、{@code 类上标了 @Configuration} …），
+         * 不是或对不上时返回 null。图谱里嵌套类写成 {@code Outer$Inner}，这里登记的是 {@code Outer.Inner}；
+         * 只有简单名的条目要同名类唯一才判得了。
+         */
+        public String frameworkEntryReason(String className) {
+            if (className == null || className.isBlank()) {
+                return null;
+            }
+            String name = className.strip();
+            if (name.indexOf('.') >= 0) {
+                // 带包名的全限定名：图谱里嵌套类写成 Outer$Inner，这里登记的是 Outer.Inner
+                return frameworkEntries.get(name.replace('$', '.'));
+            }
+            int dollar = name.indexOf('$');
+            if (dollar < 0) {
+                List<String> cands = bySimple.get(name);
+                return cands != null && cands.size() == 1 ? frameworkEntries.get(cands.get(0)) : null;
+            }
+            List<String> cands = bySimple.get(name.substring(0, dollar));
+            return cands != null && cands.size() == 1
+                    ? frameworkEntries.get(cands.get(0) + name.substring(dollar).replace('$', '.')) : null;
+        }
+
         private enum Locate { PRESENT, AMBIGUOUS, MISSING }
 
         private Locate locate(String className) {
@@ -328,7 +356,7 @@ public final class SourceArchitectureScanner {
         }
         if (javaFiles.isEmpty()) {
             return new Result(false, 0, 0, kotlin, List.of(), List.of(), 0, 0, Map.of(), List.of(),
-                    List.of(), false, List.of(), false, Map.of(), Map.of(), Map.of(), Set.of());
+                    List.of(), false, List.of(), false, Map.of(), Map.of(), Map.of(), Set.of(), Map.of());
         }
         JavaParser parser = new JavaParser(new ParserConfiguration()
                 .setLanguageLevel(ParserConfiguration.LanguageLevel.BLEEDING_EDGE));
@@ -437,6 +465,8 @@ public final class SourceArchitectureScanner {
         final Map<String, Map<String, List<Ref>>> controllerRefs = new LinkedHashMap<>();
         /** 解析不了、只按文件名登记的类（简单名） */
         final Set<String> placeholders = new HashSet<>();
+        /** 框架入口的全限定名 → 原因（见 {@link FrameworkEntries}）：幽灵类规则据此排除 */
+        final Map<String, String> frameworkEntries = new LinkedHashMap<>();
 
         void registerPlaceholder(String file, long lines) {
             String name = file.substring(file.lastIndexOf('/') + 1).replaceFirst("\\.java$", "");
@@ -450,15 +480,26 @@ public final class SourceArchitectureScanner {
             }
         }
 
+        /** 框架入口（启动类 / 框架按注解回调的类）登记一条；不是入口的类不记。嵌套类的名字按 {@code Outer.Inner}。 */
+        private void noteFrameworkEntry(String fqn, TypeDeclaration<?> type) {
+            String reason = FrameworkEntries.reasonOf(type);
+            if (reason != null) {
+                frameworkEntries.put(fqn, reason);
+            }
+        }
+
         void register(ClassInfo info, TypeDeclaration<?> type, CompilationUnit cu, String pkg) {
             byFqn.put(info.className(), info);
             bySimple.computeIfAbsent(type.getNameAsString(), k -> new ArrayList<>()).add(info.className());
             allTypes.add(info.className());
+            noteFrameworkEntry(info.className(), type);
             for (TypeDeclaration<?> nested : type.findAll(TypeDeclaration.class)) {
                 if (nested == type) {
                     continue;
                 }
-                allTypes.add(nestedName(pkg, nested));
+                String nestedFqn = nestedName(pkg, nested);
+                allTypes.add(nestedFqn);
+                noteFrameworkEntry(nestedFqn, nested);
             }
 
             Map<String, String> imports = new HashMap<>();
@@ -639,7 +680,8 @@ public final class SourceArchitectureScanner {
                     List.copyOf(oversized),
                     List.copyOf(packageCycles.subList(0, Math.min(packageCycles.size(), MAX_CYCLES))), packageTruncated,
                     List.copyOf(classCycles.subList(0, Math.min(classCycles.size(), MAX_CYCLES))), classTruncated,
-                    Collections.unmodifiableMap(packages), sortedFqn, sortedSimple, Set.copyOf(placeholders));
+                    Collections.unmodifiableMap(packages), sortedFqn, sortedSimple, Set.copyOf(placeholders),
+                    Map.copyOf(frameworkEntries));
         }
 
         private static String packageKey(String pkg) {

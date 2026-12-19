@@ -6,6 +6,8 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
+import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -32,6 +34,18 @@ public class TestsStage implements StageHandler {
      */
     @Value("${workbench.fix.e2e.isolate-home:true}")
     private boolean isolateHome = true;
+
+    /**
+     * 回归要不要跑项目全量测试：{@code auto}（默认，构建根下的测试类不超过 {@link #fullSuiteMaxClasses} 就跑全量）/
+     * {@code always} / {@code never}。只跑 Spec 点名的新测试类不够：2026-12-19 真机，修复把一条现有的
+     * {@code @SpringBootTest} 契约测试降级成了 standalone，回归只跑了新写的「断言启动类已删除」的测试，照样通过。
+     */
+    @Value("${workbench.fix.tests.full-suite:auto}")
+    private String fullSuite = "auto";
+
+    /** {@code auto} 模式下跑全量的测试类数上限（全量太慢的大项目退回「Spec 用例 + 改动涉及的现有测试」）。 */
+    @Value("${workbench.fix.tests.full-suite-max-classes:100}")
+    private int fullSuiteMaxClasses = 100;
 
     @Override
     public String key() {
@@ -73,22 +87,44 @@ public class TestsStage implements StageHandler {
                     missingClasses.add(className);
                 }
             }
+            // 修复动过的现有测试类也要跑：它们被改坏了（断言被削弱、依赖被删）光跑新测试类看不出来
+            List<Path> touchedTests = new ArrayList<>();
+            for (String file : DevelopStage.modifiedExistingFiles(worktree)) {
+                Path resolved = worktree.resolve(file);
+                if (file.endsWith(".java") && isTestSource(file) && Files.isRegularFile(resolved)
+                        && !testFiles.contains(resolved)) {
+                    touchedTests.add(resolved);
+                }
+            }
+            List<Path> runFiles = new ArrayList<>(testFiles);
+            runFiles.addAll(touchedTests);
+            boolean located = !classes.isEmpty() && testFiles.size() == classes.size();
+            boolean runWholeSuite = runFullSuite(mavenBuildRoot);
             List<String> command = new ArrayList<>(CommandRunner.mavenCommand(worktree, mavenBuildRoot));
             command.add("-q");
             command.add("test");
             String module = null;
             String described;
-            if (!classes.isEmpty() && testFiles.size() == classes.size()) {
-                module = mavenModuleOf(worktree, mavenBuildRoot, testFiles);
+            if (runWholeSuite) {
+                described = CommandRunner.mavenCommandText(worktree, mavenBuildRoot) + " -q test（全量：构建根下 "
+                        + countTestClasses(mavenBuildRoot) + " 个测试类" + (located ? "" : "；Spec 用例的测试类未能全部定位："
+                        + testFiles.size() + "/" + classes.size()) + "）";
+            } else if (located) {
+                module = mavenModuleOf(worktree, mavenBuildRoot, runFiles);
                 if (module != null && !module.isBlank()) {
                     command.add("-pl");
                     command.add(module);
                 }
                 // 跑整个测试类：方法名以 Spec 为准未必和生成的一致，类级通过/失败足够判定
-                command.add("-Dtest=" + String.join(",", simpleNames(classes)));
+                List<String> names = new ArrayList<>(simpleNames(classes));
+                for (Path touched : touchedTests) {
+                    names.add(touched.getFileName().toString().replaceFirst("\\.java$", ""));
+                }
+                command.add("-Dtest=" + String.join(",", names));
                 command.add("-Dsurefire.failIfNoSpecifiedTests=false");
-                described = CommandRunner.mavenCommandText(worktree, mavenBuildRoot) + " -q test -Dtest=" + String.join(",", simpleNames(classes))
-                        + (module == null ? "" : " -pl " + module);
+                described = CommandRunner.mavenCommandText(worktree, mavenBuildRoot) + " -q test -Dtest=" + String.join(",", names)
+                        + (module == null ? "" : " -pl " + module)
+                        + (touchedTests.isEmpty() ? "" : "（含修复改动过的 " + touchedTests.size() + " 个现有测试类）");
             } else {
                 described = CommandRunner.mavenCommandText(worktree, mavenBuildRoot) + " -q test（用例的测试类未能全部定位："
                         + testFiles.size() + "/" + classes.size() + "，跑全量）";
@@ -115,6 +151,9 @@ public class TestsStage implements StageHandler {
             output.put("runner", "maven");
             output.put("command", described);
             output.put("testClasses", Map.of("ran", testFiles.size(), "missing", missingClasses));
+            output.put("touchedTestClasses", touchedTests.stream()
+                    .map(p -> p.getFileName().toString().replaceFirst("\\.java$", "")).toList());
+            output.put("fullSuite", runWholeSuite);
             output.put("surefire", surefire);
             output.put("exitCode", result.exitCode());
             output.put("timedOut", result.timedOut());
@@ -129,12 +168,19 @@ public class TestsStage implements StageHandler {
             }
             ctx.log("用例 " + tests + "，失败 " + failures + "，错误 " + errors + "，退出码 " + result.exitCode());
         } else if (CommandRunner.isPythonProject(worktree)) {
-            List<String> targets = cases.stream()
+            List<String> targets = new ArrayList<>(cases.stream()
                     .map(c -> String.valueOf(c.getOrDefault("target", "")))
                     .map(TestsStage::classNameOf)
                     .filter(t -> !t.isBlank())
                     .distinct()
-                    .toList();
+                    .toList());
+            // 修复动过的现有测试文件一并跑（同 Maven 分支）
+            for (String file : DevelopStage.modifiedExistingFiles(worktree)) {
+                if ((file.endsWith("_test.py") || file.contains("/test_") || file.startsWith("test_"))
+                        && !targets.contains(file)) {
+                    targets.add(file);
+                }
+            }
             List<String> command = new ArrayList<>(List.of("python", "-m", "pytest", "-q"));
             command.addAll(targets);
             CommandRunner.Result result = runner.run(worktree, command, ctx::log, 20, TimeUnit.MINUTES, null, null);
@@ -173,6 +219,39 @@ public class TestsStage implements StageHandler {
             text = text.substring(0, method);
         }
         return text.replace('/', '.').replace("\\", ".");
+    }
+
+    /** 测试源码文件：Maven / Gradle 的 test 源集，或者按惯例命名的测试类（{@code *Test.java} / {@code *Tests.java}）。 */
+    static boolean isTestSource(String path) {
+        if (path.contains("/src/test/") || path.contains("/src/tests/")
+                || path.startsWith("src/test/") || path.startsWith("src/tests/")) {
+            return true;
+        }
+        return path.endsWith("Test.java") || path.endsWith("Tests.java");
+    }
+
+    /** 按配置决定回归是否跑全量（见 {@link #fullSuite}）。 */
+    private boolean runFullSuite(Path buildRoot) {
+        return switch (fullSuite.trim().toLowerCase(java.util.Locale.ROOT)) {
+            case "always" -> true;
+            case "never" -> false;
+            default -> countTestClasses(buildRoot) <= fullSuiteMaxClasses;
+        };
+    }
+
+    /** 一个目录下的测试类个数（不进构建产物和依赖目录）；目录不可读时按 0 个算。 */
+    static int countTestClasses(Path root) {
+        if (root == null || !Files.isDirectory(root)) {
+            return 0;
+        }
+        try (var walk = Files.walk(root, 12)) {
+            return (int) walk.filter(Files::isRegularFile)
+                    .filter(p -> !DevelopStage.isBuildOutput(root.relativize(p).toString().replace('\\', '/')))
+                    .filter(p -> isTestSource("/" + root.relativize(p).toString().replace('\\', '/')))
+                    .count();
+        } catch (IOException e) {
+            return 0;
+        }
     }
 
     /** Spec 里指定类型的用例；字段缺失或类型不符的条目不算。 */

@@ -176,7 +176,7 @@ class ArchDiagnosisReportServiceSourceTest {
                 methodItem("com.x.web.OrderController", "find", 60))))));
         when(smellDetector.ghostClasses(anyList())).thenReturn(new LinkedHashMap<>(Map.of("items", new ArrayList<>(List.of(
                 ghost("com.x.web.GoneController"),
-                ghost("com.x.web.OrderController"))))));
+                ghost("com.x.service.OrderService"))))));
 
         Map<String, Object> report = service().generate(List.of(repo), "java", false);
 
@@ -190,9 +190,10 @@ class ArchDiagnosisReportServiceSourceTest {
         @SuppressWarnings("unchecked")
         List<Map<String, Object>> ghosts = (List<Map<String, Object>>)
                 ((Map<String, Object>) chapter(report, "class").get("ghostClasses")).get("items");
-        assertThat(ghosts).extracting(h -> h.get("className")).containsExactly("com.x.web.OrderController");
+        // 幽灵类这条用普通类：控制器是框架入口，会被源码这层去掉（见下一个用例）
+        assertThat(ghosts).extracting(h -> h.get("className")).containsExactly("com.x.service.OrderService");
         // 图谱没给包名：从源码的 package 声明补上
-        assertThat(ghosts.get(0).get("packageName")).isEqualTo("com.x.web");
+        assertThat(ghosts.get(0).get("packageName")).isEqualTo("com.x.service");
 
         assertThat(issues(report)).noneMatch(i -> String.valueOf(i.get("source")).contains("GoneController"));
         assertThat(issues(report)).anyMatch(i -> "method-hotspot".equals(i.get("sourceLevel"))
@@ -207,6 +208,25 @@ class ArchDiagnosisReportServiceSourceTest {
         // method 维度只剩保留下来的那一条：超长方法 MEDIUM（-5）+ LOW 热点（-2）；总分 100 - (25 + 5 + 7)。
         // 过期的那条要是没过滤掉，这里会再多扣 7 分
         assertThat(report.get("healthScore")).isEqualTo(63);
+    }
+
+    @Test
+    @DisplayName("幽灵类：控制器这类框架入口不算——图谱硬报上来也在源码这层去掉，不扣分，报告开头说明")
+    void ghostClassesThatAreFrameworkEntriesAreDropped() {
+        stubEmptyGraph();
+        when(smellDetector.ghostClasses(anyList())).thenReturn(new LinkedHashMap<>(Map.of("items", new ArrayList<>(List.of(
+                ghost("com.x.web.OrderController"),
+                ghost("com.x.web.AnnotatedEndpoint"))))));
+
+        Map<String, Object> report = service().generate(List.of(repo), "java", false);
+
+        @SuppressWarnings("unchecked")
+        Map<String, Object> ghosts = (Map<String, Object>) chapter(report, "class").get("ghostClasses");
+        assertThat((List<?>) ghosts.get("items")).isEmpty();
+        assertThat(((Map<String, Object>) ghosts.get("excludedFrameworkEntries")).get("count")).isEqualTo(2);
+        assertThat(issues(report)).noneMatch(i -> "ghost-class".equals(i.get("sourceLevel")));
+        List<?> header = (List<?>) report.get("reportHeader");
+        assertThat(header.stream().map(String::valueOf).toList()).anyMatch(line -> line.startsWith("幽灵类：已排除 2 个框架入口类"));
     }
 
     @Test

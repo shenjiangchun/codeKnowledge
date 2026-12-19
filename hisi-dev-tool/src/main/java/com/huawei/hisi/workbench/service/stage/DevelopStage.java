@@ -217,6 +217,10 @@ public class DevelopStage implements StageHandler {
             - 按任务清单逐项实现；改动尽量小，只改实现任务必需的部分，不重写无关代码。
             - Spec 的测试用例是验收标准：把它们落成自动化用例。不要为了用例通过去削弱断言——要修的是实现代码；
               测试类自身有问题（编译不过、setUp 报错、找不到字段）就修测试类，断言与 Spec 的通过标准保持一致。
+            - 现有测试是回归底线：不要删除或重写现有的测试类 / 测试方法，不要把 @SpringBootTest 这类集成测试改成
+              不启动容器的写法。改完代码现有测试挂了，说明改动破坏了既有行为——回去改实现，不要动测试。
+            - 不要删除任务清单之外的源码文件，不要改构建配置（pom.xml / build.gradle / package.json），除非任务清单明确要求。
+              项目的启动类（@SpringBootApplication）、配置类、监听器由框架调用，不是可以删除的无用代码。
             - 写测试类：只通过被测类的公共方法验证（直接 new 被测类，或 MockMvcBuilders.standaloneSetup）；
               不要用反射查找私有字段，不要假设类里有某个依赖字段，不要为了注入 mock 去改被测类的构造器或可见性。
               只使用项目里已有的测试依赖与版本，不要臆造类和包。
@@ -314,6 +318,34 @@ public class DevelopStage implements StageHandler {
                 continue;
             }
             out.add(path);
+        }
+        return out;
+    }
+
+    /**
+     * worktree 里相对 HEAD 被修改或删除的现有文件（不含未跟踪的新文件），路径用 {@code /} 分隔。
+     * 回归阶段用它找「修复动过的现有测试」：只跑 Spec 点名的新测试类，看不出修复把现有测试改坏了
+     * （2026-12-19 真机：@SpringBootTest 契约测试被降级成 standalone，一条没跑）。
+     */
+    public static List<String> modifiedExistingFiles(Path worktree) {
+        List<String> out = new ArrayList<>();
+        for (String line : git(worktree, "-c", "core.quotepath=false", "status", "--porcelain", "--untracked-files=all").split("\\R")) {
+            // porcelain v1：前两列是索引 / 工作区状态，未跟踪是「??」——那不是现有文件
+            if (line.length() < 4 || line.startsWith("??")) {
+                continue;
+            }
+            String path = line.substring(3).trim();
+            int arrow = path.indexOf(" -> ");
+            if (arrow >= 0) {
+                path = path.substring(arrow + 4);   // 改名取新路径
+            }
+            path = path.replace('\\', '/');
+            if (path.startsWith("\"") && path.endsWith("\"")) {
+                path = path.substring(1, path.length() - 1);
+            }
+            if (!isBuildOutput(path) && !out.contains(path)) {
+                out.add(path);
+            }
         }
         return out;
     }

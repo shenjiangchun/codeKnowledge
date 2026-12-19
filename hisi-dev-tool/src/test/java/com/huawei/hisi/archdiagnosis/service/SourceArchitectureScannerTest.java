@@ -285,4 +285,49 @@ class SourceArchitectureScannerTest {
         assertThat(result.layerViolations()).anyMatch(v -> v.className().equals("com.x.enc.EncodedController")
                 && v.dependsOn().equals("OrderRepository") && v.via().equals("FIELD"));
     }
+
+    @Test
+    @DisplayName("框架入口：启动类（main）、配置类、方法上的回调注解都记下原因；普通类与嵌套类各算各的")
+    void frameworkEntriesAreRecordedPerClass() throws IOException {
+        // 2026-12-19 真机：Spring Boot 启动类在调用图里零出入度，被判成幽灵类——这类由框架调用的类要能从源码认出来
+        Path entries = tempDir.resolve("entries");
+        ArchSourceFixture.write(entries, "src/main/java/com/x/App.java", """
+                package com.x;
+                import org.springframework.boot.autoconfigure.SpringBootApplication;
+                @SpringBootApplication
+                public class App {
+                    public static void main(String[] args) {}
+                }
+                """);
+        ArchSourceFixture.write(entries, "src/main/java/com/x/Config.java", """
+                package com.x;
+                import org.springframework.context.annotation.Configuration;
+                @Configuration
+                public class Config {
+                    public static class Nested {}
+                }
+                """);
+        ArchSourceFixture.write(entries, "src/main/java/com/x/Job.java", """
+                package com.x;
+                import org.springframework.scheduling.annotation.Scheduled;
+                public class Job {
+                    @Scheduled(fixedDelay = 1000)
+                    public void tick() {}
+                }
+                """);
+        ArchSourceFixture.write(entries, "src/main/java/com/x/Plain.java",
+                "package com.x;\npublic class Plain {\n    public int f() { return 1; }\n}\n");
+
+        SourceArchitectureScanner.Result result = SourceArchitectureScanner.scan(List.of(entries.toString()));
+
+        assertThat(result.frameworkEntryReason("com.x.App")).isEqualTo("main 方法");
+        assertThat(result.frameworkEntryReason("com.x.Config")).isEqualTo("类上标了 @Configuration");
+        assertThat(result.frameworkEntryReason("com.x.Job")).isEqualTo("方法上标了 @Scheduled");
+        assertThat(result.frameworkEntryReason("com.x.Plain")).isNull();
+        // 图谱里嵌套类写成 Outer$Inner；不带包名的写法只在同名类唯一时判得了
+        assertThat(result.frameworkEntryReason("com.x.Config$Nested")).isNull();
+        assertThat(result.frameworkEntryReason("App")).isEqualTo("main 方法");
+        assertThat(result.frameworkEntryReason("Plain")).isNull();
+        assertThat(result.frameworkEntryReason("com.x.Missing")).isNull();
+    }
 }

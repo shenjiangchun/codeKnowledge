@@ -310,4 +310,43 @@ class ArchSourceFindingsTest {
         assertThat(findings.freshness().summary()).contains("源码扫描不适用");
         assertThat(findings.reportFields().get("staleGraphItemsFiltered")).isEqualTo(0);
     }
+
+    @Test
+    @DisplayName("幽灵类：框架入口（启动类、配置类）从条目里去掉，记数并在报告开头说明；普通类保留")
+    void ghostClassesLoseFrameworkEntries() throws IOException {
+        Path entries = tempDir.resolve("entries");
+        ArchSourceFixture.write(entries, "src/main/java/com/x/App.java", """
+                package com.x;
+                import org.springframework.boot.autoconfigure.SpringBootApplication;
+                @SpringBootApplication
+                public class App {
+                    public static void main(String[] args) {}
+                }
+                """);
+        ArchSourceFixture.write(entries, "src/main/java/com/x/Plain.java",
+                "package com.x;\npublic class Plain { public int f() { return 1; } }\n");
+        ArchSourceFindings findings = ArchSourceFindings.collect(List.of(entries.toString()), null);
+        Map<String, Object> ghosts = new java.util.LinkedHashMap<>();
+        ghosts.put("items", new ArrayList<>(List.of(
+                item("com.x.App", "com.x", null),
+                item("com.x.Plain", "com.x", null))));
+
+        Map<String, Object> kept = findings.withoutFrameworkEntries(ghosts);
+        findings.withoutFrameworkEntries(null);
+
+        assertThat(items(kept)).extracting(m -> m.get("className")).containsExactly("com.x.Plain");
+        @SuppressWarnings("unchecked")
+        Map<String, Object> excluded = (Map<String, Object>) kept.get("excludedFrameworkEntries");
+        assertThat(excluded.get("count")).isEqualTo(1);
+        assertThat(String.valueOf(excluded.get("examples"))).contains("App（main 方法）");
+        assertThat(findings.frameworkEntryGhosts()).isEqualTo(1);
+        assertThat(String.join("\n", findings.reportHeader())).contains("已排除 1 个框架入口类");
+        // 入参不被改动
+        assertThat(items(ghosts)).hasSize(2);
+        // 源码扫描不适用时不动条目
+        ArchSourceFindings off = ArchSourceFindings.collect(List.of(tempDir.resolve("nope").toString()), null);
+        Map<String, Object> same = new java.util.LinkedHashMap<>();
+        same.put("items", List.of(item("com.x.App", "com.x", null)));
+        assertThat(off.withoutFrameworkEntries(same)).isSameAs(same);
+    }
 }

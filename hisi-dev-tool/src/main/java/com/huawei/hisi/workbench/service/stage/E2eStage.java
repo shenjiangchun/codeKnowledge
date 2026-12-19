@@ -72,6 +72,9 @@ public class E2eStage implements StageHandler {
     private static final int HTTP_READY_WAIT_SECONDS = 60;
     private static final Pattern STATUS_IN_TEXT = Pattern.compile("\\b([2-5]\\d{2})\\b");
     private static final Pattern PATH_PARAM = Pattern.compile("\\{[^/}]+}");
+    /** 修复把修复前能启动的项目改成了没有启动类：失败结束，不回开发（见 {@link #execute} 开头的基线护栏）。 */
+    static final String LOST_STARTUP_CLASS = "修复分支失去了修复前已有的启动类（@SpringBootApplication）：修复删掉或改坏了项目的启动入口，"
+            + "服务起不来，Spec 里的接口用例也无从执行。这类改动不采纳；确实要移除启动入口的，请人工处理";
 
     private final TargetProcessManager processManager;
     /** 合入分析测试点的三个服务：diff（工作区口径）→ 影响面 → 测试范围 */
@@ -126,17 +129,32 @@ public class E2eStage implements StageHandler {
         Map<String, Object> spec = ctx.artifact("spec");
         List<Map<String, Object>> apiCases = TestsStage.testCases(spec, "api");
         List<Map<String, Object>> e2eCases = TestsStage.testCases(spec, "e2e");
+
+        Map<String, Object> output = new LinkedHashMap<>();
+        List<String> steps = new ArrayList<>();
+
         // 2026-12-17 用户拍板：启动方式不再由「有没有 @SpringBootApplication」硬规则决定（见下方智能体启动）；
         // 但「项目有没有可启动的服务」仍影响 Spec/E2E 两阶段对 api 用例的要求口径——没有启动类的项目与关闭
         // start-service 等同，只验证构建，不要求 Spec 写 api/e2e 用例（与 SpecStage 同一判定，两边不矛盾）
         boolean projectStartable = CommandRunner.hasSpringBootApplication(worktree);
         if (!projectStartable) {
+            // 基线护栏：修复前的项目能启动、修复后找不到启动类——修复把项目的启动入口删了（或改坏了）。
+            // 这时不能降级成「只验构建」：降级等于放宽验收，2026-12-19 真机一条修复流删掉 Spring Boot 启动类后
+            // 只验了构建就判了完成，Spec 里的 api 用例一条没执行。与 Spec 阶段同一个基线口径（待办的项目目录）
+            String baseline = ctx.item().getProjectPath();
+            if (baseline != null && !baseline.isBlank() && CommandRunner.hasSpringBootApplication(Path.of(baseline))) {
+                steps.add("启动类：修复分支里找不到 @SpringBootApplication，修复前（" + baseline + "）有");
+                output.put("steps", steps);
+                output.put("passed", false);
+                output.put("serviceStarted", false);
+                output.put("reason", LOST_STARTUP_CLASS);
+                ctx.publish("e2e", output);
+                ctx.log(LOST_STARTUP_CLASS);
+                return StageOutcome.failed(LOST_STARTUP_CLASS);
+            }
             serviceE2e = false;
             ctx.log("项目没有 @SpringBootApplication 启动类，E2E 阶段只验证构建，不启动服务");
         }
-
-        Map<String, Object> output = new LinkedHashMap<>();
-        List<String> steps = new ArrayList<>();
 
         // 1. 构建
         CommandRunner.Result build = build(worktree, ctx);
@@ -174,7 +192,9 @@ public class E2eStage implements StageHandler {
             }
         }
         List<Map<String, Object>> apiCasesAll = unionApiCases(apiCases, mergeCases);
-        steps.add("用例：api " + apiCasesAll.size() + " 条，e2e " + e2eCases.size() + " 条");
+        // 服务不启动时接口用例一条都不会执行：步骤里如实写明，不能只列个条数让人以为跑了
+        steps.add("用例：api " + apiCasesAll.size() + " 条，e2e " + e2eCases.size() + " 条"
+                + (serviceE2e ? "" : "（服务未启动，api 用例未执行）"));
 
         // 双空才失败：Spec 与合入分析都没有可执行的测试点（关闭服务启动时 Spec 本来就不要求用例，见 SpecStage）
         if (serviceE2e && apiCasesAll.isEmpty() && e2eCases.isEmpty()) {

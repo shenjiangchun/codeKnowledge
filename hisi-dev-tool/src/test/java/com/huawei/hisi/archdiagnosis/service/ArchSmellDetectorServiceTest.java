@@ -122,6 +122,22 @@ class ArchSmellDetectorServiceTest {
     }
 
     @Test
+    @DisplayName("幽灵类：查询必须排除启动类（main）和挂着入口点的方法——它们由框架调用，不是死代码")
+    void ghostClassesQueryExcludesFrameworkEntries() {
+        Result empty = resultOf(List.of());
+        when(session.run(anyString(), anyMap())).thenReturn(empty);
+        ArgumentCaptor<String> query = ArgumentCaptor.forClass(String.class);
+
+        service.ghostClasses(List.of("/test"));
+
+        verify(session).run(query.capture(), anyMap());
+        // 2026-12-19 真机：Spring Boot 启动类只有 main、调的是框架库，被判成幽灵类（isolated），自动修复流把启动类删了
+        assertThat(query.getValue())
+                .contains("NOT any(m IN methods WHERE coalesce(m.methodName, '') = 'main')")
+                .contains("MATCH (ep:EntryPoint {methodNodeId: m.nodeId}) WHERE ep.projectPath = c.projectPath");
+    }
+
+    @Test
     @DisplayName("贫血数据类：≥3 个方法且全为 get/set/is/has 前缀（Cypher WHERE 过滤后）")
     void anemicDataClasses_flagsAllAccessors() {
         // mock 模拟 Cypher WHERE（size>=3 && all get/set/is）过滤后的结果

@@ -117,7 +117,15 @@ public class ArchSmellDetectorService {
         return result;
     }
 
-    /** 类级：无方法，或方法整体零出入度（无调用也无被调）→ 幽灵类。 */
+    /**
+     * 类级：无方法，或方法整体零出入度（无调用也无被调）→ 幽灵类。
+     *
+     * <p>零出入度不等于没人用。2026-12-19 真机：Spring Boot 启动类只有 main、调的是框架库（不在图里），
+     * 被判成「幽灵类（isolated）」，自动修复流据此把启动类删了。所以带 {@code main} 方法的方法、挂着入口点
+     * （HTTP / MQ / 定时任务等 {@code EntryPoint}）的方法都不算幽灵；类上标了框架回调注解的
+     * （{@code @Configuration}、{@code @Aspect}、各类 Listener）图谱里没有注解，由源码扫描那层再滤一遍
+     * （{@code ArchSourceFindings#withoutFrameworkEntries}）。
+     */
     public Map<String, Object> ghostClasses(List<String> paths) {
         List<Map<String, Object>> items = new ArrayList<>();
         try (Session session = neo4jDriver.session(neo4jSessionConfig)) {
@@ -125,10 +133,13 @@ public class ArchSmellDetectorService {
                 "MATCH (c:Class) WHERE c.projectPath IN $paths\n" +
                 "  AND NOT c.className =~ '.*(Test|Tests)$'\n" +
                 "OPTIONAL MATCH (c)-[:HAS_METHOD]->(m:Method)\n" +
-                "WITH c, count(m) AS methodCount,\n" +
+                "WITH c, collect(m) AS methods, count(m) AS methodCount,\n" +
                 "     coalesce(sum(coalesce(m.inDegree, 0)), 0) AS inDegree,\n" +
                 "     coalesce(sum(coalesce(m.outDegree, 0)), 0) AS outDegree\n" +
-                "WHERE methodCount = 0 OR (inDegree = 0 AND outDegree = 0)\n" +
+                "WHERE methodCount = 0 OR (inDegree = 0 AND outDegree = 0\n" +
+                "  AND NOT any(m IN methods WHERE coalesce(m.methodName, '') = 'main')\n" +
+                "  AND NOT any(m IN methods WHERE EXISTS {\n" +
+                "    MATCH (ep:EntryPoint {methodNodeId: m.nodeId}) WHERE ep.projectPath = c.projectPath }))\n" +
                 "RETURN c.className AS className, c.packageName AS packageName,\n" +
                 "       methodCount, inDegree, outDegree",
                 Map.of("paths", paths));

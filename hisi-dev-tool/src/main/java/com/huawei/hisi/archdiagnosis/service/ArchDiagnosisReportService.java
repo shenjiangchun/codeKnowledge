@@ -294,7 +294,8 @@ public class ArchDiagnosisReportService {
         // 全量类调用图（含精确调用次数 + packageName）：供快照离线类级下钻还原
         chapter.put("callGraph", refresher.callGraph(metricsService.classCallGraph(paths)));
 
-        Map<String, Object> ghosts = refresher.envelope(smellDetector.ghostClasses(paths));
+        // 框架入口类（启动类 / 配置 / 切面 / 监听器）由框架反射调用，调用图里看不到调用方：不算幽灵类
+        Map<String, Object> ghosts = source.withoutFrameworkEntries(refresher.envelope(smellDetector.ghostClasses(paths)));
         chapter.put("ghostClasses", ghosts);
         addDetectionIssues(b, "class", "ghost-class", "LOW", ghosts,
             item -> String.valueOf(item.getOrDefault("className", "")),
