@@ -14,6 +14,7 @@ import java.util.List;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -41,7 +42,10 @@ class Neo4jStorageServiceReuseTest {
 
     verify(methodNodeRepository).mergeAllReuseHit(anyList());
     verify(methodNodeRepository, never()).mergeAll(anyList());
-    verify(methodNodeRepository).deleteOrphansByProjectPathAndNotInNodeIds(
+    // 决策三 A（2026-12-18）：孤儿从 DETACH DELETE 改为归档——保留节点与向量，读取侧过滤；方法回归时命中即复活
+    verify(methodNodeRepository).archiveOrphansByProjectPathAndNotInNodeIds(
+        anyString(), anyList(), anyLong());
+    verify(methodNodeRepository, never()).deleteOrphansByProjectPathAndNotInNodeIds(
         anyString(), anyList());
   }
 

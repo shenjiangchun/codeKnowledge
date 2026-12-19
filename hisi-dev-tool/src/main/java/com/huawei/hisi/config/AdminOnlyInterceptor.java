@@ -82,7 +82,7 @@ public class AdminOnlyInterceptor implements HandlerInterceptor {
         }
 
         // 依赖登录身份的团队/配置只读 GET（/api/team/**、/api/settings/**）：任意已登录成员放行，具体项目归属由控制器裁决
-        if ("GET".equals(method) && isLoginRequiredReadGet(uri)) {
+        if ("GET".equals(method) && isLoginRequiredReadGet(request, uri)) {
             return true;
         }
 
@@ -195,7 +195,7 @@ public class AdminOnlyInterceptor implements HandlerInterceptor {
      */
     static boolean isAnonymousReadOnlyOperation(HttpServletRequest request, String method, String uri) {
         if ("GET".equals(method)) {
-            return !isAdminOnlyGet(request, uri) && !isLoginRequiredReadGet(uri);
+            return !isAdminOnlyGet(request, uri) && !isLoginRequiredReadGet(request, uri);
         }
         if ("POST".equals(method)) {
             return isReadOnlyPostPath(uri);
@@ -206,7 +206,13 @@ public class AdminOnlyInterceptor implements HandlerInterceptor {
     /**
      * 虽为只读 GET 但依赖登录身份或涉及系统配置，不匿名暴露（未登录 401，已登录成员 200）。
      */
-    private static boolean isLoginRequiredReadGet(String uri) {
+    private static boolean isLoginRequiredReadGet(HttpServletRequest request, String uri) {
+        // 带写副作用的 GET：保存架构快照（persist 缺省或不为 false）。拍板（2026-12-19）是「登录即可」而不是匿名可调——
+        // 放行成员时把原来 admin-only 的整条规则删掉了，这条 GET 一度落到匿名纯读里（全量回归的 2 条失败把它拦了出来，
+        // 真机：匿名带 persist=true 返回 200 并落了快照）
+        if (uri.equals("/api/architecture-diagnosis/report") && !"false".equalsIgnoreCase(request.getParameter("persist"))) {
+            return true;
+        }
         // 团队项目注册表、路径翻译层（需按调用者校验 projectId 成员归属）
         if (uri.equals("/api/team") || uri.startsWith("/api/team/")) {
             return true;
@@ -232,8 +238,8 @@ public class AdminOnlyInterceptor implements HandlerInterceptor {
         if (uri.equals("/api/git/commits")) {
             return true;
         }
-        // 拍板（2026-12-19）：技术债发现放行负责人/成员——架构快照持久化（persist 默认 true）不再仅管理员。
-        // 移除了原来的 admin-only 规则：登录即可调用，快照归属与数据范围由控制器按项目裁决
+        // 拍板（2026-12-19）：技术债发现放行负责人/成员——架构快照持久化（persist 默认 true）不再仅管理员：
+        // 登录即可调用（登录闸见 isLoginRequiredReadGet），快照归属与数据范围由控制器按项目裁决
         return false;
     }
 

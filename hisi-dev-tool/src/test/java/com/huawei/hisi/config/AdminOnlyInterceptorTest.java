@@ -211,12 +211,13 @@ class AdminOnlyInterceptorTest {
     }
 
     @Test
-    @DisplayName("带写副作用的 GET：保存快照（persist!=false）与 /api/git/commits 匿名 401、成员 403、管理员 200；persist=false 匿名放行")
-    void writeSideEffectGetsRequireAdminAndReadOnlyReportIsAnonymous() throws Exception {
+    @DisplayName("带写副作用的 GET：保存快照（persist!=false）匿名 401、登录成员与管理员放行（拍板 2026-12-19）；/api/git/commits 仍仅管理员；persist=false 匿名放行")
+    void snapshotPersistRequiresLoginAndGitCommitsRequireAdmin() throws Exception {
         SecurityContext member = new SecurityContext("alice", "MEMBER");
         SecurityContext admin = new SecurityContext("root", "ADMIN");
 
         for (String persist : new String[]{null, "true", "TRUE"}) {
+            // 匿名不能触发落快照：拍板是「登录即可」，放行成员时这条曾掉进匿名纯读（真机匿名 persist=true 返回 200）
             MockHttpServletRequest anonReq = new MockHttpServletRequest("GET", "/api/architecture-diagnosis/report");
             if (persist != null) anonReq.setParameter("persist", persist);
             HttpServletResponse unauth = response();
@@ -226,9 +227,7 @@ class AdminOnlyInterceptorTest {
             MockHttpServletRequest memberReq = new MockHttpServletRequest("GET", "/api/architecture-diagnosis/report");
             if (persist != null) memberReq.setParameter("persist", persist);
             memberReq.setAttribute(SecurityContext.ATTR_NAME, member);
-            HttpServletResponse forbidden = response();
-            assertThat(interceptor.preHandle(memberReq, forbidden, new Object())).as("member persist=" + persist).isFalse();
-            verify(forbidden).setStatus(403);
+            assertThat(interceptor.preHandle(memberReq, response(), new Object())).as("member persist=" + persist).isTrue();
 
             MockHttpServletRequest adminReq = new MockHttpServletRequest("GET", "/api/architecture-diagnosis/report");
             if (persist != null) adminReq.setParameter("persist", persist);
@@ -257,22 +256,26 @@ class AdminOnlyInterceptorTest {
     @Test
     @DisplayName("401 / 403 响应按 UTF-8 写出：中文提示不能变成问号")
     void errorResponsesAreWrittenAsUtf8() throws Exception {
-        for (SecurityContext ctx : new SecurityContext[]{null, new SecurityContext("alice", "MEMBER")}) {
-            String expected = ctx == null ? "请先登录后再执行此操作" : "仅管理员可执行此操作";
-
+        // 未登录 → 401（待办同步是登录即可的写操作）；成员 → 403（用户列表是仅管理员的读）。
+        // 原来两条都用 /api/workbench/items/sync：拍板（2026-12-19）之后成员也能进，这条路径不再产出 403
+        record Case(SecurityContext ctx, String method, String uri, String expected) {}
+        for (Case c : List.of(
+                new Case(null, "POST", "/api/workbench/items/sync", "请先登录后再执行此操作"),
+                new Case(new SecurityContext("alice", "MEMBER"), "GET", "/api/users", "仅管理员可执行此操作"))) {
             // MockHttpServletResponse 默认就是 UTF-8，复现不了 Tomcat 按 ISO-8859-1 写出的乱码（真机是一串 ?）；
             // 所以先用 mock 核对拦截器确实在 getWriter() 之前显式声明了编码
             HttpServletResponse mocked = response();
-            assertThat(interceptor.preHandle(request("POST", "/api/workbench/items/sync", ctx), mocked, new Object())).isFalse();
+            assertThat(interceptor.preHandle(request(c.method(), c.uri(), c.ctx()), mocked, new Object()))
+                    .as("%s %s ctx=%s", c.method(), c.uri(), c.ctx()).isFalse();
             InOrder order = inOrder(mocked);
             order.verify(mocked).setCharacterEncoding("UTF-8");
             order.verify(mocked).getWriter();
 
             MockHttpServletResponse resp = new MockHttpServletResponse();
-            assertThat(interceptor.preHandle(request("POST", "/api/workbench/items/sync", ctx), resp, new Object())).isFalse();
+            assertThat(interceptor.preHandle(request(c.method(), c.uri(), c.ctx()), resp, new Object())).isFalse();
             assertThat(resp.getCharacterEncoding()).isEqualTo("UTF-8");
             assertThat(resp.getContentType()).startsWith(MediaType.APPLICATION_JSON_VALUE);
-            assertThat(resp.getContentAsString(StandardCharsets.UTF_8)).as("ctx=%s", ctx).contains(expected);
+            assertThat(resp.getContentAsString(StandardCharsets.UTF_8)).as("ctx=%s", c.ctx()).contains(c.expected());
         }
     }
 
