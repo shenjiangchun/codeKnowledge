@@ -177,7 +177,8 @@ public class AdminOnlyInterceptor implements HandlerInterceptor {
         if ("POST".equals(method)
                 && (uri.equals("/api/workbench/items/sync")
                     || uri.equals("/api/workbench/items/autofix")
-                    || (uri.startsWith("/api/workbench/items/id/") && uri.endsWith("/autofix")))) {
+                    || (uri.startsWith("/api/workbench/items/id/") && uri.endsWith("/autofix"))
+                    || (uri.startsWith("/api/workbench/runs/") && (uri.endsWith("/confirm") || uri.endsWith("/abort"))))) {
             return true;
         }
 
