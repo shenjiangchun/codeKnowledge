@@ -197,6 +197,12 @@ public class FixRunRunner {
                         finish(run, WorkbenchFixRun.STATUS_FAILED, outcome.message());
                         return;
                     }
+                    // 待办不成立：这条债不存在，不是修复失败——运行记为 INVALID，待办置为已忽略并写明理由。
+                    // 不写 checkpoint：证据阶段已经把「为什么不成立」的证据包发布在 evidence 节点下，报告页靠它展示
+                    case StageHandler.StageOutcome.INVALID -> {
+                        finish(run, WorkbenchFixRun.STATUS_INVALID, outcome.message());
+                        return;
+                    }
                     case StageHandler.StageOutcome.WAIT -> {
                         events.checkpoint(run.getSessionId(), stageKey, outcome.output() == null ? Map.of() : outcome.output());
                         events.nodeComplete(run.getSessionId(), stageKey, Map.of());
@@ -322,6 +328,14 @@ public class FixRunRunner {
     }
 
     private void syncItemStatus(String itemKey, String status, Long runId) {
+        syncItemStatus(itemKey, status, runId, null);
+    }
+
+    /**
+     * 待办状态落库并回写源 issue。
+     * {@code closeReason} 只在平台自动关闭待办时传入（待办不成立），其余传 null 清空旧理由。
+     */
+    private void syncItemStatus(String itemKey, String status, Long runId, String closeReason) {
         WorkbenchItem item = workbenchRepository.findByKey(itemKey);
         if (item == null) {
             return;
@@ -330,35 +344,41 @@ public class FixRunRunner {
         if (runId != null) {
             item.setCurrentRunId(runId);
         }
-        workbenchRepository.updateStatus(item.getId(), status, item.getCurrentRunId());
+        workbenchRepository.updateStatus(item.getId(), status, item.getCurrentRunId(), closeReason);
         // 2026-12-17 归一：待办状态变化回写源 issue
-        statusMirror.onItemStatusChanged(itemKey, status);
+        statusMirror.onItemStatusChanged(itemKey, status,
+                closeReason == null ? null : "待办不成立，已自动忽略并关单：" + closeReason);
     }
 
     private void finish(WorkbenchFixRun run, String status, String errorMessage) {
         run.setStatus(status);
         run.setErrorMessage(errorMessage);
         runRepository.save(run);
-        String itemStatus = switch (status) {
-            case WorkbenchFixRun.STATUS_DONE -> WorkbenchItem.STATUS_DONE;
-            case WorkbenchFixRun.STATUS_ABORTED -> WorkbenchItem.STATUS_NEW;
-            default -> WorkbenchItem.STATUS_FAILED;
-        };
-        fixRunServiceSyncItem(run.getItemKey(), itemStatus, run.getId());
+        String itemStatus;
+        String closeReason = null;
+        switch (status) {
+            case WorkbenchFixRun.STATUS_DONE -> itemStatus = WorkbenchItem.STATUS_DONE;
+            case WorkbenchFixRun.STATUS_ABORTED -> itemStatus = WorkbenchItem.STATUS_NEW;
+            // 证据阶段判不成立：待办直接忽略、写明理由（可恢复），不留在「修复失败」里等重试
+            case WorkbenchFixRun.STATUS_INVALID -> {
+                itemStatus = WorkbenchItem.STATUS_IGNORED;
+                closeReason = errorMessage;
+            }
+            default -> itemStatus = WorkbenchItem.STATUS_FAILED;
+        }
+        syncItemStatus(run.getItemKey(), itemStatus, run.getId(), closeReason);
         if (run.getSessionId() != null) {
             sessionRepository.updateStatus(run.getSessionId(), switch (status) {
                 case WorkbenchFixRun.STATUS_DONE -> SessionStatus.DONE;
                 case WorkbenchFixRun.STATUS_ABORTED -> SessionStatus.ABORTED;
+                // 待办不成立的运行没有失败：会话按已完成收尾
+                case WorkbenchFixRun.STATUS_INVALID -> SessionStatus.DONE;
                 default -> SessionStatus.FAILED;
             });
         }
         log.info("[WorkbenchFix] runId={} 结束: status={} error={}", run.getId(), status, errorMessage);
         // 终态落库后通知排水：排队中的运行按先来后到补位
         onRunFinished.accept(run.getId());
-    }
-
-    private void fixRunServiceSyncItem(String itemKey, String status, Long runId) {
-        syncItemStatus(itemKey, status, runId);
     }
 
     @PreDestroy

@@ -29,6 +29,8 @@ public class WorkbenchItem {
     public static final String STATUS_DONE = "DONE";
     public static final String STATUS_FAILED = "FAILED";
     public static final String STATUS_IGNORED = "IGNORED";
+    /** 最新一轮来源产出里已经没有这条待办（同步时自动转入）：不计未完成、保留历史、可恢复。 */
+    public static final String STATUS_VANISHED = "VANISHED";
 
     private Long id;
     private String itemKey;
@@ -55,6 +57,10 @@ public class WorkbenchItem {
     private Long firstSeenAt;
     private Long lastSeenAt;
     private Long currentRunId;
+    /** 关闭理由（已消失 / 证据阶段判不成立）：给用户看这条待办为什么不再等着处理；恢复时清空 */
+    private String closeReason;
+    /** 已消失的待办被人工恢复过：之后的同步不再自动把它转回「已消失」（来源再次出现时清除） */
+    private Boolean manualKeep;
     private Long createdAt;
     private Long updatedAt;
 }

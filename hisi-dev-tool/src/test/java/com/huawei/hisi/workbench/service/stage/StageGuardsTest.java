@@ -293,6 +293,74 @@ class StageGuardsTest {
         assertEquals("", E2eStage.queryOf("GET /users/{id}"));
     }
 
+    @Test
+    void setupStepsAreCheckedForShapeAndRealPaths() {
+        // 2026-12-20 拍板 D：用例依赖的数据由前置步骤造（先建后用）；格式与路径在 Spec 阶段就校验，别等 E2E 才发现
+        Map<String, Object> unit = testCase("unit", "空服务返回 503", "com.a.UserControllerTest#a", "返回 503");
+
+        Map<String, Object> good = testCase("api", "查询刚建的用户", "GET /users/{userId}", "返回 200");
+        good.put("setup", List.of(Map.of("target", "POST /users", "body", "{\"name\":\"tom\"}", "capture", "userId")));
+        assertTrue(SpecStage.problemsOf(specOf(unit, good), MAPPINGS).isEmpty());
+
+        // 2026-12-20 真机：模型给「先查一下列表」的步骤也写了 capture（beforeRooms）——capture 只会取响应里的 id，
+        // 列表接口取不到，这条用例在 E2E 上必然失败。后面没有同名占位符要填的 capture 在 Spec 阶段就拒掉
+        Map<String, Object> unusedCapture = testCase("api", "新建用户", "POST /users", "返回 201");
+        unusedCapture.put("setup", List.of(Map.of("target", "GET /users/search", "capture", "beforeUsers")));
+        assertEquals(1, SpecStage.problemsOf(specOf(unit, unusedCapture), MAPPINGS).size());
+        assertTrue(SpecStage.problemsOf(specOf(unit, unusedCapture), MAPPINGS).get(0)
+                .contains("setup[0] 的 capture「beforeUsers」后面没有用到"));
+        // 记了 id 但用例的落点没用它（{id} 会被填成 1，查的不是刚建的那条）：同样拒掉
+        Map<String, Object> wrongPlaceholder = testCase("api", "查询刚建的用户", "GET /users/{id}", "返回 200");
+        wrongPlaceholder.put("setup", List.of(Map.of("target", "POST /users", "capture", "userId")));
+        assertTrue(SpecStage.problemsOf(specOf(unit, wrongPlaceholder), MAPPINGS).get(0)
+                .contains("capture「userId」后面没有用到"));
+        // 后续步骤的请求体里用到：允许
+        Map<String, Object> usedByALaterStep = testCase("api", "查询刚建的用户", "GET /users/{userId}", "返回 200");
+        usedByALaterStep.put("setup", List.of(Map.of("target", "POST /users", "capture", "userId"),
+                Map.of("target", "POST /users", "body", "{\"owner\":\"{userId}\"}")));
+        assertTrue(SpecStage.problemsOf(specOf(unit, usedByALaterStep), MAPPINGS).isEmpty());
+
+        Map<String, Object> notAnArray = testCase("api", "查询用户", "GET /users/{id}", "返回 200");
+        notAnArray.put("setup", "POST /users");
+        assertTrue(SpecStage.problemsOf(specOf(unit, notAnArray), MAPPINGS).get(0).contains("setup 必须是步骤数组"));
+
+        Map<String, Object> descriptiveTarget = testCase("api", "查询用户", "GET /users/{id}", "返回 200");
+        descriptiveTarget.put("setup", List.of(Map.of("target", "创建用户")));
+        assertTrue(SpecStage.problemsOf(specOf(unit, descriptiveTarget), MAPPINGS).get(0)
+                .contains("setup[0] 的 target 应形如「POST /api/rooms」"));
+
+        // 造数据的接口不在任何清单里：拒绝
+        Map<String, Object> invented = testCase("api", "查询用户", "GET /users/{id}", "返回 200");
+        invented.put("setup", List.of(Map.of("target", "POST /api/rooms")));
+        assertTrue(SpecStage.problemsOf(specOf(unit, invented), MAPPINGS).get(0)
+                .contains("setup[0] 的路径 POST /api/rooms 不在接口清单中"));
+
+        // 不在目标类的清单里、但在项目其余接口里（SpecStage.setupMappingsOf 列出来的）：允许用在 setup 里
+        assertTrue(SpecStage.problemsOf(specOf(unit, invented), MAPPINGS, true, true,
+                SpecStage.unionMappings(MAPPINGS, List.of("POST /api/rooms", "POST /users"))).isEmpty());
+    }
+
+    @Test
+    void pathVariablesPreferCapturedSetupValuesAndFallBackToOne() {
+        Map<String, String> captured = Map.of("userId", "42");
+
+        assertEquals("/users/42", E2eStage.fillPathVars("/users/{userId}", captured));
+        assertEquals("/users/1", E2eStage.fillPathVars("/users/{id}", captured), "没有捕获值的路径变量照旧填 1");
+        assertEquals("/users/1", E2eStage.fillPathVars("/users/{userId}", Map.of()), "没有捕获值：照旧填 1");
+        // 请求体里只替换同名占位符：JSON 自己的花括号不受影响
+        assertEquals("{\"role\":\"admin\",\"user\":42}", E2eStage.fillPlaceholders("{\"role\":\"admin\",\"user\":{userId}}", captured));
+        assertEquals("{\"a\":{\"b\":1}}", E2eStage.fillPlaceholders("{\"a\":{\"b\":1}}", captured));
+        assertEquals("", E2eStage.rawQueryOf("GET /users/{id}"));
+        assertEquals("?name={name}", E2eStage.rawQueryOf("GET /users/search?name={name}"));
+
+        // 前置步骤响应里的 id：顶层 id 或包了一层的 data.id
+        assertEquals("42", E2eStage.idOf("{\"id\":42}"));
+        assertEquals("r-7", E2eStage.idOf("{\"code\":201,\"data\":{\"id\":\"r-7\"}}"));
+        assertNull(E2eStage.idOf("{\"code\":201}"));
+        assertNull(E2eStage.idOf("not json"));
+        assertNull(E2eStage.idOf(""));
+    }
+
     // ──────────────────────────── 方案 / 任务：结构检查 ────────────────────────────
 
     @Test

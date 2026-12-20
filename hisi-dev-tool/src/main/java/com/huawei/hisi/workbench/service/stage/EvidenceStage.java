@@ -2,12 +2,14 @@ package com.huawei.hisi.workbench.service.stage;
 
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.huawei.hisi.archdiagnosis.service.ArchDiagnosisReportService;
 import com.huawei.hisi.archdiagnosis.service.FrameworkEntries;
 import com.huawei.hisi.knowledgegraph.service.KnowledgeGraphQueries;
 import com.huawei.hisi.model.ApiResponse;
 import com.huawei.hisi.ram.model.AgentEvent;
 import com.huawei.hisi.ram.model.EventType;
 import com.huawei.hisi.ram.repository.AgentEventRepository;
+import com.huawei.hisi.workbench.model.WorkbenchFixRun;
 import com.huawei.hisi.workbench.model.WorkbenchItem;
 import com.huawei.hisi.workbench.service.StageContext;
 import com.huawei.hisi.workbench.service.exec.ArchEvidenceResolver;
@@ -86,6 +88,28 @@ public class EvidenceStage implements StageHandler {
             className = classLocationOf(item);
         }
         boolean classLevel = className != null && methodName == null;
+        // 方法级热点的前提核验（确定性门禁）：圈复杂度低于诊断下限的方法不是热点——旧口径落库的这类待办
+        // 证据包里只有接口清单，模型判不了，2026-12-20 真机照样出了三个方案（给构造器加耗时日志）
+        if (!classLevel) {
+            String hotspotPremise = HotspotPremise.reasonIfBelowFloor(item, ArchDiagnosisReportService.METHOD_HOTSPOT_MIN_COMPLEXITY);
+            if (hotspotPremise != null) {
+                String reason = WorkbenchFixRun.INVALID_REASON_PREFIX + "：" + hotspotPremise
+                        + "。已自动忽略，可在技术债看板恢复后人工复核；重新诊断后不会再报";
+                output.put("className", className);
+                output.put("methodName", methodName);
+                output.put("graphStatus", "skipped");
+                for (String line : parseList(item.getEvidenceJson())) {
+                    addAnchor(anchors, "item", line);
+                }
+                output.put("anchors", numbered(anchors));
+                output.put("premise", "false");
+                output.put("premiseReason", reason);
+                output.put("confidence", "high");
+                ctx.publish("evidence", output);
+                ctx.log(reason);
+                return StageOutcome.invalid(reason);
+            }
+        }
         Path classFile = classLevel ? sourceFileOf(item.getProjectPath(), className) : null;
         String source = classFile != null ? readText(classFile)
                 : className == null || classLevel ? null : readSource(item.getProjectPath(), className);
@@ -114,7 +138,8 @@ public class EvidenceStage implements StageHandler {
                                 + "）。调用图里零入度只说明没有方法调用边——常量引用、继承、配置里的类名都不产生调用边，删除会破坏引用它的代码"
                         : null;
                 if (premise != null) {
-                    String reason = "待办不成立：" + premise + "。请忽略此待办或人工复核";
+                    // 2026-12-20 拍板：证据阶段判不成立的待办由平台直接忽略并写明理由，不再留给用户手动忽略
+                    String reason = WorkbenchFixRun.INVALID_REASON_PREFIX + "：" + premise + "。已自动忽略，可在技术债看板恢复后人工复核";
                     if (entryReason != null || graph.entryLinked()) {
                         reason += "；幽灵类规则已不再把框架入口类计入，重新诊断后不会再报";
                     }
@@ -127,7 +152,7 @@ public class EvidenceStage implements StageHandler {
                     output.put("confidence", confidenceOf(graphStatus, anchors.size()));
                     ctx.publish("evidence", output);
                     ctx.log(reason);
-                    return StageOutcome.failed(reason);
+                    return StageOutcome.invalid(reason);
                 }
             }
         }

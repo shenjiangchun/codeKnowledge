@@ -7,7 +7,7 @@ import { workbenchApi } from '@/api/workbench'
 import type { WorkbenchItem } from '@/types/workbench'
 
 const props = defineProps<{ item: WorkbenchItem }>()
-const emit = defineEmits<{ (e: 'autofix'): void; (e: 'monitor'): void }>()
+const emit = defineEmits<{ (e: 'autofix'): void; (e: 'monitor'): void; (e: 'changed'): void }>()
 const busy = ref(false)
 
 const evidence = computed<string[]>(() => {
@@ -33,8 +33,12 @@ const chainText = (chain: string | null) => ({
 const confText = (c: string | null) => ({ high: '高', medium: '中', low: '低' }[c ?? ''] ?? (c ?? ''))
 const STATUS_LABEL: Record<string, string> = {
   NEW: '待处理', RUNNING: '修复中', WAITING: '待你确认', DONE: '已清零', FAILED: '失败', IGNORED: '已忽略',
+  VANISHED: '已消失',
 }
 const sourceLabel = (source: string) => ({ log: '日志分析', arch_rule: '架构规则', arch_ai: '架构深度分析' }[source] ?? source)
+/** 已关闭（已忽略 / 已消失）的待办：说明为什么关的，可以恢复。 */
+const closed = computed(() => props.item.status === 'IGNORED' || props.item.status === 'VANISHED')
+const CLOSED_TITLE = { IGNORED: '为什么忽略', VANISHED: '为什么消失' } as Record<string, string>
 
 function goSource() {
   const refs = sourceRef.value
@@ -50,6 +54,18 @@ async function ignore() {
   try {
     await workbenchApi.ignore(props.item.id)
     ElMessage.success('已忽略')
+    emit('changed')
+  } finally {
+    busy.value = false
+  }
+}
+
+async function restore() {
+  busy.value = true
+  try {
+    await workbenchApi.restore(props.item.id)
+    ElMessage.success(props.item.status === 'VANISHED' ? '已恢复为待处理，之后的聚合不会再把它判为已消失' : '已恢复为待处理')
+    emit('changed')
   } finally {
     busy.value = false
   }
@@ -84,9 +100,16 @@ async function ignore() {
           <li v-for="e in evidence" :key="e"><code>{{ e }}</code></li>
         </ul>
       </section>
-      <section v-if="item.suggestion">
+      <section v-if="item.suggestion && !closed">
         <h4>建议</h4>
         <p>{{ item.suggestion }}</p>
+      </section>
+      <section v-if="closed">
+        <h4>{{ CLOSED_TITLE[item.status] ?? '为什么关闭' }}</h4>
+        <p>{{ item.closeReason || '（没有记录原因）' }}</p>
+        <p v-if="item.status === 'VANISHED'" class="wb-muted">
+          最新一轮来源产出里已经没有这条待办。它不计入未完成，历史保留；恢复之后不会再被自动判为消失。
+        </p>
       </section>
     </div>
     <footer class="d-foot">
@@ -105,6 +128,13 @@ async function ignore() {
       <template v-else-if="item.status === 'DONE'">
         <span class="done-text">✓ 已清零</span>
         <el-button link type="primary" @click="emit('monitor')">查看修复记录</el-button>
+      </template>
+      <template v-else-if="closed">
+        <el-button v-write type="primary" plain :loading="busy" @click="restore">恢复为待处理</el-button>
+        <el-button v-if="item.currentRunId" :icon="Monitor" @click="emit('monitor')">查看详情</el-button>
+        <p v-if="item.status === 'IGNORED' && item.closeReason?.includes('待办不成立')" class="hint">
+          这条待办在证据阶段被判不成立，已自动忽略；如果判断有误，恢复后可以重新发起修复。
+        </p>
       </template>
       <template v-else>
         <el-button :icon="Monitor" @click="emit('monitor')">查看详情</el-button>

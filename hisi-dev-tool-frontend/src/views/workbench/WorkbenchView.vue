@@ -15,6 +15,7 @@ import type { WorkbenchItem, WorkbenchFixRun } from '@/types/workbench'
 import SparkLine from './components/SparkLine.vue'
 import ItemDetail from './components/ItemDetail.vue'
 import RunMonitor from './components/RunMonitor.vue'
+import { STATUS_FILTER_OPTIONS, STATUS_LABEL, rowVisible, syncNotice } from './itemStatus'
 
 const route = useRoute()
 const router = useRouter()
@@ -54,10 +55,11 @@ const projectStats = computed(() => {
   return [...map.entries()].sort((a, b) => b[1].open - a[1].open)
 })
 
+/** 已忽略 / 已消失的待办默认不列；在状态筛选里选中这个状态才列出来，这样才能找到并恢复它（见 itemStatus.ts）。 */
 const rows = computed(() => {
   const q = query.value.trim().toLowerCase()
   return items.value
-    .filter(i => i.status !== 'IGNORED')
+    .filter(i => rowVisible(i.status, statusFilter.value))
     .filter(i => !projectFilter.value || i.projectPath === projectFilter.value)
     .filter(i => !onlyP0.value || i.severity === 'P0')
     .filter(i => !sevFilter.value || i.severity === sevFilter.value)
@@ -88,6 +90,8 @@ const donePercent = computed(() => {
   const total = (summary.value?.total ?? 0)
   return total ? Math.round(((summary.value?.done ?? 0) / total) * 100) : 0
 })
+/** 后端的 long 计数到前端是字符串（"0" 也是真值），判断有没有要先转数字 */
+const hasVanished = computed(() => Number(summary.value?.vanished ?? 0) > 0)
 /** 8 个阶段的名字（与后端 WorkbenchStages 一致）。待办列表里的运行不带阶段清单，进度列用这份静态名字。 */
 const STAGE_NAMES = ['代码实证', '方案确认', 'Spec 生成', '任务拆分', '迭代开发', '用例回归', '全链路 E2E', '提交推送']
 const stageLabelOf = (stageIndex: number, status: string, stages?: { label: string }[]) => {
@@ -97,6 +101,7 @@ const stageLabelOf = (stageIndex: number, status: string, stages?: { label: stri
   if (status === 'FAILED') return '失败'
   if (status === 'ABORTED') return '已中止'
   if (status === 'INTERRUPTED') return '已中断（可继续）'
+  if (status === 'INVALID') return '待办不成立'
   return stages?.[stageIndex]?.label ?? STAGE_NAMES[stageIndex] ?? '…'
 }
 const chainText = (chain: string | null) => ({
@@ -105,9 +110,6 @@ const chainText = (chain: string | null) => ({
 }[chain ?? ''] ?? (chain ?? ''))
 const confText = (c: string | null) => ({ high: '高', medium: '中', low: '低' }[c ?? ''] ?? (c ?? ''))
 const hasTrend = (trend?: number[]) => !!trend && trend.some(v => v > 0)
-const STATUS_LABEL: Record<string, string> = {
-  NEW: '待处理', RUNNING: '修复中', WAITING: '待你确认', DONE: '已清零', FAILED: '失败', IGNORED: '已忽略',
-}
 
 async function load(force = false) {
   loading.value = true
@@ -122,10 +124,32 @@ async function sync() {
   syncing.value = true
   try {
     const result = await workbenchApi.sync()
-    ElMessage.success(`聚合完成：日志 ${result.logItems} 条，架构 ${result.archItems} 条，新增 ${result.created} 项`)
+    // 消失 / 重新出现的条数单独说：这是这一轮同步里最需要人知道的变化
+    const notice = syncNotice(result)
+    ElMessage.success({ message: notice.message, duration: notice.duration })
     await load(true)
   } finally {
     syncing.value = false
+  }
+}
+
+/** 已忽略 / 已消失的待办恢复为待处理；恢复过的已消失待办不会再被自动判为消失。 */
+async function restore(item: WorkbenchItem) {
+  try {
+    await workbenchApi.restore(item.id)
+    ElMessage.success(item.status === 'VANISHED' ? '已恢复为待处理，之后的聚合不会再把它判为已消失' : '已恢复为待处理')
+    await reloadKeepingDetail()
+  } catch (e: any) {
+    ElMessage.error(e.message || '恢复失败')
+  }
+}
+
+/** 抽屉里改了状态（忽略、恢复）之后刷新列表，抽屉换成刷新后的那条，不关抽屉。 */
+async function reloadKeepingDetail() {
+  const openId = detailItem.value?.id
+  await load(true)
+  if (drawer.value && openId != null) {
+    detailItem.value = items.value.find(i => i.id === openId) ?? detailItem.value
   }
 }
 
@@ -184,6 +208,16 @@ function openMonitor(item: WorkbenchItem | undefined, run?: WorkbenchFixRun) {
   const owner = item ?? (target ? itemOf(target) : undefined)
   if (!runId || !owner) return
   monitor.value = { runId, item: owner }
+}
+
+/**
+ * 从待办详情里打开监视器（查看方案 / 查看进展 / 查看修复记录）：先把详情抽屉收起。
+ * 抽屉浮在监视器上方，不收起会盖住监视器右半边——阶段产物点不到、实时日志整个看不见
+ * （2026-12-20 走查「查看修复记录」时看到）。
+ */
+function openMonitorFromDetail(item: WorkbenchItem) {
+  drawer.value = false
+  openMonitor(item)
 }
 
 /**
@@ -274,7 +308,9 @@ onUnmounted(() => clearInterval(pollTimer))
       <div class="m-stat">
         <span class="m-label">清零进度</span>
         <b>{{ donePercent }}%</b>
-        <span class="m-note">已清零 {{ summary?.done ?? 0 }} / 共 {{ summary?.total ?? 0 }}</span>
+        <span class="m-note" :title="hasVanished ? '最新一轮来源产出里已经没有的待办，不计入余额，可以在状态筛选里找到并恢复' : ''">
+          已清零 {{ summary?.done ?? 0 }} / 共 {{ summary?.total ?? 0 }}<template v-if="hasVanished"> · 已消失 {{ summary?.vanished }}</template>
+        </span>
       </div>
       <div class="m-stat">
         <span class="m-label">近 7 天清零</span>
@@ -363,11 +399,7 @@ onUnmounted(() => clearInterval(pollTimer))
                     <span>状态 / 进度</span>
                     <select v-model="statusFilter" class="th-sel" title="按状态筛选">
                       <option value="">全部</option>
-                      <option value="NEW">待处理</option>
-                      <option value="RUNNING">修复中</option>
-                      <option value="WAITING">待你确认</option>
-                      <option value="DONE">已清零</option>
-                      <option value="FAILED">失败</option>
+                      <option v-for="option in STATUS_FILTER_OPTIONS" :key="option.value" :value="option.value">{{ option.label }}</option>
                     </select>
                   </div>
                 </th>
@@ -381,6 +413,9 @@ onUnmounted(() => clearInterval(pollTimer))
                 <td class="c-title" @click="openDetail(item)">
                   <div class="t-title">{{ item.title }}</div>
                   <div class="wb-mono wb-muted">{{ item.location }}</div>
+                  <div v-if="item.closeReason && (item.status === 'VANISHED' || item.status === 'IGNORED')" class="wb-reason">
+                    {{ item.status === 'VANISHED' ? '已消失' : '已忽略' }}：{{ item.closeReason }}
+                  </div>
                 </td>
                 <td class="c-proj" :title="item.projectPath">{{ projectLabel(item.projectPath) }}</td>
                 <td><span class="wb-tag src" :class="'src-' + item.source">{{ item.source === 'log' ? '日志' : item.source === 'arch_ai' ? '架构·AI' : '架构·规则' }}</span></td>
@@ -394,13 +429,14 @@ onUnmounted(() => clearInterval(pollTimer))
                     <span>{{ stageLabelOf(runOf(item)?.stageIndex ?? 0, item.status) }}</span>
                   </template>
                   <span v-else-if="runOf(item)?.status === 'QUEUED'" class="wb-tag st-queued">排队中</span>
-                  <span v-else class="wb-tag" :class="['st-' + item.status]">{{ STATUS_LABEL[item.status] }}</span>
+                  <span v-else class="wb-tag" :class="['st-' + item.status]" :title="item.closeReason || STATUS_LABEL[item.status]">{{ STATUS_LABEL[item.status] }}</span>
                 </td>
                 <td class="c-actions">
                   <el-button v-write v-if="item.status === 'NEW' && runOf(item)?.status !== 'QUEUED'" type="primary" link size="small" :icon="VideoPlay" @click="autofix(item)">自动修复</el-button>
                   <el-button v-else-if="item.status === 'NEW'" type="warning" link size="small" @click="openMonitor(item)">查看排队</el-button>
                   <el-button v-write v-else-if="item.status === 'FAILED'" type="primary" plain link size="small" :icon="VideoPlay" @click="autofix(item)">重试</el-button>
                   <el-button v-else-if="item.status === 'WAITING' || item.status === 'RUNNING'" type="warning" link size="small" @click="openMonitor(item)">查看进展</el-button>
+                  <el-button v-write v-else-if="item.status === 'IGNORED' || item.status === 'VANISHED'" type="primary" plain link size="small" @click="restore(item)">恢复</el-button>
                   <el-button v-else link size="small" @click="openMonitor(item)">记录</el-button>
                 </td>
               </tr>
@@ -430,7 +466,7 @@ onUnmounted(() => clearInterval(pollTimer))
     </footer>
 
     <el-drawer v-model="drawer" size="520px" :with-header="false">
-      <ItemDetail v-if="detailItem" :item="detailItem" @autofix="autofix(detailItem!)" @monitor="openMonitor(detailItem!)" />
+      <ItemDetail v-if="detailItem" :item="detailItem" @autofix="autofix(detailItem!)" @monitor="openMonitorFromDetail(detailItem!)" @changed="reloadKeepingDetail" />
     </el-drawer>
 
     <RunMonitor v-if="monitor" :run-id="monitor.runId" :item="monitor.item" @close="monitor = null" />
@@ -465,7 +501,8 @@ onUnmounted(() => clearInterval(pollTimer))
 .st-DONE { background: var(--el-color-success-light-7); color: var(--color-success); }
 .st-FAILED, .st-ABORTED { background: var(--el-color-danger-light-7); color: var(--color-danger); }
 .st-queued { background: var(--el-fill-color-light); color: var(--el-text-color-secondary); }
-.st-IGNORED { background: var(--el-fill-color-light); color: var(--el-text-color-placeholder); }
+.st-IGNORED, .st-VANISHED { background: var(--el-fill-color-light); color: var(--el-text-color-placeholder); }
+.wb-reason { margin-top: 2px; font-size: 12px; color: var(--el-text-color-secondary); max-width: 52ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .iter { background: #eef2ff; color: #4338ca; }
 .pulse { animation: pulse 1.6s ease-in-out infinite; }
 @keyframes pulse { 50% { box-shadow: 0 0 0 4px #fde68a; } }

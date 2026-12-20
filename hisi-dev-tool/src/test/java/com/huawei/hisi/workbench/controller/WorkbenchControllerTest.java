@@ -68,13 +68,15 @@ class WorkbenchControllerTest {
                 item("k3", WorkbenchItem.STATUS_WAITING, "P2", "P2"),
                 item("k4", WorkbenchItem.STATUS_DONE, "P0", "P2"),
                 item("k5", WorkbenchItem.STATUS_IGNORED, "P0", "P2"),
-                item("k6", WorkbenchItem.STATUS_FAILED, "P0", "P2")));
+                item("k6", WorkbenchItem.STATUS_FAILED, "P0", "P2"),
+                // 最新一轮来源里已不存在的待办：单独计数，不计未完成、不进严重度
+                item("k7", WorkbenchItem.STATUS_VANISHED, "P0", "P2")));
 
         ApiResponse<Map<String, Object>> response = controller.summary();
 
         assertTrue(response.isSuccess());
         Map<String, Object> summary = response.getData();
-        assertEquals(6, ((Number) summary.get("total")).intValue());
+        assertEquals(7, ((Number) summary.get("total")).intValue());
         // 2026-12-16 口径对齐：修复失败 ≠ 清零，FAILED 计入 open（与技术债看板同口径）
         assertEquals(4, ((Number) summary.get("open")).intValue());
         // 在途修复 = RUNNING + WAITING（方案确认门阶段也算在途），waiting 是其中的子集
@@ -87,13 +89,14 @@ class WorkbenchControllerTest {
         assertEquals(1, ((Number) summary.get("p2")).intValue());
         // cleared7d：updatedAt 是 2023-11 的时间戳，不在近 7 天，应为 0
         assertEquals(0, ((Number) summary.get("cleared7d")).intValue());
+        assertEquals(1, ((Number) summary.get("vanished")).intValue());
         Map<String, Map<String, Long>> byProject = (Map<String, Map<String, Long>>) summary.get("byProject");
         assertEquals(2, byProject.size());
     }
 
     @Test
     void syncDelegatesAndReturnsStats() {
-        when(syncService.sync()).thenReturn(new DebtItemSyncService.SyncStats(3, 2, 0, 1));
+        when(syncService.sync()).thenReturn(new DebtItemSyncService.SyncStats(3, 2, 0, 1, 2, 1));
 
         ApiResponse<Map<String, Object>> response = controller.sync();
 
@@ -101,6 +104,8 @@ class WorkbenchControllerTest {
         assertEquals(3, ((Number) response.getData().get("logItems")).intValue());
         assertEquals(2, ((Number) response.getData().get("archItems")).intValue());
         assertEquals(1, ((Number) response.getData().get("created")).intValue());
+        assertEquals(2, ((Number) response.getData().get("vanished")).intValue());
+        assertEquals(1, ((Number) response.getData().get("reappeared")).intValue());
         verify(syncService).sync();
     }
 
@@ -128,6 +133,43 @@ class WorkbenchControllerTest {
         verify(repository, never()).upsertItem(any());
         // 2026-12-17 归一：手动忽略同样回写源 issue
         verify(statusMirror).onItemStatusChanged("k1", WorkbenchItem.STATUS_IGNORED);
+    }
+
+    @Test
+    void restoringAVanishedItemKeepsItFromVanishingAgain() {
+        // 2026-12-20 拍板：已消失可恢复——但同步每 10 分钟一轮，恢复后必须带「人工保留」，否则下一轮又被转走
+        WorkbenchItem vanished = item("k1", WorkbenchItem.STATUS_VANISHED, "P0", "P1");
+        when(repository.findById(vanished.getId())).thenReturn(vanished);
+
+        assertTrue(controller.restore(vanished.getId()).isSuccess());
+
+        verify(repository).restoreVanished(vanished.getId());
+        verify(repository, never()).updateStatus(anyLong(), anyString(), any());
+        verify(statusMirror).onItemStatusChanged("k1", WorkbenchItem.STATUS_NEW);
+    }
+
+    @Test
+    void restoringAnIgnoredItemGoesBackToNew() {
+        WorkbenchItem ignored = item("k1", WorkbenchItem.STATUS_IGNORED, "P0", "P1");
+        when(repository.findById(ignored.getId())).thenReturn(ignored);
+
+        assertTrue(controller.restore(ignored.getId()).isSuccess());
+
+        verify(repository).updateStatus(ignored.getId(), WorkbenchItem.STATUS_NEW, ignored.getCurrentRunId());
+        verify(repository, never()).restoreVanished(anyLong());
+    }
+
+    @Test
+    void itemsExposeTheCloseReasonAndTheManualKeepFlag() {
+        WorkbenchItem existing = item("k1", WorkbenchItem.STATUS_VANISHED, "P0", "P1");
+        existing.setCloseReason("最新健康度快照里已不存在此问题");
+        existing.setManualKeep(true);
+        when(repository.listItems()).thenReturn(List.of(existing));
+
+        Map<String, Object> view = controller.items().getData().get(0);
+
+        assertEquals("最新健康度快照里已不存在此问题", view.get("closeReason"));
+        assertEquals(true, view.get("manualKeep"));
     }
 
     @Test

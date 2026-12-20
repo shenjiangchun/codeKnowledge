@@ -23,11 +23,13 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 import com.huawei.hisi.workbench.event.WorkbenchItemsSyncedEvent;
 import com.huawei.hisi.workbench.intranet.IntranetPlatformRegistry;
@@ -43,10 +45,16 @@ class DebtItemSyncServiceTest {
     private DebtItemSyncService service(LogAnalysisRepository logs, AppLogConfigRepository configs,
                                         ArchDiagnosisSnapshotRepository snapshots, AgentEventRepository events,
                                         WorkbenchRepository repo) {
+        return service(logs, configs, snapshots, events, repo, mock(WorkbenchStatusMirror.class));
+    }
+
+    private DebtItemSyncService service(LogAnalysisRepository logs, AppLogConfigRepository configs,
+                                        ArchDiagnosisSnapshotRepository snapshots, AgentEventRepository events,
+                                        WorkbenchRepository repo, WorkbenchStatusMirror mirror) {
         // 内网源用零适配器的真实注册表：默认关闭,同步链路行为与之前完全一致
         IntranetSyncService intranet = new IntranetSyncService(new IntranetPlatformRegistry(List.of()));
         return new DebtItemSyncService(logs, configs, snapshots, events, repo, intranet, objectMapper,
-                published::add, true);
+                published::add, mirror, true);
     }
 
     // ──────────────────────────── 汇总后事件 ────────────────────────────
@@ -106,7 +114,7 @@ class DebtItemSyncServiceTest {
         IntranetSyncService intranet = new IntranetSyncService(new IntranetPlatformRegistry(List.of()));
         DebtItemSyncService service = new DebtItemSyncService(logs, mock(AppLogConfigRepository.class),
                 mock(ArchDiagnosisSnapshotRepository.class), mock(AgentEventRepository.class), repo, intranet,
-                objectMapper, event -> { throw new IllegalStateException("映射失败"); }, true);
+                objectMapper, event -> { throw new IllegalStateException("映射失败"); }, mock(WorkbenchStatusMirror.class), true);
 
         // 待办已经落库：汇总必须照常返回统计，不能因为下游失败而抛出
         DebtItemSyncService.SyncStats stats = service.sync();
@@ -343,5 +351,226 @@ class DebtItemSyncServiceTest {
         assertEquals("P1", item.getSeverity());
         assertEquals("com.legacy.Service", item.getLocation());
         assertTrue(item.getItemKey().startsWith("arch:rule:C:/proj/legacy:"));
+    }
+
+    // ──────────────────────────── 陈旧待办：已消失 / 恢复（2026-12-20 拍板） ────────────────────────────
+
+    private static final String LEGACY = "C:/proj/legacy";
+    private static final String DEMO = "C:/proj/demo";
+
+    private static WorkbenchItem existing(long id, String key, String source, String project, String status) {
+        return WorkbenchItem.builder().id(id).itemKey(key).source(source).projectPath(project)
+                .title("存量待办").status(status).build();
+    }
+
+    /** 一个只剩规则快照的项目 {@value #LEGACY}：没有日志报告、没有新鲜深度分析，快照 issues 只有给定的几条。 */
+    private static void stubSnapshotProject(LogAnalysisRepository logs, ArchDiagnosisSnapshotRepository snapshots,
+                                            AgentEventRepository events, String... messages) {
+        when(logs.findByStatus("completed")).thenReturn(List.of());
+        when(events.findCheckpointsContaining(anyString(), org.mockito.ArgumentMatchers.anyLong()))
+                .thenReturn(List.of());
+        when(snapshots.listScopes()).thenReturn(List.of(LEGACY));
+        StringBuilder issues = new StringBuilder();
+        for (String message : messages) {
+            issues.append(issues.length() == 0 ? "" : ",")
+                    .append("{\"source\":\"layer\",\"sourceLevel\":\"package-cycle\",\"severity\":\"MEDIUM\",\"message\":\"")
+                    .append(message).append("\"}");
+        }
+        when(snapshots.findLatestByScope(LEGACY)).thenReturn(ArchDiagnosisSnapshot.builder()
+                .id(3L).scope(LEGACY).healthScore(62).grade("C")
+                .reportJson("{\"healthScore\":62,\"grade\":\"C\",\"issues\":[" + issues + "]}")
+                .build());
+    }
+
+    /** {@value #DEMO} 有一轮新鲜深度分析，只判定出给定的几条问题。 */
+    private static void stubAiProject(LogAnalysisRepository logs, ArchDiagnosisSnapshotRepository snapshots,
+                                      AgentEventRepository events, String... refs) {
+        when(logs.findByStatus("completed")).thenReturn(List.of());
+        when(snapshots.listScopes()).thenReturn(List.of(DEMO));
+        StringBuilder issues = new StringBuilder();
+        for (String ref : refs) {
+            issues.append(issues.length() == 0 ? "" : ",")
+                    .append("{\"ref\":\"").append(ref).append("\",\"title\":\"循环依赖\",\"severity\":\"HIGH\",")
+                    .append("\"verdict\":\"confirmed\"}");
+        }
+        AgentEvent event = AgentEvent.builder()
+                .payload("{\"nodeName\":\"arch_react_agent\",\"output\":{\"projectPaths\":[\"" + DEMO + "\"],"
+                        + "\"rootCauseResult\":{\"issues\":[" + issues + "]}}}")
+                .createdAt(System.currentTimeMillis() / 1000L - 3600)
+                .build();
+        when(events.findCheckpointsContaining(anyString(), org.mockito.ArgumentMatchers.anyLong()))
+                .thenReturn(List.of(event));
+    }
+
+    @Test
+    void ruleItemsMissingFromTheLatestSnapshotVanishWhileUserDecisionsAndInFlightItemsStay() {
+        LogAnalysisRepository logs = mock(LogAnalysisRepository.class);
+        ArchDiagnosisSnapshotRepository snapshots = mock(ArchDiagnosisSnapshotRepository.class);
+        AgentEventRepository events = mock(AgentEventRepository.class);
+        WorkbenchRepository repo = mock(WorkbenchRepository.class);
+        WorkbenchStatusMirror mirror = mock(WorkbenchStatusMirror.class);
+        stubSnapshotProject(logs, snapshots, events, "还在的问题");
+
+        // 先空跑一轮，拿到快照里那条待办的键
+        service(logs, mock(AppLogConfigRepository.class), snapshots, events, repo).sync();
+        ArgumentCaptor<WorkbenchItem> upserted = ArgumentCaptor.forClass(WorkbenchItem.class);
+        verify(repo).upsertItem(upserted.capture());
+        String stillThereKey = upserted.getValue().getItemKey();
+
+        WorkbenchItem stale = existing(101L, "arch:rule:" + LEGACY + ":stale", WorkbenchItem.SOURCE_ARCH_RULE, LEGACY, WorkbenchItem.STATUS_NEW);
+        WorkbenchItem failed = existing(102L, "arch:rule:" + LEGACY + ":failed", WorkbenchItem.SOURCE_ARCH_RULE, LEGACY, WorkbenchItem.STATUS_FAILED);
+        WorkbenchItem ignored = existing(103L, "arch:rule:" + LEGACY + ":ignored", WorkbenchItem.SOURCE_ARCH_RULE, LEGACY, WorkbenchItem.STATUS_IGNORED);
+        WorkbenchItem running = existing(104L, "arch:rule:" + LEGACY + ":running", WorkbenchItem.SOURCE_ARCH_RULE, LEGACY, WorkbenchItem.STATUS_RUNNING);
+        WorkbenchItem kept = existing(105L, "arch:rule:" + LEGACY + ":kept", WorkbenchItem.SOURCE_ARCH_RULE, LEGACY, WorkbenchItem.STATUS_NEW);
+        kept.setManualKeep(true);
+        WorkbenchItem stillThere = existing(106L, stillThereKey, WorkbenchItem.SOURCE_ARCH_RULE, LEGACY, WorkbenchItem.STATUS_NEW);
+        when(repo.listItems()).thenReturn(List.of(stale, failed, ignored, running, kept, stillThere));
+
+        DebtItemSyncService.SyncStats stats = service(logs, mock(AppLogConfigRepository.class), snapshots, events, repo, mirror).sync();
+
+        // 未完成的（NEW / FAILED）转已消失；用户已决定的、修复中的、人工保留的、快照里还在的都不动
+        assertEquals(2, stats.vanished());
+        assertEquals(0, stats.reappeared());
+        verify(repo).updateStatus(eq(101L), eq(WorkbenchItem.STATUS_VANISHED), any(), eq("最新健康度快照里已不存在此问题"));
+        verify(repo).updateStatus(eq(102L), eq(WorkbenchItem.STATUS_VANISHED), any(), eq("最新健康度快照里已不存在此问题"));
+        verify(repo, org.mockito.Mockito.times(2)).updateStatus(anyLong(), anyString(), any(), anyString());
+        // 关单要说清为什么，并告诉用户可以恢复
+        ArgumentCaptor<String> comments = ArgumentCaptor.forClass(String.class);
+        verify(mirror, org.mockito.Mockito.times(2)).onItemStatusChanged(anyString(), eq(WorkbenchItem.STATUS_VANISHED), comments.capture());
+        assertTrue(comments.getAllValues().stream().allMatch(c -> c.contains("最新健康度快照里已不存在此问题") && c.contains("恢复")),
+                comments.getAllValues().toString());
+        verify(mirror, never()).onItemStatusChanged(anyString(), eq(WorkbenchItem.STATUS_NEW), anyString());
+    }
+
+    @Test
+    void aFreshAiAnalysisSupersedesOlderAiItemsAndTheRuleSnapshotOfThatProject() {
+        LogAnalysisRepository logs = mock(LogAnalysisRepository.class);
+        ArchDiagnosisSnapshotRepository snapshots = mock(ArchDiagnosisSnapshotRepository.class);
+        AgentEventRepository events = mock(AgentEventRepository.class);
+        WorkbenchRepository repo = mock(WorkbenchRepository.class);
+        WorkbenchStatusMirror mirror = mock(WorkbenchStatusMirror.class);
+        stubAiProject(logs, snapshots, events, "I-02");
+        WorkbenchItem olderAi = existing(201L, "arch:ai:" + DEMO + ":I-01", WorkbenchItem.SOURCE_ARCH_AI, DEMO, WorkbenchItem.STATUS_NEW);
+        WorkbenchItem ruleItem = existing(202L, "arch:rule:" + DEMO + ":old", WorkbenchItem.SOURCE_ARCH_RULE, DEMO, WorkbenchItem.STATUS_NEW);
+        when(repo.listItems()).thenReturn(List.of(olderAi, ruleItem));
+
+        DebtItemSyncService.SyncStats stats = service(logs, mock(AppLogConfigRepository.class), snapshots, events, repo, mirror).sync();
+
+        assertEquals(2, stats.vanished());
+        verify(repo).updateStatus(eq(201L), eq(WorkbenchItem.STATUS_VANISHED), any(), eq("最新一轮架构深度分析已不再判定此问题"));
+        verify(repo).updateStatus(eq(202L), eq(WorkbenchItem.STATUS_VANISHED), any(), eq("项目已有更新的架构深度分析，其中没有此问题"));
+        // 该项目有新鲜 AI 结果：不读快照
+        verify(snapshots, never()).findLatestByScope(anyString());
+    }
+
+    @Test
+    void sourcesNotReadThisRoundAreNeverTreatedAsGone() {
+        LogAnalysisRepository logs = mock(LogAnalysisRepository.class);
+        ArchDiagnosisSnapshotRepository snapshots = mock(ArchDiagnosisSnapshotRepository.class);
+        AgentEventRepository events = mock(AgentEventRepository.class);
+        WorkbenchRepository repo = mock(WorkbenchRepository.class);
+        WorkbenchStatusMirror mirror = mock(WorkbenchStatusMirror.class);
+        stubSnapshotProject(logs, snapshots, events, "还在的问题");
+        // 没有快照也没有深度分析的项目：本轮没读到它的来源
+        WorkbenchItem unreadProject = existing(301L, "arch:rule:C:/proj/other:x", WorkbenchItem.SOURCE_ARCH_RULE, "C:/proj/other", WorkbenchItem.STATUS_NEW);
+        // 超过 7 天的深度分析结果不是候选，但规则快照也没有资格否定它
+        WorkbenchItem agedOutAi = existing(302L, "arch:ai:" + LEGACY + ":I-09", WorkbenchItem.SOURCE_ARCH_AI, LEGACY, WorkbenchItem.STATUS_NEW);
+        // 内网平台：适配器失败时返回空列表，分不清「没有问题」和「没拉到」
+        WorkbenchItem intranet = existing(303L, "intranet:plat:abc", WorkbenchItem.SOURCE_INTRANET, LEGACY, WorkbenchItem.STATUS_NEW);
+        when(repo.listItems()).thenReturn(List.of(unreadProject, agedOutAi, intranet));
+
+        DebtItemSyncService.SyncStats stats = service(logs, mock(AppLogConfigRepository.class), snapshots, events, repo, mirror).sync();
+
+        assertEquals(0, stats.vanished());
+        verify(repo, never()).updateStatus(anyLong(), anyString(), any(), anyString());
+        verifyNoInteractions(mirror);
+    }
+
+    @Test
+    void logItemsVanishWhenTheirReportIsDeletedButNotWhileItIsBeingReanalysed() {
+        LogAnalysisRepository logs = mock(LogAnalysisRepository.class);
+        WorkbenchRepository repo = mock(WorkbenchRepository.class);
+        WorkbenchStatusMirror mirror = mock(WorkbenchStatusMirror.class);
+        when(logs.findByStatus("completed")).thenReturn(List.of());
+        WorkbenchItem deleted = existing(401L, "log:D:/svc:fp-old", WorkbenchItem.SOURCE_LOG, "D:/svc", WorkbenchItem.STATUS_NEW);
+        deleted.setSourceRefJson("{\"reportId\":\"9\"}");
+        WorkbenchItem inFlight = existing(402L, "log:D:/svc:fp-2", WorkbenchItem.SOURCE_LOG, "D:/svc", WorkbenchItem.STATUS_NEW);
+        inFlight.setSourceRefJson("{\"reportId\":\"10\"}");
+        when(repo.listItems()).thenReturn(List.of(deleted, inFlight));
+        when(logs.findById(9L)).thenReturn(null);
+        LogAnalysisReportEntity reanalysing = new LogAnalysisReportEntity();
+        reanalysing.setReportId(10L);
+        reanalysing.setStatus("processing");
+        when(logs.findById(10L)).thenReturn(reanalysing);
+
+        DebtItemSyncService.SyncStats stats = service(logs, mock(AppLogConfigRepository.class),
+                mock(ArchDiagnosisSnapshotRepository.class), mock(AgentEventRepository.class), repo, mirror).sync();
+
+        // 报告已删除：消失；报告还在重新分析：等分析完的下一轮再判定
+        assertEquals(1, stats.vanished());
+        verify(repo).updateStatus(eq(401L), eq(WorkbenchItem.STATUS_VANISHED), any(), eq("日志分析报告 #9 已删除"));
+        verify(repo, never()).updateStatus(eq(402L), anyString(), any(), anyString());
+    }
+
+    @Test
+    void anItemThatReappearsInTheSourceIsRestoredToNewAndItsIssueReopened() {
+        LogAnalysisRepository logs = mock(LogAnalysisRepository.class);
+        ArchDiagnosisSnapshotRepository snapshots = mock(ArchDiagnosisSnapshotRepository.class);
+        AgentEventRepository events = mock(AgentEventRepository.class);
+        WorkbenchRepository repo = mock(WorkbenchRepository.class);
+        WorkbenchStatusMirror mirror = mock(WorkbenchStatusMirror.class);
+        stubSnapshotProject(logs, snapshots, events, "又出现的问题");
+        service(logs, mock(AppLogConfigRepository.class), snapshots, events, repo).sync();
+        ArgumentCaptor<WorkbenchItem> upserted = ArgumentCaptor.forClass(WorkbenchItem.class);
+        verify(repo).upsertItem(upserted.capture());
+        WorkbenchItem vanished = existing(501L, upserted.getValue().getItemKey(), WorkbenchItem.SOURCE_ARCH_RULE, LEGACY, WorkbenchItem.STATUS_VANISHED);
+        vanished.setCurrentRunId(77L);
+        when(repo.listItems()).thenReturn(List.of(vanished));
+
+        DebtItemSyncService.SyncStats stats = service(logs, mock(AppLogConfigRepository.class), snapshots, events, repo, mirror).sync();
+
+        assertEquals(0, stats.vanished());
+        assertEquals(1, stats.reappeared());
+        // 三参数的状态更新不带理由：恢复后的待办不再带着旧的消失理由
+        verify(repo).updateStatus(501L, WorkbenchItem.STATUS_NEW, 77L);
+        verify(repo, never()).updateStatus(anyLong(), anyString(), any(), anyString());
+        verify(mirror).onItemStatusChanged(vanished.getItemKey(), WorkbenchItem.STATUS_NEW, DebtItemSyncService.REAPPEAR_COMMENT);
+    }
+
+    @Test
+    void manualKeepIsClearedOnceTheSourceListsTheItemAgain() {
+        LogAnalysisRepository logs = mock(LogAnalysisRepository.class);
+        ArchDiagnosisSnapshotRepository snapshots = mock(ArchDiagnosisSnapshotRepository.class);
+        AgentEventRepository events = mock(AgentEventRepository.class);
+        WorkbenchRepository repo = mock(WorkbenchRepository.class);
+        stubSnapshotProject(logs, snapshots, events, "又出现的问题");
+        service(logs, mock(AppLogConfigRepository.class), snapshots, events, repo).sync();
+        ArgumentCaptor<WorkbenchItem> upserted = ArgumentCaptor.forClass(WorkbenchItem.class);
+        verify(repo).upsertItem(upserted.capture());
+        WorkbenchItem kept = existing(601L, upserted.getValue().getItemKey(), WorkbenchItem.SOURCE_ARCH_RULE, LEGACY, WorkbenchItem.STATUS_NEW);
+        kept.setManualKeep(true);
+        when(repo.listItems()).thenReturn(List.of(kept));
+
+        service(logs, mock(AppLogConfigRepository.class), snapshots, events, repo).sync();
+
+        verify(repo).clearManualKeep(601L);
+    }
+
+    @Test
+    void anEmptySourceStillClosesTheStaleItemsInsteadOfReturningEarly() {
+        LogAnalysisRepository logs = mock(LogAnalysisRepository.class);
+        ArchDiagnosisSnapshotRepository snapshots = mock(ArchDiagnosisSnapshotRepository.class);
+        AgentEventRepository events = mock(AgentEventRepository.class);
+        WorkbenchRepository repo = mock(WorkbenchRepository.class);
+        // 快照还在，但一个问题都没有了
+        stubSnapshotProject(logs, snapshots, events);
+        WorkbenchItem stale = existing(701L, "arch:rule:" + LEGACY + ":stale", WorkbenchItem.SOURCE_ARCH_RULE, LEGACY, WorkbenchItem.STATUS_NEW);
+        when(repo.listItems()).thenReturn(List.of(stale));
+
+        DebtItemSyncService.SyncStats stats = service(logs, mock(AppLogConfigRepository.class), snapshots, events, repo).sync();
+
+        assertEquals(0, stats.archItems());
+        assertEquals(1, stats.vanished());
+        verify(repo).updateStatus(eq(701L), eq(WorkbenchItem.STATUS_VANISHED), any(), anyString());
     }
 }

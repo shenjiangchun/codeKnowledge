@@ -69,7 +69,8 @@ class FixSafetyGuardTest {
         Run run = evidenceOf(item);
         StageHandler.StageOutcome outcome = run.outcome();
 
-        assertEquals(StageHandler.StageOutcome.FAILED, outcome.kind());
+        // 2026-12-20 拍板：不成立 ≠ 修复失败——运行按「待办不成立」收尾，待办直接置为已忽略并写明理由
+        assertEquals(StageHandler.StageOutcome.INVALID, outcome.kind());
         assertTrue(outcome.message().startsWith("待办不成立：com.hisi.library.LibraryApplication 是框架入口类（main 方法）"),
                 outcome.message());
         assertTrue(outcome.message().contains("删除会让项目起不来"), outcome.message());
@@ -77,6 +78,40 @@ class FixSafetyGuardTest {
         String evidence = run.checkpoint("evidence");
         assertTrue(evidence.contains("\"premise\":\"false\""), evidence);
         assertTrue(evidence.contains("@SpringBootApplication"), evidence);
+    }
+
+    @Test
+    void methodHotspotBelowTheComplexityFloorIsJudgedInvalidBeforeAnyModelRuns() {
+        // 2026-12-20 真机：这条待办走到方案确认，模型出了三个方案（给构造器加耗时日志）。现在证据阶段直接判不成立
+        Path project = temp.resolve("p6");
+        WorkbenchItem item = WorkbenchItem.builder().itemKey("arch:rule:" + project + ":45615")
+                .source(WorkbenchItem.SOURCE_ARCH_RULE).projectPath(project.toString())
+                .title("方法级热点（复杂度 1，风险分 0.009）").location("com.hisi.booking.RoomController#<init>")
+                .severity("P2").evidenceJson("[\"检测来源：method-hotspot\",\"健康度快照：68 分 / C 级\"]").build();
+
+        Run run = evidenceOf(item);
+
+        assertEquals(StageHandler.StageOutcome.INVALID, run.outcome().kind());
+        assertTrue(run.outcome().message().startsWith(
+                "待办不成立：com.hisi.booking.RoomController#<init> 的圈复杂度是 1，低于方法级热点的下限 3"), run.outcome().message());
+        assertTrue(run.outcome().message().contains("已自动忽略"), run.outcome().message());
+        String evidence = run.checkpoint("evidence");
+        assertTrue(evidence.contains("\"premise\":\"false\""), evidence);
+        assertTrue(evidence.contains("检测来源：method-hotspot"), evidence);
+    }
+
+    @Test
+    void methodHotspotAtOrAboveTheComplexityFloorStillGoesThroughEvidenceCollection() {
+        Path project = temp.resolve("p6");
+        WorkbenchItem item = WorkbenchItem.builder().itemKey("arch:rule:" + project + ":46896")
+                .source(WorkbenchItem.SOURCE_ARCH_RULE).projectPath(project.toString())
+                .title("方法级热点（复杂度 7，风险分 0.188）").location("com.hisi.booking.RoomService#create")
+                .severity("P2").evidenceJson("[\"检测来源：method-hotspot\"]").build();
+
+        Run run = evidenceOf(item);
+
+        assertEquals(StageHandler.StageOutcome.DONE, run.outcome().kind(), "复杂度够高的热点照旧取证");
+        assertFalse(run.checkpoint("evidence").contains("\"premise\":\"false\""));
     }
 
     @Test
@@ -90,7 +125,7 @@ class FixSafetyGuardTest {
 
         StageHandler.StageOutcome outcome = evidenceOf(item).outcome();
 
-        assertEquals(StageHandler.StageOutcome.FAILED, outcome.kind());
+        assertEquals(StageHandler.StageOutcome.INVALID, outcome.kind());
         // import 行也算：类删了，这条 import 就编译不过
         assertTrue(outcome.message().contains("在项目主源码 / 配置里仍有 2 处引用（src/main/java/com/x/Other.java:3）"),
                 outcome.message());
@@ -253,6 +288,45 @@ class FixSafetyGuardTest {
                 E2eStage.baselineFailedNames(fix));
     }
 
+    @Test
+    void aCaseThatDiesInTheSameSetupStepOnBothSidesIsTheCasesOwnProblem() {
+        // 2026-12-20 真机：Spec 给「先查一下列表」写了 capture，空库上两边都记不下值，
+        // 却被报成「修复前都能通过，是这次修复引入的问题」，智能体被冤枉着打回了开发
+        String setupError = "前置步骤 GET /api/rooms 的响应里没有 id，capture「beforeRooms」记不下值";
+        List<Map<String, Object>> fix = new ArrayList<>();
+        fix.add(setupFailure("新建会议室（先查列表）", setupError));
+        fix.add(apiResult("修复本该新增的接口", false, null));
+        fix.add(setupFailure("修复把建会议室的接口改坏了",
+                "前置步骤未通过：POST /api/rooms → 500（用例依赖的数据没有造出来）"));
+        fix.add(apiResult("路径不存在", false, null));
+        List<Map<String, Object>> baseline = List.of(
+                setupFailure("新建会议室（先查列表）", setupError),  // 两边同样的前置步骤失败：用例自身的问题
+                apiResult("修复本该新增的接口", false, null),       // 路径不在接口映射中，不是前置步骤的失败：不算
+                apiResult("建会议室的接口在基线上是好的", true, 201), // 修复前前置步骤能过：修复引入的失败，必须算
+                setupFailure("路径不存在", "路径不在代码的接口映射中"));
+
+        int excused = E2eStage.markBaselineFailed(fix, List.of(0, 1, 2, 3), baseline);
+
+        assertEquals(1, excused);
+        assertEquals(true, fix.get(0).get("baselineFailed"));
+        assertEquals(setupError, fix.get(0).get("baselineError"));
+        assertNull(fix.get(1).get("baselineFailed"));
+        assertNull(fix.get(2).get("baselineFailed"));
+        assertNull(fix.get(3).get("baselineFailed"));
+        assertEquals(List.of("修复本该新增的接口", "修复把建会议室的接口改坏了", "路径不存在"),
+                E2eStage.counted(fix).stream().map(r -> String.valueOf(r.get("name"))).toList());
+        assertEquals("新建会议室（先查列表）（两边都没有走到主请求：" + setupError + "）",
+                E2eStage.baselineFailedNames(fix));
+    }
+
+    /** 前置步骤就失败的用例结果：没有 status，带 setupFailed。 */
+    private static Map<String, Object> setupFailure(String name, String error) {
+        Map<String, Object> result = apiResult(name, false, null);
+        result.put("setupFailed", true);
+        result.put("error", error);
+        return result;
+    }
+
     private static Map<String, Object> apiResult(String name, boolean passed, Integer status) {
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("name", name);
@@ -282,7 +356,7 @@ class FixSafetyGuardTest {
 
         StageHandler.StageOutcome outcome = new EvidenceStage(graph, mock(AgentEventRepository.class), new ObjectMapper()).execute(ctx);
 
-        assertEquals(StageHandler.StageOutcome.FAILED, outcome.kind());
+        assertEquals(StageHandler.StageOutcome.INVALID, outcome.kind());
         assertTrue(outcome.message().contains("的方法在入口点的调用链上"), outcome.message());
         assertTrue(String.valueOf(events.findBySessionId(78L)).contains("POST /api/x"));
     }

@@ -55,7 +55,7 @@ public class WorkbenchController {
         try {
             List<WorkbenchItem> items = workbenchRepository.listItems();
             Map<String, Object> summary = new LinkedHashMap<>();
-            long open = 0, running = 0, waiting = 0, done = 0, failed = 0, ignored = 0;
+            long open = 0, running = 0, waiting = 0, done = 0, failed = 0, ignored = 0, vanished = 0;
             long p0 = 0, p1 = 0, p2 = 0, cleared7d = 0;
             long weekAgo = System.currentTimeMillis() / 1000L - 7L * 24 * 3600;
 
@@ -76,10 +76,14 @@ public class WorkbenchController {
                     // 修复失败 ≠ 债已清零：这条债还在，与技术债看板 /api/team/debt/kpi 同口径计入 open（2026-12-16 角色复测：两页余额 96 vs 101）
                     case WorkbenchItem.STATUS_FAILED -> { failed++; open++; }
                     case WorkbenchItem.STATUS_IGNORED -> ignored++;
+                    // 最新一轮来源产出里已不存在：不计未完成，单独给数（历史保留、可恢复）
+                    case WorkbenchItem.STATUS_VANISHED -> vanished++;
                     default -> { }
                 }
-                if (!WorkbenchItem.STATUS_DONE.equals(item.getStatus())
-                        && !WorkbenchItem.STATUS_IGNORED.equals(item.getStatus())) {
+                boolean closed = WorkbenchItem.STATUS_DONE.equals(item.getStatus())
+                        || WorkbenchItem.STATUS_IGNORED.equals(item.getStatus())
+                        || WorkbenchItem.STATUS_VANISHED.equals(item.getStatus());
+                if (!closed) {
                     switch (item.getSeverity() == null ? "P2" : item.getSeverity()) {
                         case "P0" -> p0++;
                         case "P1" -> p1++;
@@ -103,6 +107,7 @@ public class WorkbenchController {
             summary.put("done", done);
             summary.put("failed", failed);
             summary.put("ignored", ignored);
+            summary.put("vanished", vanished);
             summary.put("p0", p0);
             summary.put("p1", p1);
             summary.put("p2", p2);
@@ -135,15 +140,18 @@ public class WorkbenchController {
         }
     }
 
-    /** 手动触发一次聚合（定时同步之外）。 */
+    /** 手动触发一次聚合（定时同步之外）。返回值带本轮「已消失 / 恢复」的条数，前端据此给一句结果提示。 */
     @PostMapping("/items/sync")
     public ApiResponse<Map<String, Object>> sync() {
         try {
             DebtItemSyncService.SyncStats stats = syncService.sync();
-            return ApiResponse.success(Map.of(
-                    "logItems", stats.logItems(),
-                    "archItems", stats.archItems(),
-                    "created", stats.changed()));
+            Map<String, Object> out = new LinkedHashMap<>();
+            out.put("logItems", stats.logItems());
+            out.put("archItems", stats.archItems());
+            out.put("created", stats.changed());
+            out.put("vanished", stats.vanished());
+            out.put("reappeared", stats.reappeared());
+            return ApiResponse.success(out);
         } catch (Exception e) {
             log.error("工作台聚合失败", e);
             return ApiResponse.error("工作台聚合失败：" + e.getMessage());
@@ -160,11 +168,17 @@ public class WorkbenchController {
         return setStatus(item, WorkbenchItem.STATUS_IGNORED);
     }
 
+    /** 恢复为待处理。「已消失」的待办走人工保留：之后的同步不会再把它自动转回已消失。 */
     @PostMapping("/items/id/{id}/restore")
     public ApiResponse<Void> restore(@PathVariable long id) {
         WorkbenchItem item = workbenchRepository.findById(id);
         if (item == null) {
             return ApiResponse.error(404, "待办不存在");
+        }
+        if (WorkbenchItem.STATUS_VANISHED.equals(item.getStatus())) {
+            workbenchRepository.restoreVanished(item.getId());
+            statusMirror.onItemStatusChanged(item.getItemKey(), WorkbenchItem.STATUS_NEW);
+            return ApiResponse.success(null);
         }
         return setStatus(item, WorkbenchItem.STATUS_NEW);
     }
@@ -368,6 +382,9 @@ public class WorkbenchController {
         view.put("firstSeenAt", item.getFirstSeenAt());
         view.put("lastSeenAt", item.getLastSeenAt());
         view.put("currentRunId", item.getCurrentRunId());
+        // 已消失 / 待办不成立的理由；人工恢复过（同步不再自动转已消失）
+        view.put("closeReason", item.getCloseReason());
+        view.put("manualKeep", Boolean.TRUE.equals(item.getManualKeep()));
         return view;
     }
 

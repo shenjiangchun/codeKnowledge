@@ -70,6 +70,11 @@ public class SpecStage implements StageHandler {
                   repro/unit 的 target 写测试类的全限定名；api 的 target 写「方法 路径」，例如 GET /users/{id}；e2e 的 target 写前端测试文件；
                   api 用例的 target 反例（会被拒绝）：写成用例名或描述，如「通过根路径触发构建」「构建接口」；正例：POST /api/knowledge-graph/tasks/generate；
                   POST / PUT 的 api 用例需要请求体时加 body 字段（JSON 字符串）；
+                  api 用例依赖的数据必须由用例自己造，不要假设库里已经有某条记录：用 setup 字段写前置步骤（先建后用），
+                  每一步 {"target":"方法 路径","body":"请求体（可选）","capture":"变量名（可选）"}，
+                  capture 只用来把这一步响应里的 id 记下来（对象里的 id，列表接口的数组里取不到），而且只在其后的步骤或用例用同名占位符时才写，
+                  例如 {"target":"POST /api/rooms","capture":"roomId"} → GET /api/rooms/{roomId}；只是先发一个请求的步骤不要写 capture；
+                  setup 的路径同样只能取自接口清单；
                 - api 用例是黑盒请求：对真实启动的服务直接发请求、断言可观察的结果（状态码、响应体字段）；
                   不能靠 mock、@MockBean、测试替身或测试上下文预设内部状态，这类场景写成 unit 用例；
                   同一路径的不同用例要靠请求本身区分（不同的 id、参数、请求体），通过标准必须是真实服务在这些请求上的实际行为；
@@ -81,7 +86,7 @@ public class SpecStage implements StageHandler {
                 - verify 里涉及接口时写明期望的状态码，例如「返回 200，响应的 id 为 1」；
                 - 用例要贴合项目语言与测试框架，不要写项目里不存在的框架；
                 - 只输出下面这个结构的 JSON 对象：顶层必须是对象，不要代码围栏，不要解释文字，字段名逐字一致。
-                {"background":"问题背景","goal":"本次修复要达到的目标","acceptanceCriteria":["可验证的验收标准"],"testCases":[{"type":"repro","name":"用例名","target":"落点","verify":"通过标准，涉及接口状态码时写明，例如：返回 404"}],"nonGoals":["明确不做的事"]}
+                {"background":"问题背景","goal":"本次修复要达到的目标","acceptanceCriteria":["可验证的验收标准"],"testCases":[{"type":"repro","name":"用例名","target":"落点","verify":"通过标准，涉及接口状态码时写明，例如：返回 404"},{"type":"api","name":"查询刚创建的会议室","target":"GET /api/rooms/{roomId}","verify":"返回 200，响应的 name 与创建时一致","setup":[{"target":"POST /api/rooms","body":"{\\"name\\":\\"E2E-会议室\\"}","capture":"roomId"}]}],"nonGoals":["明确不做的事"]}
                 """;
         StringBuilder user = new StringBuilder();
         user.append("待办：").append(ctx.item().getTitle()).append('\n');
@@ -103,6 +108,7 @@ public class SpecStage implements StageHandler {
         }
 
         List<String> mappings = mappingsOf(evidence);
+        Path project = Path.of(ctx.item().getProjectPath());
         user.append("\nHTTP 接口清单（api 用例的路径只能取自这里）：\n");
         if (mappings.isEmpty()) {
             user.append("  （代码里没有找到接口映射；不要编写 api 用例，改用 unit 用例覆盖）\n");
@@ -111,7 +117,24 @@ public class SpecStage implements StageHandler {
                 user.append("  - ").append(mapping).append('\n');
             }
         }
-        String projectNote = CommandRunner.springContextNote(Path.of(ctx.item().getProjectPath()));
+        // 前置步骤（先建后用）要用的创建类接口未必在目标类的清单里：把项目其余的接口也列出来，只允许用在 setup 里
+        List<String> setupMappings = setupMappingsOf(project, mappings);
+        if (!mappings.isEmpty() && !setupMappings.isEmpty()) {
+            user.append("前置步骤（setup）可以用的其它接口（只用于造数据；api 用例本身的 target 仍只能取自上面的清单）：\n");
+            for (String mapping : setupMappings) {
+                user.append("  - ").append(mapping).append('\n');
+            }
+        }
+        // 2026-12-20 拍板 D：把项目自己写下来的接口契约摆到模型面前——README 的接口说明、现有测试里的调用与状态码断言
+        List<String> contracts = ApiContracts.collect(project);
+        if (!contracts.isEmpty()) {
+            user.append("\n接口契约参考（README 与现有测试里写明的接口行为）：用例的路径、状态码、前置依赖以它为准；"
+                    + "这里没写到的行为不要臆造期望值。\n");
+            for (String line : contracts) {
+                user.append("  - ").append(line).append('\n');
+            }
+        }
+        String projectNote = CommandRunner.springContextNote(project);
         if (!projectNote.isEmpty()) {
             user.append("\n项目现状（用例必须遵守）：\n").append(projectNote);
         }
@@ -136,7 +159,8 @@ public class SpecStage implements StageHandler {
                 payload = null;
                 continue;
             }
-            problems = problemsOf(payload, mappings, serviceE2e, projectStartable);
+            problems = problemsOf(payload, mappings, serviceE2e, projectStartable,
+                    unionMappings(mappings, setupMappings));
             if (problems.isEmpty()) {
                 break;
             }
@@ -183,13 +207,19 @@ public class SpecStage implements StageHandler {
         return problemsOf(payload, httpMappings, serviceE2e, true);
     }
 
+    static List<String> problemsOf(Map<String, Object> payload, List<String> httpMappings, boolean serviceE2e,
+                                   boolean projectStartable) {
+        return problemsOf(payload, httpMappings, serviceE2e, projectStartable, httpMappings);
+    }
+
     /**
      * @param serviceE2e       这次修复是否会启动服务做接口验证；不会时不要求 api / e2e 用例
      * @param projectStartable 项目有 {@code @SpringBootApplication} 启动类；没有时 E2E 阶段启动不了服务，
      *                         要求 api/e2e 用例等于要求写必然执行不了的用例——同样不要求
+     * @param setupMappings    api 用例前置步骤（setup）可以用的接口：接口清单 ∪ 项目其余接口
      */
     static List<String> problemsOf(Map<String, Object> payload, List<String> httpMappings, boolean serviceE2e,
-                                   boolean projectStartable) {
+                                   boolean projectStartable, List<String> setupMappings) {
         List<String> problems = new ArrayList<>();
         if (payload == null) {
             problems.add("没有返回内容");
@@ -246,6 +276,43 @@ public class SpecStage implements StageHandler {
                     problems.add("api 用例「" + testCase.get("name") + "」必须是黑盒请求：对真实启动的服务直接发请求，"
                             + "不能依赖 mock / 测试上下文预设内部状态（这类场景写成 unit 用例）");
                 }
+                // 前置步骤的格式与路径在 Spec 阶段就校验，别等 E2E 才发现数据造不出来
+                Object setup = testCase.get("setup");
+                if (setup != null && !(setup instanceof List<?>)) {
+                    problems.add("api 用例「" + testCase.get("name") + "」的 setup 必须是步骤数组");
+                } else if (setup instanceof List<?> setupSteps) {
+                    for (int s = 0; s < setupSteps.size(); s++) {
+                        Object step = setupSteps.get(s);
+                        String[] setupRequest = step instanceof Map<?, ?> setupMap
+                                ? parseRequest(String.valueOf(setupMap.get("target"))) : null;
+                        if (setupRequest == null) {
+                            problems.add("api 用例「" + testCase.get("name") + "」的 setup[" + s
+                                    + "] 的 target 应形如「POST /api/rooms」");
+                        } else if (!setupMappings.isEmpty()
+                                && !HttpMappingScanner.matches(setupMappings, setupRequest[0], setupRequest[1])) {
+                            problems.add("api 用例「" + testCase.get("name") + "」的 setup[" + s + "] 的路径 "
+                                    + setupRequest[0] + " " + setupRequest[1] + " 不在接口清单中");
+                        }
+                        // 2026-12-20 真机：模型给「先查一下列表」的步骤也写了 capture（beforeRooms）——capture 只会取响应里的 id，
+                        // 列表接口取不到，E2E 上这条用例必然失败。后面没有同名占位符要填的 capture 在这里就拒掉
+                        if (step instanceof Map<?, ?> setupMap && !blank(setupMap.get("capture"))) {
+                            String variable = setupMap.get("capture").toString().trim();
+                            boolean used = placeholderUsed(testCase.get("target"), variable)
+                                    || placeholderUsed(testCase.get("body"), variable);
+                            for (int later = s + 1; later < setupSteps.size() && !used; later++) {
+                                if (setupSteps.get(later) instanceof Map<?, ?> laterStep) {
+                                    used = placeholderUsed(laterStep.get("target"), variable)
+                                            || placeholderUsed(laterStep.get("body"), variable);
+                                }
+                            }
+                            if (!used) {
+                                problems.add("api 用例「" + testCase.get("name") + "」的 setup[" + s + "] 的 capture「" + variable
+                                        + "」后面没有用到：capture 只用来把这一步响应里的 id 记给后面的同名占位符 {" + variable
+                                        + "}；只是先发一个请求、不取 id 的前置步骤不要写 capture（列表接口的响应里也没有 id）");
+                            }
+                        }
+                    }
+                }
             }
         }
         if (!hasRegression) {
@@ -285,6 +352,22 @@ public class SpecStage implements StageHandler {
     }
 
     private static final Pattern API_PATH = Pattern.compile("(/[A-Za-z0-9_\\-./{}*]+)");
+    /** setup 的 capture 对应的同名占位符 {@code {name}}：只认标识符形式，JSON 里的花括号不算 */
+    private static final Pattern CAPTURE_PLACEHOLDER = Pattern.compile("\\{([A-Za-z_][A-Za-z0-9_]*)}");
+
+    /** 文本里是否出现了 {@code {variable}} 占位符。 */
+    static boolean placeholderUsed(Object text, String variable) {
+        if (text == null) {
+            return false;
+        }
+        Matcher m = CAPTURE_PLACEHOLDER.matcher(text.toString());
+        while (m.find()) {
+            if (m.group(1).equals(variable)) {
+                return true;
+            }
+        }
+        return false;
+    }
 
     /** 从路径出现的位置往前找最近的 HTTP 方法词；没有时返回 null。 */
     private static String methodMentioned(String text, int before) {
@@ -322,6 +405,31 @@ public class SpecStage implements StageHandler {
     }
 
     // ──────────────────────────── 工具 ────────────────────────────
+
+    /** 前置步骤可以用的其它接口：项目全部接口映射里不在接口清单中的那些（最多 40 条）。 */
+    static List<String> setupMappingsOf(Path project, List<String> mappings) {
+        List<String> out = new ArrayList<>();
+        for (String mapping : HttpMappingScanner.scan(project)) {
+            if (!mappings.contains(mapping)) {
+                out.add(mapping);
+                if (out.size() >= 40) {
+                    break;
+                }
+            }
+        }
+        return out;
+    }
+
+    /** 接口清单 ∪ 前置步骤可用的接口（去重，保持顺序）。 */
+    static List<String> unionMappings(List<String> first, List<String> second) {
+        List<String> out = new ArrayList<>(first);
+        for (String mapping : second) {
+            if (!out.contains(mapping)) {
+                out.add(mapping);
+            }
+        }
+        return out;
+    }
 
     private static boolean blank(Object value) {
         return value == null || String.valueOf(value).isBlank();

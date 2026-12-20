@@ -126,7 +126,7 @@ public class DebtMigrationService implements ApplicationRunner {
         return switch (oldStatus == null ? "NEW" : oldStatus) {
             case "RUNNING" -> "in_progress";
             case "WAITING" -> "in_review";
-            case "DONE", "IGNORED" -> "done";
+            case "DONE", "IGNORED", "VANISHED" -> "done";
             default -> "todo"; // NEW / FAILED → 可派发
         };
     }

@@ -26,6 +26,10 @@ public class WorkbenchFixRun {
     public static final String STATUS_ABORTED = "ABORTED";
     /** 后端重启时仍在 RUNNING 的运行：等待手动继续 */
     public static final String STATUS_INTERRUPTED = "INTERRUPTED";
+    /** 证据阶段判定待办不成立（2026-12-20 拍板）：不是修复失败，待办已置为已忽略并写明理由；不可重试 */
+    public static final String STATUS_INVALID = "INVALID";
+    /** INVALID 运行的错误信息（也是待办的关闭理由）以它开头；启动时的历史订正按它识别旧口径的失败运行 */
+    public static final String INVALID_REASON_PREFIX = "待办不成立";
 
     private Long id;
     private String itemKey;

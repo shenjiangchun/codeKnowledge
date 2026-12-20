@@ -15,6 +15,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 import jakarta.annotation.PostConstruct;
+import java.util.Objects;
 import java.util.UUID;
 
 /**
@@ -81,8 +82,41 @@ public class FixRunService {
         if (interrupted > 0) {
             log.info("[WorkbenchFix] 重启恢复：{} 个运行标为 INTERRUPTED，等待手动继续", interrupted);
         }
+        migrateLegacyInvalidRuns();
         // 被中断的运行让出了执行槽位，排队中的按先来后到补位
         drain();
+    }
+
+    /**
+     * 历史数据订正（2026-12-20 拍板 B 落地前的旧口径）：那时证据阶段判「待办不成立」的运行按「失败」收尾，
+     * 待办留在「修复失败」里算未完成、还给「继续」。启动时把这些运行改成 INVALID、仍停在失败态的待办改成已忽略
+     * （理由沿用当时的结论，可恢复），会话按完成收尾并回写源 issue。
+     * 待办已经被后续运行或人工处理过的（不是失败态、或当前运行已换成别的）不动。
+     */
+    void migrateLegacyInvalidRuns() {
+        int runs = 0;
+        for (WorkbenchFixRun run : runRepository.listByStatus(WorkbenchFixRun.STATUS_FAILED)) {
+            String reason = run.getErrorMessage();
+            if (reason == null || !reason.startsWith(WorkbenchFixRun.INVALID_REASON_PREFIX)) {
+                continue;
+            }
+            run.setStatus(WorkbenchFixRun.STATUS_INVALID);
+            runRepository.save(run);
+            runs++;
+            if (run.getSessionId() != null) {
+                sessionRepository.updateStatus(run.getSessionId(), SessionStatus.DONE);
+            }
+            WorkbenchItem item = workbenchRepository.findByKey(run.getItemKey());
+            if (item != null && WorkbenchItem.STATUS_FAILED.equals(item.getStatus())
+                    && Objects.equals(item.getCurrentRunId(), run.getId())) {
+                workbenchRepository.updateStatus(item.getId(), WorkbenchItem.STATUS_IGNORED, run.getId(), reason);
+                statusMirror.onItemStatusChanged(run.getItemKey(), WorkbenchItem.STATUS_IGNORED,
+                        "待办不成立，已自动忽略并关单：" + reason);
+            }
+        }
+        if (runs > 0) {
+            log.info("[WorkbenchFix] 历史订正：{} 个旧口径下按失败收尾的「待办不成立」运行改为 INVALID，待办改为已忽略", runs);
+        }
     }
 
     /**
@@ -101,6 +135,10 @@ public class FixRunService {
         }
         if (runRepository.findActiveByItemKey(itemKey).isPresent()) {
             return StartResult.error("该待办已有正在进行的修复");
+        }
+        String blocked = startBlockedReason(item);
+        if (blocked != null) {
+            return StartResult.error(blocked);
         }
 
         AgentSession session = sessionRepository.save(
@@ -151,12 +189,36 @@ public class FixRunService {
             if (next == null) {
                 return;
             }
+            WorkbenchItem item = workbenchRepository.findByKey(next.getItemKey());
+            String blocked = item == null ? "待办不存在" : startBlockedReason(item);
+            if (blocked != null) {
+                // 排队期间待办已经关闭（已消失 / 已忽略 / 已完成）：这次修复没有对象了，直接结束，不动待办状态
+                next.setStatus(WorkbenchFixRun.STATUS_ABORTED);
+                next.setErrorMessage("排队期间待办已关闭，修复未执行：" + blocked);
+                runRepository.save(next);
+                if (next.getSessionId() != null) {
+                    sessionRepository.updateStatus(next.getSessionId(), SessionStatus.ABORTED);
+                }
+                log.info("[WorkbenchFix] 排队排水：runId={} 的待办已关闭，修复未执行 item={}", next.getId(), next.getItemKey());
+                continue;
+            }
             next.setStatus(WorkbenchFixRun.STATUS_RUNNING);
             runRepository.save(next);
             syncItemStatus(next.getItemKey(), WorkbenchItem.STATUS_RUNNING, next.getId());
             log.info("[WorkbenchFix] 排队排水：runId={} 开始执行 item={}", next.getId(), next.getItemKey());
             runner.submit(next);
         }
+    }
+
+    /** 待办当前状态不能发起修复的原因（已完成 / 已忽略 / 已消失要先恢复为待处理）；可以发起时返回 null。 */
+    static String startBlockedReason(WorkbenchItem item) {
+        String status = item.getStatus() == null ? WorkbenchItem.STATUS_NEW : item.getStatus();
+        return switch (status) {
+            case WorkbenchItem.STATUS_DONE -> "已完成的待办不能再次发起修复，请先恢复为待处理";
+            case WorkbenchItem.STATUS_IGNORED -> "待办已忽略，请先恢复为待处理";
+            case WorkbenchItem.STATUS_VANISHED -> "待办已消失（最新一轮分析里已没有这个问题），请先恢复为待处理";
+            default -> null;
+        };
     }
 
     public record StartResult(boolean ok, String error, WorkbenchFixRun run) {
@@ -252,6 +314,12 @@ public class FixRunService {
         if (!WorkbenchFixRun.STATUS_INTERRUPTED.equals(run.getStatus())
                 && !WorkbenchFixRun.STATUS_FAILED.equals(run.getStatus())) {
             return ConfirmOutcome.error("运行不在可继续的状态（当前：" + run.getStatus() + "）");
+        }
+        if (run.getWorktreePath() != null
+                && !java.nio.file.Files.isDirectory(java.nio.file.Path.of(run.getWorktreePath()))) {
+            // 终态满保留期后工作区被 FixWorktreeJanitor 回收（分支保留）：没有现场可以原地继续了
+            return ConfirmOutcome.error("这次修复的工作区已回收（终态满保留期后自动清理，分支 "
+                    + run.getBranchName() + " 保留），不能原地继续，请重新发起修复");
         }
         run.setStatus(WorkbenchFixRun.STATUS_RUNNING);
         run.setErrorMessage(null);

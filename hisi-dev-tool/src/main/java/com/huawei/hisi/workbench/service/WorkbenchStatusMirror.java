@@ -18,13 +18,13 @@ import java.util.Optional;
  * 同一件事在「技术债看板」和「Issues」两处永远只有一个状态。</p>
  *
  * <p>口径与 {@code DebtMigrationService.mapStatus} 完全一致：
- * NEW/FAILED→todo、RUNNING→in_progress、WAITING→in_review、DONE/IGNORED→done；
+ * NEW/FAILED→todo、RUNNING→in_progress、WAITING→in_review、DONE/IGNORED/VANISHED→done；
  * 反向：todo→NEW、in_progress→RUNNING、in_review→WAITING、done→DONE。</p>
  *
  * <p>幂等收敛（两层）：① 正向回写（待办→issue）触发 applyStatus，其债务钩子又反向回调（issue→待办）——
  * 用线程级「正向进行中」标记直接跳过，待办状态以正向写入者为准（否则 IGNORED→done 会把待办自己的
  * IGNORED 改写成 DONE）；② 外部 issue 状态变化反向回写前，待办当前状态映射回 issue 已是目标态的也跳过
- * （IGNORED 与 DONE 都映射 done，外部关单不应把 IGNORED 待办改成 DONE）。</p>
+ * （IGNORED / VANISHED 与 DONE 都映射 done，外部关单不应把它们改成 DONE）。</p>
  */
 @Slf4j
 @Service
@@ -49,7 +49,7 @@ public class WorkbenchStatusMirror {
         return switch (itemStatus == null ? "NEW" : itemStatus) {
             case "RUNNING" -> "in_progress";
             case "WAITING" -> "in_review";
-            case "DONE", "IGNORED" -> "done";
+            case "DONE", "IGNORED", "VANISHED" -> "done";
             default -> "todo"; // NEW / FAILED → 可派发
         };
     }
@@ -66,6 +66,14 @@ public class WorkbenchStatusMirror {
 
     /** 待办状态变化（修复流/手动操作）→ 回写源 issue（仅 debt 类型的映射 issue）。 */
     public void onItemStatusChanged(String itemKey, String newStatus) {
+        onItemStatusChanged(itemKey, newStatus, null);
+    }
+
+    /**
+     * 同上。{@code reason} 非空时原样作为回写评论：平台自动关单/恢复（已消失、待办不成立、再次出现）
+     * 要在 issue 上说清为什么，不能只留一句「状态同步为 done」。
+     */
+    public void onItemStatusChanged(String itemKey, String newStatus, String reason) {
         Long issueId = issueIdByItemKey(itemKey);
         if (issueId == null) {
             return;
@@ -82,8 +90,8 @@ public class WorkbenchStatusMirror {
         forwardInProgress.set(true);
         try {
             if (issueTransitionService.applyStatus(issueId, target, "runtime", null)) {
-                issueRepository.addComment(issueId, "runtime",
-                        "由技术债看板驱动：待办状态变为「" + newStatus + "」，issue 状态同步为「" + target + "」");
+                issueRepository.addComment(issueId, "runtime", reason != null ? reason
+                        : "由技术债看板驱动：待办状态变为「" + newStatus + "」，issue 状态同步为「" + target + "」");
                 log.info("[WorkbenchMirror] 待办→issue：item={} → issue={} status={}", itemKey, issueId, target);
             }
         } finally {
@@ -102,16 +110,17 @@ public class WorkbenchStatusMirror {
             return;
         }
         String target = issueToItem(issueStatus);
-        // 幂等收敛：待办当前状态映射回 issue 已是同一状态时跳过——IGNORED 与 DONE 都映射 done，
-        // 外部关单不应把 IGNORED 待办改写成 DONE
+        // 幂等收敛：待办当前状态映射回 issue 已是同一状态时跳过——IGNORED / VANISHED 与 DONE 都映射 done，
+        // 外部关单不应把它们改写成 DONE
         List<String> current = jdbc.query(
                 "SELECT status FROM workbench_item WHERE id = ? LIMIT 1",
                 (rs, n) -> rs.getString("status"), debtId);
         if (!current.isEmpty() && issueStatus.equals(itemToIssue(current.get(0)))) {
             return;
         }
+        // 状态是外部改的：清掉平台写入的关闭理由（已消失 / 不成立），待办不再带着旧理由
         int updated = jdbc.update(
-                "UPDATE workbench_item SET status = ? WHERE id = ? AND status <> ?",
+                "UPDATE workbench_item SET status = ?, close_reason = NULL WHERE id = ? AND status <> ?",
                 target, debtId, target);
         if (updated > 0) {
             log.info("[WorkbenchMirror] issue→待办：issue={} → debtId={} status={}", issueId, debtId, target);

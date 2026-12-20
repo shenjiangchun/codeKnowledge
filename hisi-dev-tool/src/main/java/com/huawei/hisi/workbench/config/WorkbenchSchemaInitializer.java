@@ -59,6 +59,9 @@ public class WorkbenchSchemaInitializer {
         jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_workbench_item_status ON workbench_item(status)");
         jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_workbench_item_project ON workbench_item(project_path)");
         jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_workbench_item_source ON workbench_item(source)");
+        // 关闭理由（已消失 / 待办不成立）与「人工恢复过、不再自动转已消失」标记，老库补列
+        addColumnIfAbsent("workbench_item", "close_reason", "TEXT");
+        addColumnIfAbsent("workbench_item", "manual_keep", "INTEGER DEFAULT 0");
 
         jdbcTemplate.execute("""
             CREATE TABLE IF NOT EXISTS workbench_item_day (

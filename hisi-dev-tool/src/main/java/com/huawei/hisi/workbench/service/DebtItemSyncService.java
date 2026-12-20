@@ -38,6 +38,11 @@ import java.util.Set;
  * （IGNORED / DONE / RUNNING / WAITING）不会被同步覆盖。聚合只做读表，
  * 图谱影响面在详情接口按需查询，避免批量同步拖慢。
  *
+ * <p><b>陈旧待办（2026-12-20 拍板）：</b>本轮读过的来源范围里没有再出现的未完成待办（NEW / FAILED）
+ * 自动转为「已消失」——不计入未完成、保留历史、可恢复，已映射的团队 issue 一并关单并写明理由。
+ * 只有「读过且没有」才算消失：没读过的范围（内网平台、没有新鲜深度分析也没读快照的项目）不动；
+ * 来源里再次出现的已消失待办自动恢复为待处理；人工恢复过的待办不再自动转走。
+ *
  * <p>每轮汇总落库后发布 {@link WorkbenchItemsSyncedEvent}：下游（技术债映射）
  * 据此把新增待办接进团队看板，不必等下一次重启。
  */
@@ -57,6 +62,8 @@ public class DebtItemSyncService {
     private final IntranetSyncService intranetSyncService;
     private final ObjectMapper objectMapper;
     private final ApplicationEventPublisher eventPublisher;
+    /** 已消失 / 再次出现 → 回写已映射的团队 issue。 */
+    private final WorkbenchStatusMirror statusMirror;
 
     private final boolean syncEnabled;
 
@@ -68,6 +75,7 @@ public class DebtItemSyncService {
                                IntranetSyncService intranetSyncService,
                                ObjectMapper objectMapper,
                                ApplicationEventPublisher eventPublisher,
+                               WorkbenchStatusMirror statusMirror,
                                @Value("${workbench.sync.enabled:true}") boolean syncEnabled) {
         this.logRepository = logRepository;
         this.appLogConfigRepository = appLogConfigRepository;
@@ -77,6 +85,7 @@ public class DebtItemSyncService {
         this.intranetSyncService = intranetSyncService;
         this.objectMapper = objectMapper;
         this.eventPublisher = eventPublisher;
+        this.statusMirror = statusMirror;
         this.syncEnabled = syncEnabled;
     }
 
@@ -87,9 +96,9 @@ public class DebtItemSyncService {
         }
         try {
             SyncStats stats = sync();
-            if (stats.changed() > 0) {
-                log.info("[WorkbenchSync] 同步完成: 日志 {} 条，架构 {} 条，待办表更新 {} 项",
-                        stats.logItems(), stats.archItems(), stats.changed());
+            if (stats.changed() > 0 || stats.vanished() > 0) {
+                log.info("[WorkbenchSync] 同步完成: 日志 {} 条，架构 {} 条，待办表更新 {} 项，已消失 {} 项，恢复 {} 项",
+                        stats.logItems(), stats.archItems(), stats.changed(), stats.vanished(), stats.reappeared());
             }
         } catch (Exception e) {
             // 定时任务失败只记录，不打断服务；手动同步接口会返回错误
@@ -97,35 +106,46 @@ public class DebtItemSyncService {
         }
     }
 
-    public record SyncStats(int logItems, int archItems, int intranetItems, int changed) {
-        static SyncStats of(int logItems, int archItems, int intranetItems, int changed) {
-            return new SyncStats(logItems, archItems, intranetItems, changed);
-        }
-    }
+    public record SyncStats(int logItems, int archItems, int intranetItems, int changed, int vanished, int reappeared) {}
+
+    /**
+     * 本轮同步实际读过的来源范围。消失判定只在这些范围里做：
+     * {@code aiProjects} = 读到了 7 天内最新一次深度分析的项目（不论有没有判定出问题）；
+     * {@code ruleProjects} = 回退读了最新规则快照的项目。
+     */
+    private record Coverage(Set<String> aiProjects, Set<String> ruleProjects) {}
 
     /** 手动/定时共用：聚合日志、架构与内网平台产出，返回统计。 */
     public SyncStats sync() {
-        List<WorkbenchItem> candidates = new ArrayList<>();
-        candidates.addAll(syncLogReports());
-        candidates.addAll(syncArchitecture());
+        List<WorkbenchItem> logCandidates = syncLogReports();
+        ArchSync arch = syncArchitecture();
+        List<WorkbenchItem> candidates = new ArrayList<>(logCandidates);
+        candidates.addAll(arch.items());
         candidates.addAll(intranetSyncService.syncIntranet());
-        if (candidates.isEmpty()) {
-            return SyncStats.of(0, 0, 0, 0);
-        }
 
-        Set<String> existingKeys = new LinkedHashSet<>();
         Map<String, WorkbenchItem> existing = new HashMap<>();
         for (WorkbenchItem item : workbenchRepository.listItems()) {
-            existingKeys.add(item.getItemKey());
             existing.put(item.getItemKey(), item);
         }
         int created = 0;
+        int reappeared = 0;
+        Set<String> candidateKeys = new LinkedHashSet<>();
         for (WorkbenchItem item : candidates) {
-            if (!existingKeys.contains(item.getItemKey())) {
+            candidateKeys.add(item.getItemKey());
+            WorkbenchItem prev = existing.get(item.getItemKey());
+            if (prev == null) {
                 created++;
             }
-            WorkbenchItem prev = existing.get(item.getItemKey());
             workbenchRepository.upsertItem(item);
+            // 来源里再次出现：平台自己转走的（已消失）由平台自己恢复，回到待处理
+            if (prev != null && WorkbenchItem.STATUS_VANISHED.equals(prev.getStatus())) {
+                workbenchRepository.updateStatus(prev.getId(), WorkbenchItem.STATUS_NEW, prev.getCurrentRunId());
+                statusMirror.onItemStatusChanged(item.getItemKey(), WorkbenchItem.STATUS_NEW, REAPPEAR_COMMENT);
+                reappeared++;
+            } else if (prev != null && Boolean.TRUE.equals(prev.getManualKeep())) {
+                // 人工保留过的待办重新被来源列出：恢复正常跟踪，下次真的消失时再自动转走
+                workbenchRepository.clearManualKeep(prev.getId());
+            }
             // 近 7 日趋势 = 每日「新增出现次数」：只在待办首次出现、或累计出现次数较上次
             // 同步有增长时给今天记账（增量），其余同步不动 day 表。此前每轮同步都给所有
             // 待办把今天的累计数盖章一遍，导致所有曲线一模一样。
@@ -139,11 +159,16 @@ public class DebtItemSyncService {
                 }
             }
         }
-        long logItems = candidates.stream().filter(i -> WorkbenchItem.SOURCE_LOG.equals(i.getSource())).count();
+        int vanished = closeVanished(existing, candidateKeys, new Coverage(arch.aiProjects(), arch.ruleProjects()));
+        if (candidates.isEmpty() && vanished == 0) {
+            return new SyncStats(0, 0, 0, 0, 0, 0);
+        }
+
+        long logItems = logCandidates.size();
         long intranetItems = candidates.stream().filter(i -> WorkbenchItem.SOURCE_INTRANET.equals(i.getSource())).count();
         long archItems = candidates.size() - logItems - intranetItems;
-        log.info("[WorkbenchSync] 候选 {} 条（新增 {}），日志 {} 架构 {} 内网 {}",
-                candidates.size(), created, logItems, archItems, intranetItems);
+        log.info("[WorkbenchSync] 候选 {} 条（新增 {}），日志 {} 架构 {} 内网 {}，已消失 {} 恢复 {}",
+                candidates.size(), created, logItems, archItems, intranetItems, vanished, reappeared);
         // 落库后通知下游（技术债映射）。它是汇总的「后续动作」：下游失败只记录，
         // 不能让已经落库的汇总被当成失败（定时任务会记一条误导性的错误，手动接口会返回 500）
         try {
@@ -151,9 +176,93 @@ public class DebtItemSyncService {
         } catch (Exception e) {
             log.error("[WorkbenchSync] 汇总后的后续处理失败（技术债映射会在下次汇总或重启时重试）", e);
         }
-        return SyncStats.of((int) logItems, (int) archItems, (int) intranetItems, created);
+        return new SyncStats((int) logItems, (int) archItems, (int) intranetItems, created, vanished, reappeared);
     }
 
+    static final String REAPPEAR_COMMENT = "问题在最新一轮来源产出里再次出现，待办恢复为待处理，issue 同步重新打开";
+
+    /**
+     * 本轮读过的来源范围里没有再出现的未完成待办（NEW / FAILED）→ 「已消失」。
+     * 在处理中的（RUNNING / WAITING）和已是终态的（DONE / IGNORED）不动；人工恢复过的不再自动转走。
+     */
+    private int closeVanished(Map<String, WorkbenchItem> existing, Set<String> candidateKeys, Coverage coverage) {
+        int vanished = 0;
+        for (WorkbenchItem item : existing.values()) {
+            boolean open = WorkbenchItem.STATUS_NEW.equals(item.getStatus())
+                    || WorkbenchItem.STATUS_FAILED.equals(item.getStatus());
+            if (!open || candidateKeys.contains(item.getItemKey())
+                    || Boolean.TRUE.equals(item.getManualKeep())) {
+                continue;
+            }
+            String reason = vanishReasonOf(item, coverage);
+            if (reason == null) {
+                continue;
+            }
+            workbenchRepository.updateStatus(item.getId(), WorkbenchItem.STATUS_VANISHED, item.getCurrentRunId(), reason);
+            statusMirror.onItemStatusChanged(item.getItemKey(), WorkbenchItem.STATUS_VANISHED,
+                    "待办已消失，自动关单：" + reason + "。问题再次出现时会自动恢复；如果它仍然需要处理，"
+                            + "可以在技术债看板恢复这条待办。");
+            log.info("[WorkbenchSync] 待办已消失 item={} reason={}", item.getItemKey(), reason);
+            vanished++;
+        }
+        return vanished;
+    }
+
+    /**
+     * 这条待办的来源在本轮读过的范围里、却没有再出现 → 消失理由；来源本轮没读到则返回 null（不判定）。
+     */
+    private String vanishReasonOf(WorkbenchItem item, Coverage coverage) {
+        String project = item.getProjectPath();
+        String source = item.getSource() == null ? "" : item.getSource();
+        switch (source) {
+            case WorkbenchItem.SOURCE_ARCH_AI -> {
+                return coverage.aiProjects().contains(project) ? "最新一轮架构深度分析已不再判定此问题" : null;
+            }
+            case WorkbenchItem.SOURCE_ARCH_RULE -> {
+                if (coverage.ruleProjects().contains(project)) {
+                    return "最新健康度快照里已不存在此问题";
+                }
+                return coverage.aiProjects().contains(project) ? "项目已有更新的架构深度分析，其中没有此问题" : null;
+            }
+            case WorkbenchItem.SOURCE_LOG -> {
+                return logVanishReason(item);
+            }
+            default -> {
+                // 内网平台：适配器失败时只记日志并返回空列表（IntranetPlatformRegistry.pullAll），
+                // 分不清「平台没有这个问题」和「没拉到」，不判定
+                return null;
+            }
+        }
+    }
+
+    /** 日志待办：报告被删、或重新分析后问题指纹变了，才算消失；报告还在分析中时不动，分析完的下一轮再判定。 */
+    private String logVanishReason(WorkbenchItem item) {
+        Long reportId = reportIdOf(item);
+        if (reportId == null) {
+            return null;
+        }
+        LogAnalysisReportEntity report = logRepository.findById(reportId);
+        if (report == null) {
+            return "日志分析报告 #" + reportId + " 已删除";
+        }
+        if (!"completed".equals(report.getStatus())) {
+            return null;
+        }
+        return "日志分析报告 #" + reportId + " 重新分析后已不再出现此问题";
+    }
+
+    private Long reportIdOf(WorkbenchItem item) {
+        Map<String, Object> ref = parseJson(item.getSourceRefJson());
+        Object raw = ref == null ? null : ref.get("reportId");
+        if (raw == null) {
+            return null;
+        }
+        try {
+            return Long.parseLong(String.valueOf(raw));
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
     // ──────────────────────────── 日志报告 ────────────────────────────
 
     private List<WorkbenchItem> syncLogReports() {
@@ -309,9 +418,14 @@ public class DebtItemSyncService {
 
     // ──────────────────────────── 架构产出 ────────────────────────────
 
+    /** 架构来源本轮的候选，以及读过的范围：{@code aiProjects} 取到了新鲜深度分析的项目、{@code ruleProjects} 回退读了快照的项目。 */
+    private record ArchSync(List<WorkbenchItem> items, Set<String> aiProjects, Set<String> ruleProjects) {}
+
     @SuppressWarnings("unchecked")
-    private List<WorkbenchItem> syncArchitecture() {
+    private ArchSync syncArchitecture() {
         List<WorkbenchItem> items = new ArrayList<>();
+        Set<String> aiProjects = new LinkedHashSet<>();
+        Set<String> ruleProjects = new LinkedHashSet<>();
         long freshAfter = System.currentTimeMillis() / 1000L - ARCH_AI_FRESH_SECONDS;
 
         // 每个项目取 7 天内最新一次深度分析；项目名集合同时供规则快照回退
@@ -335,7 +449,9 @@ public class DebtItemSyncService {
             ArchAnalysis analysis = new ArchAnalysis(event.getSessionId(), issues, rootCauseResult);
             for (String project : projects) {
                 // 事件按时间倒序返回：每项目只留最新一次分析
-                aiIssuesByProject.putIfAbsent(project, analysis);
+                if (aiIssuesByProject.putIfAbsent(project, analysis) == null) {
+                    aiProjects.add(project);
+                }
             }
         }
 
@@ -347,7 +463,8 @@ public class DebtItemSyncService {
 
         // 没有新鲜深度分析的项目：退回最新规则快照（scope 即项目路径）
         for (String scope : snapshotRepository.listScopes()) {
-            if (aiIssuesByProject.containsKey(PathUtils.normalize(scope))) {
+            String project = PathUtils.normalize(scope);
+            if (aiIssuesByProject.containsKey(project)) {
                 continue;
             }
             ArchDiagnosisSnapshot snapshot = snapshotRepository.findLatestByScope(scope);
@@ -357,10 +474,11 @@ public class DebtItemSyncService {
             Map<String, Object> report = parseJson(snapshot.getReportJson());
             List<Map<String, Object>> issues = asMapList(report == null ? null : report.get("issues"));
             for (Map<String, Object> issue : issues) {
-                items.add(toArchRuleItem(PathUtils.normalize(scope), snapshot, issue));
+                items.add(toArchRuleItem(project, snapshot, issue));
             }
+            ruleProjects.add(project);
         }
-        return items;
+        return new ArchSync(items, aiProjects, ruleProjects);
     }
 
     /** 一次架构深度分析的产出：会话 ID、问题列表和完整结果（含路线图）。 */

@@ -4,7 +4,7 @@
  */
 import request from '@/utils/request'
 import type {
-  FixRunDetail, WorkbenchFixRun, WorkbenchItem, WorkbenchSummary,
+  FixRunDetail, WorkbenchFixRun, WorkbenchItem, WorkbenchSummary, WorkbenchSyncResult,
 } from '@/types/workbench'
 
 const BASE = '/workbench'
@@ -16,7 +16,7 @@ export const workbenchApi = {
   items(): Promise<WorkbenchItem[]> {
     return request.get(`${BASE}/items`)
   },
-  sync(): Promise<{ logItems: number; archItems: number; created: number }> {
+  sync(): Promise<WorkbenchSyncResult> {
     return request.post(`${BASE}/items/sync`)
   },
   // itemKey 含冒号/斜杠不能进 URL 路径：操作接口一律用数字 id 定位

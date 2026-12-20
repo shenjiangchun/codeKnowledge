@@ -15,6 +15,7 @@ import java.util.List;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -151,5 +152,30 @@ class WorkbenchStatusMirrorTest {
         mirror.onItemStatusChanged("no:such:item", "DONE");
         mirror.onIssueStatusChanged(999L, "done");
         assertEquals("NEW", itemStatus());
+    }
+
+    @Test
+    @DisplayName("正向：待办已消失 → issue done，评论写明消失理由；待办保持 VANISHED")
+    void vanishedClosesTheIssueWithTheGivenReason() {
+        jdbc.update("UPDATE workbench_item SET status = 'VANISHED', close_reason = '快照里已不存在' WHERE id = ?", itemId);
+
+        mirror.onItemStatusChanged("arch:rule:P:e1", "VANISHED", "待办已消失，自动关单：快照里已不存在。可以恢复。");
+
+        verify(issueRepository).setStatus(22L, 1, "done");
+        // 自动关单不能只留一句「状态同步为 done」：理由要原样写到 issue 上
+        verify(issueRepository).addComment(22L, "runtime", "待办已消失，自动关单：快照里已不存在。可以恢复。");
+        assertEquals("VANISHED", itemStatus(), "VANISHED 与 DONE 都映射 done，反向回写必须收敛到不动");
+    }
+
+    @Test
+    @DisplayName("反向：外部重新打开 issue → 已消失的待办回到 NEW，并清掉平台写的消失理由")
+    void externalReopenRestoresAVanishedItemAndClearsTheCloseReason() {
+        jdbc.update("UPDATE workbench_item SET status = 'VANISHED', close_reason = '快照里已不存在' WHERE id = ?", itemId);
+        // setUp 里 issue 是 todo：相当于有人在 Issues 页把它重新打开了
+
+        mirror.onIssueStatusChanged(22L, "todo");
+
+        assertEquals("NEW", itemStatus());
+        assertNull(jdbc.queryForObject("SELECT close_reason FROM workbench_item WHERE id = ?", String.class, itemId));
     }
 }

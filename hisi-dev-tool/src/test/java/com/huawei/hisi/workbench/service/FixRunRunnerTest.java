@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.huawei.hisi.agentflow.AgentFlowCancelRegistry;
 import com.huawei.hisi.ram.model.AgentEvent;
 import com.huawei.hisi.ram.model.EventType;
+import com.huawei.hisi.ram.model.SessionStatus;
 import com.huawei.hisi.ram.repository.AgentSessionRepository;
 import com.huawei.hisi.workbench.model.WorkbenchFixRun;
 import com.huawei.hisi.workbench.model.WorkbenchItem;
@@ -30,6 +31,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
@@ -46,6 +48,7 @@ class FixRunRunnerTest {
     private AgentSessionRepository sessionRepository;
     private InMemoryAgentEvents eventRepository;
     private AgentFlowCancelRegistry cancelRegistry;
+    private WorkbenchStatusMirror statusMirror;
     private FixRunRunner runner;
     /** 每次落库时的运行状态，按时间顺序。 */
     private final List<String> savedStatuses = new CopyOnWriteArrayList<>();
@@ -60,6 +63,7 @@ class FixRunRunnerTest {
         sessionRepository = mock(AgentSessionRepository.class);
         eventRepository = new InMemoryAgentEvents();
         cancelRegistry = new AgentFlowCancelRegistry();
+        statusMirror = mock(WorkbenchStatusMirror.class);
         WorkbenchItem item = WorkbenchItem.builder().id(11L).itemKey("k1").projectPath("P").title("t").build();
         when(workbenchRepository.findByKey("k1")).thenReturn(item);
         when(runRepository.save(any())).thenAnswer(inv -> {
@@ -127,15 +131,16 @@ class FixRunRunnerTest {
     private void start(int stageIndex) {
         runner = new FixRunRunner(workbenchRepository, runRepository, sessionRepository, eventRepository,
                 cancelRegistry, new WorkbenchEventSink(eventRepository, new ObjectMapper()),
-                handlers(), new ObjectMapper(), mock(WorkbenchStatusMirror.class), 2, 2);
+                handlers(), new ObjectMapper(), statusMirror, 2, 2);
         runner.submit(run(stageIndex));
     }
 
-    /** 等运行走到终态（DONE / FAILED / ABORTED），返回那个状态。 */
+    /** 等运行走到终态（DONE / FAILED / ABORTED / INVALID），返回那个状态。 */
     private String awaitTerminalStatus() {
         for (int i = 0; i < 80; i++) {
             String status = savedStatuses.stream().filter(s -> WorkbenchFixRun.STATUS_DONE.equals(s)
-                    || WorkbenchFixRun.STATUS_FAILED.equals(s) || WorkbenchFixRun.STATUS_ABORTED.equals(s))
+                    || WorkbenchFixRun.STATUS_FAILED.equals(s) || WorkbenchFixRun.STATUS_ABORTED.equals(s)
+                    || WorkbenchFixRun.STATUS_INVALID.equals(s))
                     .reduce((first, second) -> second).orElse(null);
             if (status != null) {
                 return status;
@@ -235,13 +240,33 @@ class FixRunRunnerTest {
     }
 
     @Test
+    void anInvalidOutcomeEndsTheRunAsInvalidAndIgnoresTheItemWithTheReason() {
+        // 2026-12-20 拍板：证据阶段判「待办不成立」→ 不是修复失败，待办直接已忽略并写明理由（可恢复）
+        scripts.put("evidence", ctx -> StageHandler.StageOutcome.invalid("待办不成立：启动类由框架调用，不是死代码"));
+
+        start(0);
+
+        assertEquals(WorkbenchFixRun.STATUS_INVALID, awaitTerminalStatus());
+        assertFalse(savedStatuses.contains(WorkbenchFixRun.STATUS_FAILED), "不成立不是失败：" + savedStatuses);
+        verify(workbenchRepository).updateStatus(11L, WorkbenchItem.STATUS_IGNORED, 9L,
+                "待办不成立：启动类由框架调用，不是死代码");
+        // 已映射的团队 issue 同步关单，评论里带理由
+        verify(statusMirror).onItemStatusChanged("k1", WorkbenchItem.STATUS_IGNORED,
+                "待办不成立，已自动忽略并关单：待办不成立：启动类由框架调用，不是死代码");
+        verify(sessionRepository).updateStatus(100L, SessionStatus.DONE);
+        // 后面的阶段一个都不跑
+        assertNull(seen.get("proposal"));
+        assertNull(seen.get("develop"));
+    }
+
+    @Test
     void parkingAtConfirmFiresTheSlotFreedCallback() {
         scripts.put("evidence", ctx -> StageHandler.StageOutcome.done(Map.of("anchors", anchors(2))));
         scripts.put("proposal", ctx -> StageHandler.StageOutcome.wait(Map.of("options", List.of(Map.of("id", "A")))));
         java.util.concurrent.atomic.AtomicLong parked = new java.util.concurrent.atomic.AtomicLong();
         runner = new FixRunRunner(workbenchRepository, runRepository, sessionRepository, eventRepository,
                 cancelRegistry, new WorkbenchEventSink(eventRepository, new ObjectMapper()),
-                handlers(), new ObjectMapper(), mock(WorkbenchStatusMirror.class), 2, 2);
+                handlers(), new ObjectMapper(), statusMirror, 2, 2);
         runner.setOnConfirmParked(parked::set);
         runner.submit(run(0));
 

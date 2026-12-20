@@ -115,6 +115,23 @@ public class GitExecutor {
     }
 
     /**
+     * 删除一个 worktree 目录，分支保留（提交都在分支上，之后可随时再检出）。
+     * 先 {@code git worktree remove --force}，再 prune 清掉主仓库里的登记；目录删不掉（被占用、主仓库已不在）
+     * 时返回 false，由调用方决定要不要直接删目录。
+     */
+    public boolean removeWorktree(String repoPath, String worktreePath) {
+        String target = worktreePath.replace('\\', '/');
+        log.info("[GitExecutor] removing worktree {} (branch kept)", target);
+        try {
+            exec(repoPath, "git", "worktree", "remove", "--force", target);
+        } catch (RuntimeException e) {
+            log.warn("[GitExecutor] worktree remove failed: {}", e.getMessage());
+        }
+        runQuietly(repoPath, "git", "worktree", "prune");
+        return !new File(worktreePath).exists();
+    }
+
+    /**
      * 探测仓库当前分支名（HEAD 所指的 local branch），用于 worktree 的 base branch。
      * 兼容 master / main / develop 等任意默认分支，避免硬编码 "master"。
      *

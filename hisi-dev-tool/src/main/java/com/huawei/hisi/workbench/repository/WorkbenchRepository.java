@@ -37,6 +37,8 @@ public class WorkbenchRepository {
             .firstSeenAt(rs.getObject("first_seen_at") != null ? rs.getLong("first_seen_at") : null)
             .lastSeenAt(rs.getObject("last_seen_at") != null ? rs.getLong("last_seen_at") : null)
             .currentRunId(rs.getObject("current_run_id") != null ? rs.getLong("current_run_id") : null)
+            .closeReason(rs.getString("close_reason"))
+            .manualKeep(rs.getObject("manual_keep") != null && rs.getBoolean("manual_keep"))
             .createdAt(rs.getObject("created_at") != null ? rs.getLong("created_at") : null)
             .updatedAt(rs.getObject("updated_at") != null ? rs.getLong("updated_at") : null)
             .build();
@@ -83,11 +85,36 @@ public class WorkbenchRepository {
      * 待办永远显示「待处理」。
      */
     public void updateStatus(long id, String status, Long currentRunId) {
+        updateStatus(id, status, currentRunId, null);
+    }
+
+    /**
+     * 同上，并写入关闭理由：已消失 / 待办不成立时传理由，其余状态传 null 即清空（恢复后的待办不再带着旧理由）。
+     */
+    public void updateStatus(long id, String status, Long currentRunId, String closeReason) {
         jdbcTemplate.update("""
             UPDATE workbench_item
-            SET status = ?, current_run_id = ?, updated_at = strftime('%s','now')
+            SET status = ?, current_run_id = ?, close_reason = ?, updated_at = strftime('%s','now')
             WHERE id = ?
-            """, status, currentRunId, id);
+            """, status, currentRunId, closeReason, id);
+    }
+
+    /**
+     * 人工恢复一条「已消失」的待办：回到待处理、清掉关闭理由，并打上「人工保留」——
+     * 否则下一轮同步（每 10 分钟）发现最新产出里还是没有它，又会自动转回已消失，恢复等于没恢复。
+     */
+    public void restoreVanished(long id) {
+        jdbcTemplate.update("""
+            UPDATE workbench_item
+            SET status = ?, close_reason = NULL, manual_keep = 1, updated_at = strftime('%s','now')
+            WHERE id = ?
+            """, WorkbenchItem.STATUS_NEW, id);
+    }
+
+    /** 来源里再次列出了这条待办：清掉「人工保留」，之后的消失判定照常。 */
+    public void clearManualKeep(long id) {
+        jdbcTemplate.update(
+                "UPDATE workbench_item SET manual_keep = 0, updated_at = strftime('%s','now') WHERE id = ?", id);
     }
 
     public WorkbenchItem findByKey(String itemKey) {

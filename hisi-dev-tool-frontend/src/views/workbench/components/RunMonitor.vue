@@ -11,6 +11,7 @@ import StagePanel from './StagePanel.vue'
 import { workbenchApi } from '@/api/workbench'
 import { useFixRunStream } from '@/composables/useFixRunStream'
 import type { WorkbenchItem } from '@/types/workbench'
+import { followingStageIndex } from '../monitorStage'
 
 const props = defineProps<{ runId: number; item: WorkbenchItem }>()
 const emit = defineEmits<{ (e: 'close'): void }>()
@@ -32,14 +33,21 @@ const logTail = computed(() => run.value?.logTail ?? [])
 const currentStageIndex = computed(() => run.value?.stageIndex ?? 0)
 const waiting = computed(() => run.value?.status === 'WAITING_CONFIRM')
 const queued = computed(() => run.value?.status === 'QUEUED')
-const finished = computed(() => !!run.value && ['DONE', 'FAILED', 'ABORTED'].includes(run.value.status))
+const finished = computed(() => !!run.value && ['DONE', 'FAILED', 'ABORTED', 'INVALID'].includes(run.value.status))
+/** 待办不成立：证据阶段核实后这条待办不成立，运行到此为止——不是失败，没有「继续」。 */
+const invalid = computed(() => run.value?.status === 'INVALID')
+const RUN_STATUS_LABEL: Record<string, string> = {
+  RUNNING: '修复中', WAITING_CONFIRM: '等你确认方案', QUEUED: '排队中，尚未开始', DONE: '已完成',
+  FAILED: '失败', ABORTED: '已中止', INTERRUPTED: '已中断（可继续）', INVALID: '待办不成立',
+}
 
 /** 选中的阶段跟着运行走到前沿；用户点过某一阶段后尊重用户的选择，但到了方案确认门一定回到方案确认。 */
-watch([() => run.value?.stageIndex ?? 0, waiting], ([index, isWaiting]) => {
+watch([() => run.value?.stageIndex ?? 0, waiting, () => run.value?.stages?.length ?? 0], ([index, isWaiting, count]) => {
   if (isWaiting) {
     selectedStage.value = 1
   } else if (!userPickedStage.value) {
-    selectedStage.value = index
+    // 跑完的运行 stageIndex 等于阶段数（越过后一个），夹到最后一个阶段，否则标题是空的
+    selectedStage.value = followingStageIndex(index, count)
   }
 }, { immediate: true })
 
@@ -78,6 +86,7 @@ watch(() => props.runId, load)
 const stageState = (index: number) => {
   const status = run.value?.status
   if (status === 'DONE') return 'done'
+  if (status === 'INVALID') return index === currentStageIndex.value ? 'invalid' : 'pending'
   if (status === 'FAILED' || status === 'ABORTED') {
     if (index === currentStageIndex.value) return 'failed'
     // 回到开发后又失败的运行，后面的阶段在上一轮已经跑过；其余没跑到的阶段不能显示成「完成」
@@ -88,7 +97,9 @@ const stageState = (index: number) => {
   if (index === currentStageIndex.value) return waiting.value ? 'waiting' : 'active'
   return 'pending'
 }
-const stateText: Record<string, string> = { pending: '未开始', active: '进行中', waiting: '等你确认', done: '完成', failed: '失败' }
+const stateText: Record<string, string> = {
+  pending: '未开始', active: '进行中', waiting: '等你确认', done: '完成', failed: '失败', invalid: '不成立',
+}
 
 async function confirm() {
   if (!chosenOption.value) {
@@ -157,7 +168,7 @@ watch(() => props.runId, () => {
     <header class="mo-head">
       <b>运行监视</b>
       <StageDots :run="run" :checkpoints="checkpoints" />
-      <span class="mo-status" :class="run.status">{{ waiting ? '等你确认方案' : queued ? '排队中，尚未开始' : run.status }}</span>
+      <span class="mo-status" :class="run.status">{{ RUN_STATUS_LABEL[run.status] ?? run.status }}</span>
       <span class="spacer" />
       <span class="wb-muted mo-hint">流程在后台运行，关闭监视器不会中断 · Esc 关闭</span>
       <el-button v-write v-if="run.status === 'RUNNING' || run.status === 'QUEUED'" size="small" type="danger" plain :loading="busy" @click="abortRun">中止</el-button>
@@ -186,10 +197,12 @@ watch(() => props.runId, () => {
             <em>{{ stateText[stageState(i)] }}</em>
           </li>
         </ol>
-        <dl class="mo-meta" v-if="run.worktreePath || run.branchName">
+        <!-- 待办不成立、没走到建工作区就失败的运行没有分支：结论 / 错误照样要显示 -->
+        <dl class="mo-meta" v-if="run.worktreePath || run.branchName || run.errorMessage || invalid">
           <div v-if="run.branchName"><dt>分支</dt><dd class="wb-mono">{{ run.branchName }}</dd></div>
           <div v-if="run.commitHash"><dt>提交</dt><dd class="wb-mono">{{ run.commitHash.slice(0, 10) }}</dd></div>
-          <div v-if="run.errorMessage"><dt>错误</dt><dd>{{ run.errorMessage }}</dd></div>
+          <div v-if="run.errorMessage"><dt>{{ invalid ? '结论' : '错误' }}</dt><dd>{{ run.errorMessage }}</dd></div>
+          <div v-if="invalid"><dt>后续</dt><dd>这条待办已自动忽略并写明理由，可以在待办详情里恢复后人工复核。</dd></div>
         </dl>
       </aside>
 
@@ -240,6 +253,7 @@ watch(() => props.runId, () => {
 .mo-status.WAITING_CONFIRM { background: var(--el-color-warning-light-7); color: var(--color-warn); }
 .mo-status.FAILED, .mo-status.ABORTED { background: var(--el-color-danger-light-7); color: var(--color-danger); }
 .mo-status.DONE { background: var(--el-color-success-light-7); color: var(--color-success); }
+.mo-status.INVALID { background: var(--el-fill-color); color: var(--el-text-color-secondary); }
 .spacer { flex: 1; }
 .mo-hint { font-size: 12px; }
 .mo-body { flex: 1; min-height: 0; display: grid; grid-template-columns: 260px minmax(0, 1fr) minmax(300px, 32%); gap: 12px; }

@@ -407,6 +407,10 @@ public class E2eStage implements StageHandler {
     /**
      * 两边都真的发了请求、失败后的状态码一样，才算「用例自身的问题」。修复新增的接口在基线上没有路由
      * （基线结果是「路径不在接口映射中」，没有状态码），修复引入的新失败（基线 200、修复后 500）都不算。
+     * 两边都没走到主请求、在同一个前置步骤上以同样的原因失败（数据造不出来、capture 取不到 id），
+     * 同样是用例自身的问题：2026-12-20 真机，Spec 给「先查一下列表」写了 capture，空库上两边都记不下值，
+     * 却被报成「修复前都能通过，是这次修复引入的问题」，智能体被冤枉着打回了开发。
+     * 只认前置步骤的失败（两边都带 setupFailed）：「路径不在接口映射中」不算——修复本该新增的接口没加上时，两边都是这个结果。
      */
     static int markBaselineFailed(List<Map<String, Object>> apiResults, List<Integer> failing,
                                   List<Map<String, Object>> baselineResults) {
@@ -418,6 +422,12 @@ public class E2eStage implements StageHandler {
             if (baseStatus != null && Boolean.FALSE.equals(base.get("passed")) && baseStatus.equals(fix.get("status"))) {
                 fix.put("baselineFailed", true);
                 fix.put("baselineStatus", baseStatus);
+                excused++;
+            } else if (Boolean.TRUE.equals(fix.get("setupFailed")) && Boolean.TRUE.equals(base.get("setupFailed"))
+                    && baseStatus == null && fix.get("status") == null
+                    && base.get("error") != null && base.get("error").equals(fix.get("error"))) {
+                fix.put("baselineFailed", true);
+                fix.put("baselineError", base.get("error"));
                 excused++;
             }
         }
@@ -439,7 +449,9 @@ public class E2eStage implements StageHandler {
         List<String> names = new ArrayList<>();
         for (Map<String, Object> result : apiResults) {
             if (Boolean.TRUE.equals(result.get("baselineFailed"))) {
-                names.add(result.get("name") + "（两边都是 " + result.get("status") + "）");
+                names.add(result.get("name") + (result.get("status") == null
+                        ? "（两边都没有走到主请求：" + result.get("baselineError") + "）"
+                        : "（两边都是 " + result.get("status") + "）"));
             }
         }
         return String.join("、", names);
@@ -1320,69 +1332,217 @@ public class E2eStage implements StageHandler {
     }
 
     /**
-     * 逐条执行 api 用例。落点形如 {@code GET /users/{id}}：路径变量填成 1；
-     * 通过标准里写明了状态码就精确比对，否则要求 2xx。路径先和代码里的接口映射核对。
+     * 逐条执行 api 用例。落点形如 {@code GET /users/{id}}：路径变量填成 1；用例带 setup（先建后用）时，
+     * 先按顺序执行前置步骤，capture 记下的值填进后面的同名占位符。通过标准里写明了状态码就精确比对，否则要求 2xx。
+     * 路径先和代码里的接口映射核对。
      */
     private List<Map<String, Object>> runApiCases(List<Map<String, Object>> apiCases, int port, Path worktree, StageContext ctx) {
-        List<Map<String, Object>> results = new ArrayList<>();
         List<String> mappings = HttpMappingScanner.scan(worktree);
         if (mappings.isEmpty()) {
             ctx.log("代码里没有扫到接口映射，跳过路径核对");
         }
         HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build();
+        List<Map<String, Object>> results = new ArrayList<>();
         for (Map<String, Object> testCase : apiCases) {
-            String name = String.valueOf(testCase.getOrDefault("name", "未命名用例"));
-            String verify = String.valueOf(testCase.getOrDefault("verify", ""));
-            Map<String, Object> result = new LinkedHashMap<>();
-            result.put("name", name);
-            results.add(result);
-
-            String[] request = SpecStage.parseRequest(String.valueOf(testCase.getOrDefault("target", "")));
-            if (request == null) {
-                result.put("passed", false);
-                result.put("error", "用例落点格式不对（应形如 GET /users/{id}）：" + testCase.get("target"));
-                ctx.log("API 用例 " + name + " 落点格式不对");
-                continue;
-            }
-            String concretePath = PATH_PARAM.matcher(request[1]).replaceAll("1");
-            String query = queryOf(String.valueOf(testCase.getOrDefault("target", "")));
-            String url = "http://localhost:" + port + concretePath + query;
-            result.put("request", request[0] + " " + concretePath + query);
-            if (!mappings.isEmpty() && !HttpMappingScanner.matches(mappings, request[0], request[1])) {
-                result.put("passed", false);
-                result.put("error", "路径不在代码的接口映射中");
-                ctx.log("API 用例 " + name + " 的路径 " + request[0] + " " + request[1] + " 不在代码的接口映射中");
-                continue;
-            }
-            Integer expected = expectedStatus(verify);
-            // 「4xx」语义：冒烟测试点（合入分析）不苛求 2xx——4xx 说明路由与处理器都工作正常（如 POST 没带 body 返回 400）
-            boolean allow4xx = verify.contains("4xx");
-            result.put("expected", expected == null ? (allow4xx ? "2xx/4xx" : "2xx") : String.valueOf(expected));
-            try {
-                String requestBody = testCase.get("body") == null ? "" : String.valueOf(testCase.get("body")).trim();
-                HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create(url)).timeout(Duration.ofSeconds(20));
-                if (!requestBody.isEmpty()) {
-                    builder.header("Content-Type", "application/json");
-                }
-                HttpRequest httpRequest = builder.method(request[0], requestBody.isEmpty()
-                        ? HttpRequest.BodyPublishers.noBody() : HttpRequest.BodyPublishers.ofString(requestBody)).build();
-                HttpResponse<String> response = client.send(httpRequest, HttpResponse.BodyHandlers.ofString());
-                int status = response.statusCode();
-                boolean passed = expected == null
-                        ? (allow4xx ? status >= 200 && status < 500 : status >= 200 && status < 300)
-                        : status == expected;
-                result.put("status", status);
-                result.put("passed", passed);
-                String body = response.body() == null ? "" : response.body();
-                result.put("body", body.substring(0, Math.min(200, body.length())));
-                ctx.log("API 用例 " + name + "：" + request[0] + " " + concretePath + " → " + status + (passed ? " 通过" : " 未通过"));
-            } catch (Exception e) {
-                result.put("passed", false);
-                result.put("error", e.getMessage());
-                ctx.log("API 用例 " + name + " 执行失败：" + e.getMessage());
-            }
+            results.add(runCase(client, port, testCase, mappings, ctx::log));
         }
         return results;
+    }
+
+    /**
+     * 执行一条 api 用例（含前置步骤），返回结果行；任何一步不成立都落成 passed=false 加一句能看懂的原因。
+     * 抽成静态方法是为了能用一个本地 HTTP 服务把「先建后用」整条链测掉。
+     */
+    static Map<String, Object> runCase(HttpClient client, int port, Map<String, Object> testCase, List<String> mappings) {
+        return runCase(client, port, testCase, mappings, message -> { });
+    }
+
+    static Map<String, Object> runCase(HttpClient client, int port, Map<String, Object> testCase, List<String> mappings,
+                                       java.util.function.Consumer<String> log) {
+        String name = String.valueOf(testCase.getOrDefault("name", "未命名用例"));
+        String verify = String.valueOf(testCase.getOrDefault("verify", ""));
+        String target = String.valueOf(testCase.getOrDefault("target", ""));
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("name", name);
+
+        String[] request = SpecStage.parseRequest(target);
+        if (request == null) {
+            result.put("passed", false);
+            result.put("error", "用例落点格式不对（应形如 GET /users/{id}）：" + testCase.get("target"));
+            log.accept("API 用例 " + name + " 落点格式不对");
+            return result;
+        }
+        result.put("request", request[0] + " " + PATH_PARAM.matcher(request[1]).replaceAll("1") + queryOf(target));
+        if (!mappings.isEmpty() && !HttpMappingScanner.matches(mappings, request[0], request[1])) {
+            result.put("passed", false);
+            result.put("error", "路径不在代码的接口映射中");
+            log.accept("API 用例 " + name + " 的路径 " + request[0] + " " + request[1] + " 不在代码的接口映射中");
+            return result;
+        }
+
+        // 前置步骤（先建后用，2026-12-20 拍板 D）：用例依赖的数据由用例自己造，不假设库里已有
+        Map<String, String> captured = new LinkedHashMap<>();
+        String setupFailure = runSetup(testCase.get("setup"), client, port, mappings, captured, result);
+        if (setupFailure != null) {
+            result.put("passed", false);
+            // 没走到主请求（没有 status）；基线对照据此识别「两边都栽在前置步骤上」
+            result.put("setupFailed", true);
+            result.put("error", setupFailure);
+            log.accept("API 用例 " + name + "：" + setupFailure);
+            return result;
+        }
+
+        String concretePath = fillPathVars(request[1], captured);
+        String query = fillPathVars(rawQueryOf(target), captured);
+        String url = "http://localhost:" + port + concretePath + query;
+        result.put("request", request[0] + " " + concretePath + query);
+        Integer expected = expectedStatus(verify);
+        // 「4xx」语义：冒烟测试点（合入分析）不苛求 2xx——4xx 说明路由与处理器都工作正常（如 POST 没带 body 返回 400）
+        boolean allow4xx = verify.contains("4xx");
+        result.put("expected", expected == null ? (allow4xx ? "2xx/4xx" : "2xx") : String.valueOf(expected));
+        try {
+            String requestBody = testCase.get("body") == null
+                    ? "" : fillPlaceholders(String.valueOf(testCase.get("body")).trim(), captured);
+            HttpResponse<String> response = send(client, url, request[0], requestBody);
+            int status = response.statusCode();
+            boolean passed = expected == null
+                    ? (allow4xx ? status >= 200 && status < 500 : status >= 200 && status < 300)
+                    : status == expected;
+            result.put("status", status);
+            result.put("passed", passed);
+            String body = response.body() == null ? "" : response.body();
+            result.put("body", body.substring(0, Math.min(200, body.length())));
+            log.accept("API 用例 " + name + "：" + request[0] + " " + concretePath + query + " → " + status
+                    + (passed ? " 通过" : " 未通过"));
+        } catch (Exception e) {
+            result.put("passed", false);
+            result.put("error", e.getMessage());
+            log.accept("API 用例 " + name + " 执行失败：" + e.getMessage());
+        }
+        return result;
+    }
+
+    private static HttpResponse<String> send(HttpClient client, String url, String method, String requestBody)
+            throws Exception {
+        HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create(url)).timeout(Duration.ofSeconds(20));
+        if (!requestBody.isEmpty()) {
+            builder.header("Content-Type", "application/json");
+        }
+        return client.send(builder.method(method, requestBody.isEmpty()
+                ? HttpRequest.BodyPublishers.noBody() : HttpRequest.BodyPublishers.ofString(requestBody)).build(),
+                HttpResponse.BodyHandlers.ofString());
+    }
+
+    /**
+     * 前置步骤：按顺序发请求，{@code capture} 把响应里的 id 记下来给后面的同名占位符用。
+     * 返回 null 表示全部通过；否则返回原因——用例依赖的数据没造出来，后面的请求没有意义。
+     */
+    private static String runSetup(Object setup, HttpClient client, int port, List<String> mappings,
+                                   Map<String, String> captured, Map<String, Object> result) {
+        if (setup == null) {
+            return null;
+        }
+        if (!(setup instanceof List<?> steps)) {
+            return "setup 必须是步骤数组";
+        }
+        List<Map<String, Object>> done = new ArrayList<>();
+        result.put("setup", done);
+        for (Object step : steps) {
+            if (!(step instanceof Map<?, ?> raw)) {
+                return "setup 的每一步都必须是对象（target / body / capture）";
+            }
+            @SuppressWarnings("unchecked")
+            Map<String, Object> setupStep = (Map<String, Object>) raw;
+            String[] request = SpecStage.parseRequest(String.valueOf(setupStep.getOrDefault("target", "")));
+            if (request == null) {
+                return "setup 步骤的落点格式不对（应形如 POST /api/rooms）：" + setupStep.get("target");
+            }
+            if (!mappings.isEmpty() && !HttpMappingScanner.matches(mappings, request[0], request[1])) {
+                return "setup 步骤的路径不在代码的接口映射中：" + request[0] + " " + request[1];
+            }
+            String path = fillPathVars(request[1], captured);
+            String body = setupStep.get("body") == null
+                    ? "" : fillPlaceholders(String.valueOf(setupStep.get("body")).trim(), captured);
+            Map<String, Object> stepResult = new LinkedHashMap<>();
+            stepResult.put("request", request[0] + " " + path);
+            done.add(stepResult);
+            int status;
+            String responseBody;
+            try {
+                HttpResponse<String> response = send(client, "http://localhost:" + port + path, request[0], body);
+                status = response.statusCode();
+                responseBody = response.body() == null ? "" : response.body();
+            } catch (Exception e) {
+                stepResult.put("error", e.getMessage());
+                return "前置步骤执行失败：" + request[0] + " " + path + "：" + e.getMessage();
+            }
+            stepResult.put("status", status);
+            if (status < 200 || status >= 300) {
+                return "前置步骤未通过：" + request[0] + " " + path + " → " + status + "（用例依赖的数据没有造出来）";
+            }
+            Object capture = setupStep.get("capture");
+            if (capture != null && !isBlank(capture.toString())) {
+                String variable = capture.toString().trim();
+                String value = idOf(responseBody);
+                if (value == null) {
+                    stepResult.put("error", "响应里没有可记下的 id");
+                    return "前置步骤 " + request[0] + " " + path + " 的响应里没有 id，capture「" + variable + "」记不下值";
+                }
+                captured.put(variable, value);
+                stepResult.put("capture", variable + "=" + value);
+            }
+        }
+        return null;
+    }
+
+    private static final ObjectMapper SETUP_JSON = new ObjectMapper();
+
+    /** 前置步骤响应里的 id：顶层的 {@code id}，或包了一层的 {@code data.id}。取不到返回 null。 */
+    static String idOf(String json) {
+        if (isBlank(json)) {
+            return null;
+        }
+        try {
+            JsonNode root = SETUP_JSON.readTree(json);
+            JsonNode id = root.isObject() && root.hasNonNull("id") ? root.get("id") : null;
+            if (id == null && root.isObject() && root.path("data").isObject() && root.path("data").hasNonNull("id")) {
+                id = root.path("data").get("id");
+            }
+            if (id == null || (!id.isNumber() && !id.isTextual())) {
+                return null;
+            }
+            return id.asText();
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /** 同名占位符 {@code {name}}：有前置步骤捕获到的值就填它，没有的不动。只认标识符形式的占位符，JSON 里的花括号不受影响。 */
+    private static final Pattern PLACEHOLDER = Pattern.compile("\\{([A-Za-z_][A-Za-z0-9_]*)}");
+
+    static String fillPlaceholders(String text, Map<String, String> captured) {
+        if (captured.isEmpty() || text == null || text.indexOf('{') < 0) {
+            return text;
+        }
+        Matcher placeholder = PLACEHOLDER.matcher(text);
+        StringBuilder out = new StringBuilder();
+        while (placeholder.find()) {
+            String value = captured.get(placeholder.group(1));
+            placeholder.appendReplacement(out, Matcher.quoteReplacement(value == null ? placeholder.group() : value));
+        }
+        placeholder.appendTail(out);
+        return out.toString();
+    }
+
+    /** 路径里的变量：有同名捕获值的用它，其余照旧填 1。 */
+    static String fillPathVars(String path, Map<String, String> captured) {
+        return PATH_PARAM.matcher(fillPlaceholders(path, captured)).replaceAll("1");
+    }
+
+    /** 用例落点里的查询串（原样，含 {@code ?}）；没有就返回空串。填值由 {@link #fillPathVars} 统一做。 */
+    static String rawQueryOf(String target) {
+        int query = target.indexOf('?');
+        return query < 0 ? "" : target.substring(query);
     }
 
     /** 通过标准里写明的状态码（200–599）；没写就返回 null，按 2xx 判定。 */
