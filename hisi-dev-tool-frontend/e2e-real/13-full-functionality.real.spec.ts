@@ -112,8 +112,8 @@ test('浏览器侧可见性：工作台徽章、Agent 会话页、无 Claude 终
   await expect(page.locator('.app-header button', { hasText: '待确认' }), '待确认徽章存在').toBeVisible()
   await expect(page.locator('.app-header button', { hasText: '运行中' }), '运行中徽章存在').toBeVisible()
 
-  // 侧边栏：内置 Agent 会话在，Claude 终端没了
-  await expect(page.locator('.el-menu, .sidebar, aside').filter({ hasText: 'Agent 会话' }).first(), '侧边栏有「Agent 会话」').toBeVisible()
+  // 侧边栏：内置会话页在，Claude 终端没了（导航里叫「会话」，不写 Agent——2026-12-18 叫法统一，见 nav.ts）
+  await expect(page.locator('.el-menu, .sidebar, aside').getByText('会话', { exact: true }).first(), '侧边栏有「会话」').toBeVisible()
   await expect(page.locator('body').getByText('Claude 终端')).toHaveCount(0)
 
   await page.goto('/ram/chat')

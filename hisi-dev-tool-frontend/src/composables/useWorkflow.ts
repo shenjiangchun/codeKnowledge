@@ -61,6 +61,11 @@ export function useWorkflow(options: UseWorkflowOptions): UseWorkflowReturn {
 
   let lastSeq = 0
   let source: EventSource | null = null
+  /** 流被服务端关掉后重新对账的退避：连续被关的次数越多等得越久（每收到一条事件清零） */
+  let closeAttempts = 0
+  let reopenTimer: ReturnType<typeof setTimeout> | null = null
+  /** 每次 tearDown 加一：进行中的对账据此知道流已经被主动断开或换成了别的运行 */
+  let streamEpoch = 0
 
   // ──────────────────── Start ────────────────────
   async function start(input: Record<string, unknown>): Promise<string> {
@@ -69,6 +74,7 @@ export function useWorkflow(options: UseWorkflowOptions): UseWorkflowReturn {
     // 从 seq=1 起，被 `evt.seq <= lastSeq` 全部去重丢弃，进度/工具输出不可见。
     tearDown()
     lastSeq = 0
+    closeAttempts = 0
     events.value = []
     report.value = null
     cost.value = { tokens: 0, usd: 0 }
@@ -182,9 +188,11 @@ export function useWorkflow(options: UseWorkflowOptions): UseWorkflowReturn {
       status.value = 'error'
       return
     }
-    source = new EventSource(url)
+    const es = new EventSource(url)
+    source = es
 
-    source.onmessage = (raw: MessageEvent) => {
+    es.onmessage = (raw: MessageEvent) => {
+      closeAttempts = 0
       const rawEvt = JSON.parse(raw.data)
       // Backend serializes Long to String, so seq may be string or number
       const seq = typeof rawEvt.seq === 'number' ? rawEvt.seq :
@@ -206,13 +214,72 @@ export function useWorkflow(options: UseWorkflowOptions): UseWorkflowReturn {
       handleEvent(evt)
     }
 
-    source.onerror = () => {
-      if (source?.readyState === EventSource.CLOSED) {
-        // Server closed the stream (terminal state)
-        return
-      }
-      // Network error — browser auto-reconnects
+    es.onerror = () => {
+      if (es.readyState !== EventSource.CLOSED || source !== es) return
+      // 流被彻底关了而运行还没结束：不一定是「收到了终态事件」——那条路在 handleEvent 里已经收尾并把 source 关掉，
+      // 走不到这里。这里只处理「没收到终态流就断了」
+      if (status.value === 'running') void reconcileAfterClose(sid)
     }
+  }
+
+  /**
+   * 流断了、运行却还没结束：以 REST 为准对一次账（REST authoritative + SSE incremental）。
+   *
+   * 服务端的流有有效期（ram.sse.timeout-ms，默认 5 分钟），到期会主动关流，代理断连也会。票据是一次性的，
+   * 浏览器自动重连带的是旧票据、必然被拒，然后彻底关闭。以前把「流被关」一律当成「已收到终态」，
+   * 面板就一直停在运行中——2026-12-20 真机：架构深度分析跑了 9 分钟，后端早已完成并给出 2 个问题，页面还在转。
+   * 已结束：补放断连期间的事件、取报告、收尾；还在跑：换一张新票据，从 lastSeq 之后续上。
+   */
+  async function reconcileAfterClose(sid: string) {
+    // tearDown（断开、中止、换了运行）会让 epoch 变化：进行中的对账发现变了就停手，不能再把流续上
+    const epoch = streamEpoch
+    const st = await getWorkflowStatus(sid).catch(() => null)
+    if (epoch !== streamEpoch) return
+    if (st?.status === 'DONE') {
+      await finishFromRest(sid, epoch)
+      return
+    }
+    if (st?.status === 'FAILED') {
+      status.value = 'error'
+      return
+    }
+    if (st?.status === 'ABORTED') {
+      status.value = 'aborted'
+      return
+    }
+    closeAttempts += 1
+    // 后端连不上（取不到票据）时 openSseStream 自己把状态置为 error；流一开就被关的情况退避重试，到上限为止
+    if (closeAttempts > 20) {
+      status.value = 'error'
+      return
+    }
+    await new Promise<void>(resolve => {
+      reopenTimer = setTimeout(resolve, Math.min(30_000, 2000 * closeAttempts))
+    })
+    if (epoch !== streamEpoch || status.value !== 'running' || sessionId.value !== sid) return
+    await openSseStream(sid)
+  }
+
+  /** 运行已经结束但终态事件没收到：只补 lastSeq 之后的事件（不重复放），再取报告。 */
+  async function finishFromRest(sid: string, epoch: number) {
+    const [reportResp, eventsResp] = await Promise.all([
+      getWorkflowReport(sid).catch(() => null),
+      getWorkflowEvents(sid).catch(() => []),
+    ])
+    if (epoch !== streamEpoch) return
+    for (const evt of eventsResp) {
+      if (evt.seq <= lastSeq) continue
+      lastSeq = evt.seq
+      events.value = [...events.value, evt]
+      if (options.onEvent) {
+        options.onEvent(evt)
+      }
+      handleEvent(evt)
+    }
+    if (reportResp?.report && Object.keys(reportResp.report).length > 0) {
+      report.value = reportResp.report
+    }
+    status.value = 'completed'
   }
 
   function handleEvent(evt: WorkflowEvent): void {
@@ -273,6 +340,11 @@ export function useWorkflow(options: UseWorkflowOptions): UseWorkflowReturn {
   }
 
   function tearDown(): void {
+    streamEpoch++
+    if (reopenTimer) {
+      clearTimeout(reopenTimer)
+      reopenTimer = null
+    }
     if (source) {
       source.close()
       source = null

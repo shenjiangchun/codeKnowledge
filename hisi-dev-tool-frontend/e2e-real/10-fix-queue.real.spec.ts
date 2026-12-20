@@ -61,7 +61,9 @@ test('在途满员时新运行排队，槽位空出后自动开始', async ({ re
 
   // ── 4) 中止第一条 → 排水：第三条自动开始 ──
   await abort(firstId)
-  await waitStatus(thirdId, 'RUNNING')
+  // 离开排队即算开始：证据 + 方案跑得快的运行，在两次轮询（10 秒）之间就能走到方案确认，
+  // 只认 RUNNING 会错过（2026-12-20 真机：等到超时，最后一次状态已经是 WAITING_CONFIRM）
+  await waitFor(() => runStatus(thirdId), s => !!s && s !== 'QUEUED', 10 * 60_000, '运行 #3 离开排队、自动开始')
 
   // ── 5) 收尾：中止其余两条，恢复现场 ──
   await abort(secondId)
