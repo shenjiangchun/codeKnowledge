@@ -8,6 +8,7 @@ import org.springframework.stereotype.Service;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 
 /**
  * Encapsulates git worktree and file I/O operations for the fix flow.
@@ -91,5 +92,16 @@ public class WorktreeService {
         log.info("[WorktreeService] committing on branch={}", branchName);
         gitExecutor.commitAll(worktreePath, message);
         return gitExecutor.revParseHead(worktreePath);
+    }
+
+    /**
+     * 只提交给定的路径（工作台交付）：改动清单由 {@code DevelopStage.changesIn} 定，
+     * 构建产物目录和平台自己落在工作区里的文件不在里面，不会跟着进交付分支。
+     *
+     * @return the commit SHA, or null on failure
+     */
+    public String commit(String branchName, String worktreePath, String message, List<String> paths) {
+        log.info("[WorktreeService] committing {} given paths on branch={}", paths.size(), branchName);
+        return gitExecutor.commitPaths(worktreePath, message, paths);
     }
 }

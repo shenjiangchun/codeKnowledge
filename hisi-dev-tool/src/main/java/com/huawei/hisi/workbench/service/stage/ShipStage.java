@@ -9,6 +9,7 @@ import org.springframework.stereotype.Component;
 
 import java.nio.file.Path;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -46,8 +47,15 @@ public class ShipStage implements StageHandler {
 
         ctx.log("提交改动到分支 " + ctx.run().getBranchName());
         String commit;
+        List<String> deliverable;
         try {
-            commit = worktreeService.commit(ctx.run().getBranchName(), worktree.toString(), message);
+            // 哪些算改动，和取证 / 测试 / E2E 阶段用同一份规则（DevelopStage.changesIn：以 git 为准，构建产物目录不算），
+            // 再去掉平台自己落在工作区里的文件。以前是 git add -A 一把全收：被分析项目没有 .gitignore 时，
+            // 平台编译、起被测服务留下的 target/ 也进了交付分支（2026-12-20 真机：28 个文件，含 19.6 MB 的 jar）。
+            deliverable = DevelopStage.changesIn(worktree).stream()
+                    .filter(path -> !GitExecutor.isPlatformOwnPath(path))
+                    .toList();
+            commit = worktreeService.commit(ctx.run().getBranchName(), worktree.toString(), message, deliverable);
         } catch (Exception e) {
             return StageOutcome.failed("提交失败：" + e.getMessage());
         }
@@ -55,7 +63,7 @@ public class ShipStage implements StageHandler {
             return StageOutcome.failed("提交失败：未取到 commit");
         }
         ctx.run().setCommitHash(commit);
-        ctx.log("提交完成：" + commit.substring(0, Math.min(8, commit.length())));
+        ctx.log("提交完成：" + commit.substring(0, Math.min(8, commit.length())) + "（" + deliverable.size() + " 个文件）");
 
         boolean pushed = false;
         if (ctx.run().isPushRequested() && pushEnabled) {
@@ -72,6 +80,7 @@ public class ShipStage implements StageHandler {
         output.put("commit", commit);
         output.put("pushed", pushed);
         output.put("worktree", ctx.run().getWorktreePath());
+        output.put("files", deliverable);
         ctx.publish("ship", output);
         return StageOutcome.done(output);
     }

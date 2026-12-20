@@ -302,7 +302,8 @@ public class DevelopStage implements StageHandler {
 
     /**
      * worktree 里相对 HEAD 的改动（含未跟踪的新文件），路径用 {@code /} 分隔。
-     * 以 git 为准而不是信模型的自述；构建产物目录不算。团队链路的带工具执行器也用它。
+     * 以 git 为准而不是信模型的自述；构建产物目录不算。团队链路的带工具执行器、工作台的交付阶段
+     * （{@link ShipStage} 只提交这里列出的文件）也都用它——同一个流程里「算不算改动」和「提不提交」是同一份规则。
      */
     public static List<String> changesIn(Path worktree) {
         List<String> out = new ArrayList<>();

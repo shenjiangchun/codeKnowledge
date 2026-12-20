@@ -62,6 +62,17 @@ public class GitExecutor {
      */
     static final List<String> PLATFORM_OWN_PATHS = List.of(".hisi-devtool", "e2e-start.log");
 
+    /** 相对仓库根的路径是不是平台自己落的那个路径、或在它下面。 */
+    public static boolean isPlatformOwnPath(String relativePath) {
+        String path = relativePath.replace('\\', '/');
+        for (String own : PLATFORM_OWN_PATHS) {
+            if (path.equals(own) || path.startsWith(own + "/")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /** 默认暂存命令：全部改动（含新增文件），但排除平台自己的路径。 */
     static List<String> addAllCommand() {
         List<String> command = new ArrayList<>(List.of("git", "add", "-A", "--", "."));
@@ -91,6 +102,24 @@ public class GitExecutor {
      */
     public void commitAll(String worktreePath, String message) {
         commitAll(worktreePath, message, (String[]) null);
+    }
+
+    /**
+     * 只提交给定的这些路径（相对仓库根），不再 {@code git add -A} 一把全收：哪些算改动由调用方定
+     * （工作台交付用 {@code DevelopStage.changesIn}，和取证 / 测试 / E2E 阶段是同一份规则，构建产物不在里面）。
+     * 一个路径都没有时是空提交。
+     *
+     * @return 提交后的 HEAD，取不到时为 null
+     */
+    public String commitPaths(String worktreePath, String message, List<String> paths) {
+        log.info("[GitExecutor] committing {} given paths in {}", paths.size(), worktreePath);
+        for (String path : paths) {
+            // -A -- <路径>：列表里有被删掉的文件，裸 git add <已删除的路径> 会报 pathspec 不匹配
+            exec(worktreePath, "git", "add", "-A", "--", path);
+        }
+        exec(worktreePath, "git", "commit", "-m", message, "--allow-empty");
+        log.info("[GitExecutor] commit done");
+        return revParseHead(worktreePath);
     }
 
     /**
