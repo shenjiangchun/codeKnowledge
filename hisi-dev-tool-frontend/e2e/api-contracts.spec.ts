@@ -96,7 +96,13 @@ test.describe('知识图谱 API', () => {
     })
     expect(relinkRes.ok()).toBeTruthy()
     const relink = await relinkRes.json()
-    expect(['DONE', 'RUNNING']).toContain(relink.data?.status)
+    if (relink.code === 409 && /已关闭/.test(String(relink.message ?? ''))) {
+      // 开关关着的环境（连真实图库的演示后端带 XSERVICE_LINK_ENABLED=false）：2026-12-17 起手动重算也被拒，
+      // HTTP 仍是 200、body.code 409 并说明原因，data 为空，不往图库写边
+      expect(relink.data == null).toBe(true)
+    } else {
+      expect(['DONE', 'RUNNING']).toContain(relink.data?.status)
+    }
   })
 })
 

@@ -112,7 +112,8 @@ export const NAV_GROUPS: NavGroup[] = [
     icon: FirstAidKit,
     hint: '出了问题来这里：日志分析、APM 调试',
     items: [
-      { index: '/log-analysis', title: '日志分析', icon: Document, menuKey: 'log-analysis', hint: '在这里检索日志、看根因分析', aliases: 'log' },
+      // 旧名字「日志检索」留在别名里：提示语改写（bbf46ae）之前它是靠提示语里的字搜到的
+      { index: '/log-analysis', title: '日志分析', icon: Document, menuKey: 'log-analysis', hint: '在这里检索日志、看根因分析', aliases: 'log 日志检索' },
       { index: '/apm-debug', title: 'APM 调试', icon: Operation, menuKey: 'apm-debug', hint: '启动/执行 APM 探针会话并查看链路' },
     ],
   },

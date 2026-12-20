@@ -31,7 +31,12 @@ test.describe('知识图谱页', () => {
 
     // 同步全局重算（几秒到几十秒），完成后前端弹 ElMessage
     await expect(page.locator('.el-message').first()).toBeVisible({ timeout: 90000 })
+    const toast = await page.locator('.el-message').first().innerText().catch(() => '')
     const body = await page.evaluate(() => document.body.innerText)
-    expect(body).toContain('前后端关联重算完成')
+    // 开关关着的环境（连真实图库的演示后端带 XSERVICE_LINK_ENABLED=false）：2026-12-17 起手动重算也被拒，
+    // 页面弹出「跨层重算已关闭」的说明，不往图库写边；其余环境必须看到「重算完成」
+    if (!`${toast}${body}`.includes('跨层重算已关闭')) {
+      expect(`${toast}${body}`).toContain('前后端关联重算完成')
+    }
   })
 })
