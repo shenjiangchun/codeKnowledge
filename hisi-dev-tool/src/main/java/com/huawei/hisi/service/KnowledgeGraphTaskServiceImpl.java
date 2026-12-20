@@ -164,6 +164,7 @@ public class KnowledgeGraphTaskServiceImpl implements KnowledgeGraphTaskService 
         // 排队位置实时取自队列：PENDING 任务据此显示"排队中第 N 位"，随轮询前进
         task.setQueuePosition(kgGenerationQueue.positionOf(gt.getId()));
         task.setErrorMessage(gt.getErrorMessage());
+        task.setCurrentStep(gt.getCurrentStep());
         task.setMethodNodeCount(gt.getTotalCount());
         task.setRecordsProcessed(gt.getProgress());
         if (gt.getStartedAt() != null) {

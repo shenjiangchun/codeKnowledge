@@ -431,8 +431,12 @@ async function onStartPhase2(): Promise<void> {
             <el-collapse-item title="新员工建议" name="recommendations">
               <div v-if="recommendations.length > 0">
                 <ul>
+                  <!-- 最终轮 #16：每条建议带依据；模型没给依据的如实标出来，采纳前先核对 -->
                   <li v-for="(rec, idx) in recommendations" :key="idx">
                     <strong>{{ rec['topic'] }}</strong>: {{ rec['detail'] }}
+                    <span v-if="rec['basis']" class="rec-basis" :class="{ unverified: String(rec['basis']).includes('没有给出依据') }">
+                      依据：{{ rec['basis'] }}
+                    </span>
                   </li>
                 </ul>
               </div>
@@ -659,6 +663,16 @@ async function onStartPhase2(): Promise<void> {
 .chain-desc {
   color: var(--el-text-color-regular);
   margin-left: 8px;
+}
+/* 建议的依据（最终轮 #16）：模型没给依据时用警示色，提醒采纳前先核对 */
+.rec-basis {
+  display: block;
+  margin-top: 2px;
+  font-size: var(--fs-12, 12px);
+  color: var(--el-text-color-secondary);
+}
+.rec-basis.unverified {
+  color: var(--el-color-warning-dark-2);
 }
 .empty-hint {
   color: var(--el-text-color-secondary);

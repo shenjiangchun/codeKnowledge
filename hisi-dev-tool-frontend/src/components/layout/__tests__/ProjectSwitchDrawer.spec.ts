@@ -7,11 +7,14 @@ const { mocks } = vi.hoisted(() => ({
   mocks: {
     scanGitRepos: vi.fn(),
     listRemoteProjects: vi.fn(),
+    listTeamProjects: vi.fn(),
     getGroups: vi.fn(),
   },
 }))
 vi.mock('@/api/project', () => ({ projectApi: { scanGitRepos: mocks.scanGitRepos } }))
 vi.mock('@/api/remote-project', () => ({ listRemoteProjects: mocks.listRemoteProjects }))
+// 扫描时还会顺手拿团队项目登记的代码目录（动态 import）：不替掉的话这一路要多等几个 tick，首屏断言等不到
+vi.mock('@/api/team', () => ({ teamApi: { listProjects: mocks.listTeamProjects } }))
 vi.mock('@/api/projectNameGroup', () => ({ projectNameGroupApi: { getGroups: mocks.getGroups } }))
 // 请求层只要「订阅保存配置」这一个导出；不替掉的话每条用例都要重新加载一遍 element-plus
 vi.mock('@/utils/request', () => ({ onServerConfigSaved: () => () => {} }))
@@ -44,7 +47,8 @@ const GROUPS = [{ groupName: '订单', groupPattern: 'order', projectNames: ['or
  */
 async function mountDrawer() {
   mocks.scanGitRepos.mockReset().mockResolvedValue(REPOS)
-  mocks.listRemoteProjects.mockReset().mockResolvedValue([])
+    mocks.listRemoteProjects.mockReset().mockResolvedValue([])
+    mocks.listTeamProjects.mockReset().mockResolvedValue([])
   mocks.getGroups.mockReset().mockResolvedValue(GROUPS)
   vi.resetModules()
   const { default: Drawer } = await import('../ProjectSwitchDrawer.vue')

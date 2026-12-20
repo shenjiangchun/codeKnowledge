@@ -43,6 +43,17 @@ public class ProjectOverviewNode implements DagNode {
     /** 提示词与输出里最多列几个已不存在的类作例子。 */
     static final int MAX_STALE_EXAMPLES = 8;
 
+    /**
+     * 核心入口调用链最多展开几个入口。每棵树都是逐层查库展开的，这个数直接决定耗时。
+     * 2026-12-20 最终轮：以前只从关键词检索到的方法展开，没有问题时用的是固定关键词，
+     * 业务上最核心的接口（预订）一条都取不到。
+     */
+    static final int MAX_ENTRY_CHAINS = 6;
+    /** 调用树最多往下列几层、每个节点最多列几个子节点、整棵树最多写几行（提示词和报告共用一份预算）。 */
+    static final int CHAIN_DEPTH = 3;
+    static final int CHAIN_CHILDREN = 4;
+    static final int CHAIN_MAX_LINES = 24;
+
     private final KgMcpClient kgClient;
     private final ProjectOverviewLlmClient llmClient;
     /** 图库记的构建时间与提交；没有这个 bean（或者图库连不上）时新鲜度里如实写读不到。 */
@@ -90,6 +101,9 @@ public class ProjectOverviewNode implements DagNode {
         // Step 1.5: 确定性扫描 + 图谱新鲜度；图谱里已不存在的类从入口清单里过滤掉
         ProjectFactsScanner.Freshness freshness = refresh(primaryPath, context);
 
+        // Step 1.6: 核心入口调用链按入口重要度取样——放在过滤之后，已不存在的类不占名额
+        collectEntryChains(context);
+
         // Step 2: Generate report via LLM (with question for customized prompt)；驳回意见（F6）一并带进去
         Map<String, Object> report = llmClient.generate(context, primaryPath, question, input);
 
@@ -105,8 +119,13 @@ public class ProjectOverviewNode implements DagNode {
         output.put("modules_analysis", report.getOrDefault("modules_analysis", ""));
         output.put("tech_stack", report.getOrDefault("tech_stack", Map.of()));
         output.put("recommendations", report.getOrDefault("recommendations", List.of()));
-        // 新鲜度与确定性扫描的结论写在报告最前面，不依赖模型
-        output.put("markdown_report", preamble(freshness) + report.getOrDefault("markdown_report", ""));
+        // 新鲜度与确定性扫描的结论写在报告最前面，不依赖模型；核心入口调用链是图谱直接展开的，同样不经过模型
+        output.put("markdown_report", preamble(freshness) + entryChainsSection(context.entryChains)
+                + report.getOrDefault("markdown_report", ""));
+        output.put("entry_chains", context.entryChains.stream()
+                .map(c -> Map.of("label", c.label(), "className", String.valueOf(c.tree().className()),
+                        "methodName", String.valueOf(c.tree().methodName()), "size", c.size()))
+                .toList());
         output.put("freshness", freshnessToMap(freshness));
         output.put("stale_entry_points_filtered", freshness.staleClasses());
         output.put("stale_entry_examples", freshness.staleExamples());
@@ -381,9 +400,201 @@ public class ProjectOverviewNode implements DagNode {
         BridgeStats bridgeStats;
         List<Seed> coreMethods;
         List<CallTreeNode> callChains;
+        /** 按入口重要度取样的核心入口调用链（源码过滤之后才取样）；没有可展开的入口时为空。 */
+        List<EntryChain> entryChains = new ArrayList<>();
         List<Entry> rootEntries;
         /** 确定性扫描的结果与图谱新鲜度说明，拼提示词时作为「以此为准」的事实；没扫过时为 null。 */
         ProjectFactsScanner.ProjectFacts facts;
         ProjectFactsScanner.Freshness freshness;
+    }
+
+    /**
+     * 一条核心入口调用链：入口是哪个接口（{@code POST /api/bookings}）加上它在图谱里的下游调用树。
+     *
+     * @param label 入口标签；HTTP 入口是「动词 路径（类#方法）」，其它入口是「类型 类#方法」
+     */
+    record EntryChain(String label, CallTreeNode tree) {
+        /** 这棵树一共几个节点（含根）。 */
+        int size() {
+            return treeSize(tree);
+        }
+    }
+
+    /**
+     * 核心入口调用链按入口重要度取样。关键词检索只认得出名字里带关键词的方法，
+     * 业务上最核心的接口（预订、下单）反而取不到；这里直接从入口出发展开调用树，
+     * 每棵树原样进报告，模型只负责解释。
+     */
+    void collectEntryChains(ProjectOverviewContext ctx) {
+        ctx.entryChains = new ArrayList<>();
+        if (ctx.entryPoints == null || ctx.entryPoints.isEmpty()) {
+            return;
+        }
+        // 关键词那边已经展开过的根节点不重复取
+        Set<String> roots = new LinkedHashSet<>();
+        if (ctx.callChains != null) {
+            for (CallTreeNode tree : ctx.callChains) {
+                if (tree.className() != null && tree.methodName() != null) {
+                    roots.add(tree.className() + "#" + tree.methodName());
+                }
+            }
+        }
+        // 按重要度轮着取（先每个入口类出一条、再出第二条），直到名额用完；关键词那边已展开过的根节点不重复取
+        for (Entry entry : rankEntries(ctx.entryPoints)) {
+            if (ctx.entryChains.size() >= MAX_ENTRY_CHAINS) {
+                break;
+            }
+            if (entry.className() == null || entry.methodName() == null) {
+                continue;
+            }
+            if (!roots.add(entry.className() + "#" + entry.methodName())) {
+                continue;
+            }
+            try {
+                CallTreeNode tree = kgClient.calleesTree(entry.className(), entry.methodName(),
+                        ctx.projectPaths, CHAIN_DEPTH);
+                if (tree != null && !tree.children().isEmpty()) {
+                    ctx.entryChains.add(new EntryChain(entryLabel(entry), tree));
+                }
+            } catch (Exception e) {
+                log.debug("[RAM][ProjectOverviewNode] entry calleesTree failed for {}: {}",
+                        entryLabel(entry), e.getMessage());
+            }
+        }
+        log.info("[RAM][ProjectOverviewNode] entryChains collected: {} of {} entry points",
+                ctx.entryChains.size(), ctx.entryPoints.size());
+    }
+
+    /**
+     * 入口重要度：对外接口在前（HTTP、Python 路由——业务功能从这里进来），其次是消息 / 事件、定时任务、
+     * 生命周期；Feign 客户端是调出去的，排在所有类的后面。同一类里入口越多越核心（预订控制器比只有一个
+     * 健康检查的类重要）；各类轮流出入口（先每个类出一个、再出第二个），接口最多的类不会把名额占满。
+     * 同类同级的保持图谱原顺序。
+     */
+    static List<Entry> rankEntries(List<Entry> entries) {
+        Map<String, List<Entry>> byClass = new LinkedHashMap<>();
+        List<Entry> loose = new ArrayList<>();
+        for (Entry entry : entries) {
+            if (entry.className() == null) {
+                loose.add(entry);
+            } else {
+                byClass.computeIfAbsent(entry.className(), k -> new ArrayList<>()).add(entry);
+            }
+        }
+        List<List<Entry>> groups = new ArrayList<>();
+        List<List<Entry>> outbound = new ArrayList<>();
+        for (List<Entry> group : byClass.values()) {
+            (typeRank(group.get(0)) >= 4 ? outbound : groups).add(group);
+        }
+        groups.sort((a, b) -> {
+            int byType = Integer.compare(typeRank(a.get(0)), typeRank(b.get(0)));
+            return byType != 0 ? byType : Integer.compare(b.size(), a.size());
+        });
+        List<Entry> out = new ArrayList<>(entries.size());
+        boolean more = true;
+        for (int round = 0; more; round++) {
+            more = false;
+            for (List<Entry> group : groups) {
+                if (round < group.size()) {
+                    out.add(group.get(round));
+                    more = true;
+                }
+            }
+        }
+        for (List<Entry> group : outbound) {
+            out.addAll(group);
+        }
+        out.addAll(loose);
+        return out;
+    }
+
+    private static int typeRank(Entry entry) {
+        String type = entry.type() == null ? "" : entry.type().toUpperCase(java.util.Locale.ROOT);
+        return switch (type) {
+            case "HTTP", "FASTAPI_ROUTE", "FLASK_ROUTE", "DJANGO_VIEW" -> 0;
+            case "MQ", "EVENT", "WEBSOCKET", "RPC" -> 1;
+            case "SCHEDULED", "CELERY_TASK" -> 2;
+            case "FEIGN_CLIENT" -> 4;
+            // 类型没见过、但带着 HTTP 动词的，按对外接口算
+            default -> entry.httpMethod() != null && !entry.httpMethod().isBlank() ? 0 : 3;
+        };
+    }
+
+    /** 入口标签：HTTP 入口写「动词 路径」，认不出动词的退回入口键，其它写「类型 类#方法」。 */
+    static String entryLabel(Entry entry) {
+        String who = simpleName(entry.className()) + "#" + (entry.methodName() != null ? entry.methodName() : "?");
+        String verb = entry.httpMethod();
+        String path = entry.urlPattern();
+        if ((verb == null || verb.isBlank() || path == null || path.isBlank()) && entry.entryKey() != null) {
+            // 旧数据的入口点没有拆开的动词 / 路径属性：入口键形如「GET /x」或「svc|GET /x」
+            String key = entry.entryKey().substring(entry.entryKey().lastIndexOf('|') + 1).trim();
+            int space = key.indexOf(' ');
+            if (space > 0) {
+                verb = key.substring(0, space);
+                path = key.substring(space + 1).trim();
+            }
+        }
+        if (verb != null && !verb.isBlank() && path != null && !path.isBlank()) {
+            return verb.toUpperCase(java.util.Locale.ROOT) + " " + path + "（" + who + "）";
+        }
+        return (entry.type() != null ? entry.type() : "入口") + " " + who;
+    }
+
+    /** 报告里的「核心入口调用链」：图谱直接展开的结果，不经过模型，模型漏不掉也编不出。 */
+    static String entryChainsSection(List<EntryChain> chains) {
+        if (chains == null || chains.isEmpty()) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder("## 核心入口调用链\n\n");
+        sb.append("> 以下 ").append(chains.size()).append(" 条调用链由图谱直接展开、按入口重要度取样，不经过模型归纳。\n\n");
+        for (EntryChain chain : chains) {
+            sb.append("**").append(chain.label()).append("**\n\n").append(chainLines(chain)).append("\n");
+        }
+        return sb.append("---\n\n").toString();
+    }
+
+    /** 一条调用链的缩进列表（两个空格一级）；超出预算的下游方法只报个数。提示词和报告共用。 */
+    static String chainLines(EntryChain chain) {
+        StringBuilder sb = new StringBuilder();
+        int[] budget = {CHAIN_MAX_LINES};
+        int written = renderTree(sb, chain.tree(), 0, budget);
+        int total = treeSize(chain.tree());
+        if (written < total) {
+            sb.append("  - …（另有 ").append(total - written).append(" 个下游方法没有列出）\n");
+        }
+        return sb.toString();
+    }
+
+    private static int renderTree(StringBuilder sb, CallTreeNode node, int depth, int[] budget) {
+        if (node == null || depth > CHAIN_DEPTH || budget[0] <= 0) {
+            return 0;
+        }
+        sb.append("  ".repeat(depth)).append("- ").append(simpleName(node.className()))
+          .append("#").append(node.methodName() != null ? node.methodName() : "?").append("\n");
+        budget[0]--;
+        int written = 1;
+        for (CallTreeNode child : node.children().stream().limit(CHAIN_CHILDREN).toList()) {
+            written += renderTree(sb, child, depth + 1, budget);
+        }
+        return written;
+    }
+
+    static int treeSize(CallTreeNode node) {
+        if (node == null) {
+            return 0;
+        }
+        int size = 1;
+        for (CallTreeNode child : node.children()) {
+            size += treeSize(child);
+        }
+        return size;
+    }
+
+    private static String simpleName(String className) {
+        if (className == null) {
+            return "?";
+        }
+        int dot = className.lastIndexOf('.');
+        return dot < 0 ? className : className.substring(dot + 1);
     }
 }

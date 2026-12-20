@@ -51,6 +51,11 @@ public class KnowledgeGraphTask {
     private String errorMessage;
 
     /**
+     * RUNNING 时当前在跑哪个阶段（图谱主体建完后还有向量、架构现状聚合）；不是 RUNNING 时为 null
+     */
+    private String currentStep;
+
+    /**
      * 已处理的记录数
      */
     private Integer recordsProcessed;

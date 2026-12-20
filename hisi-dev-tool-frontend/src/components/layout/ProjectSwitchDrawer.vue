@@ -5,6 +5,7 @@ import { useAppStore } from '@/stores/app'
 import { formatEpoch } from '@/utils/formatEpoch'
 import type { ProjectNameGroup } from '@/api/projectNameGroup'
 import { projectScanCache as scan, type Proj } from './projectScanCache'
+import { noProjectMatchText, pickableList } from './projectPicker'
 
 /**
  * 项目切换抽屉（V3「在看」）：与知识图谱页同源的项目清单 + 项目名称分组。
@@ -110,6 +111,30 @@ const ungrouped = computed(() => {
   const grouped = new Set(groups.value.flatMap(g => g.projectNames))
   return projects.value.filter(p => !grouped.has(p.name))
 })
+
+// ── 找项目（最终轮 #20）：候选几十行，没有搜索只能一行行翻；已选的散在中间，看不出当前分析范围是哪几个 ──
+/** 搜索关键字：按项目名 / 路径筛，空格分开的几个词都要命中 */
+const query = ref('')
+const searching = computed(() => query.value.trim().length > 0)
+
+/** 分组里能看到的成员：按关键字筛、已选的排前面 */
+function visibleMembers(group: ProjectNameGroup): Proj[] {
+  const members = group.projectNames
+    .map(n => projects.value.find(p => p.name === n))
+    .filter((p): p is Proj => Boolean(p))
+  return pickableList(members, query.value, p => isSelected(p))
+}
+
+/** 搜索时没有命中成员的分组整组不显示 */
+function groupVisible(group: ProjectNameGroup): boolean {
+  return !searching.value || visibleMembers(group).length > 0
+}
+
+const visibleUngrouped = computed(() => pickableList(ungrouped.value, query.value, p => isSelected(p)))
+/** 关键字一个项目都没命中 */
+const nothingMatches = computed(() => searching.value
+  && visibleUngrouped.value.length === 0
+  && !groups.value.some(group => visibleMembers(group).length > 0))
 </script>
 
 <template>
@@ -143,15 +168,26 @@ const ungrouped = computed(() => {
 
       <p class="proj-hint muted">
         点每行前面的<b>勾选框</b>选择要分析的项目（勾选分组=整组全选，展开分组可勾单个成员）；已选项目是知识图谱、架构诊断等页面的数据范围。
+        <template v-if="appStore.selectedProjects.length">当前已选 <b data-testid="project-selected-count">{{ appStore.selectedProjects.length }}</b> 个，排在每一段的最前面。</template>
       </p>
+
+      <!-- 搜索（最终轮 #20）：按项目名或路径筛，已选的仍排在前面 -->
+      <el-input
+        v-model="query"
+        class="proj-search"
+        size="small"
+        clearable
+        placeholder="搜索项目名或路径（空格分开的几个词都要命中）"
+        data-testid="project-search"
+      />
 
       <p v-if="refreshFailed" class="proj-warn" data-testid="project-refresh-failed">
         这次重新扫描没有成功，下面显示的还是上次扫描的结果。可以稍后点「重新扫描」再试一次。
       </p>
 
       <template v-if="!initialLoading && !initialFailed">
-        <!-- 分组聚合项目 -->
-        <section v-for="group in groups" :key="group.groupName" class="proj-group">
+        <!-- 分组聚合项目（搜索时没有命中成员的分组整组不显示） -->
+        <section v-for="group in groups" v-show="groupVisible(group)" :key="group.groupName" class="proj-group">
           <label class="proj-group-head">
             <input
               type="checkbox"
@@ -172,9 +208,10 @@ const ungrouped = computed(() => {
               </svg>
             </button>
           </label>
-          <div v-show="expanded.has(group.groupName)" class="proj-group-members">
+          <!-- 搜索时分组一律展开，命中的成员才看得见 -->
+          <div v-show="expanded.has(group.groupName) || searching" class="proj-group-members">
             <label
-              v-for="proj in group.projectNames.map(n => projects.find(p => p.name === n)).filter((p): p is Proj => Boolean(p))"
+              v-for="proj in visibleMembers(group)"
               :key="proj.name"
               class="proj-item"
               :class="{ on: isSelected(proj.path) }"
@@ -186,13 +223,14 @@ const ungrouped = computed(() => {
         </section>
 
         <!-- 未分组项目 -->
-        <label v-for="proj in ungrouped" :key="proj.path" class="proj-item" :class="{ on: isSelected(proj.path) }">
+        <label v-for="proj in visibleUngrouped" :key="proj.path" class="proj-item" :class="{ on: isSelected(proj.path) }">
           <input type="checkbox" :checked="isSelected(proj.path)" @change="toggleProject(proj)" />
           <span class="proj-name">{{ proj.name }}</span>
           <span class="proj-path muted mono">{{ proj.path }}</span>
         </label>
 
         <div v-if="projects.length === 0" class="proj-empty">没有可用项目，请先在「分析项目」接入或克隆项目</div>
+        <div v-else-if="nothingMatches" class="proj-empty" data-testid="project-search-empty">{{ noProjectMatchText(query) }}</div>
       </template>
       <div v-else-if="initialFailed" class="proj-empty" data-testid="project-scan-failed">
         扫描代码仓库没有成功，请稍后点「重新扫描」再试一次
@@ -224,6 +262,11 @@ const ungrouped = computed(() => {
 
 .proj-rescan {
   flex: none;
+}
+
+/* 搜索框（最终轮 #20）：候选几十行时按名字 / 路径筛 */
+.proj-search {
+  margin-bottom: 10px;
 }
 
 .proj-warn {

@@ -41,6 +41,15 @@ public class KgGenerationQueue {
     /** 向量任务最大等待时间（秒）——防止无限等待 */
     private static final long VECTOR_MAX_WAIT_SECONDS = 3600;
 
+    /**
+     * 图谱主体建完之后任务还在跑的阶段说明（写进 generation_task.current_step，任务状态保持 RUNNING）。
+     * 2026-12-20 最终轮 #17：以前主体一建完就标 COMPLETED，之后向量 / 架构现状聚合还要跑几分钟，
+     * 这期间做的诊断读到的现状并不完整。
+     */
+    static final String STEP_RELINK = "跨服务调用重连";
+    static final String STEP_VECTOR = "生成语义向量";
+    static final String STEP_AGGREGATE = "聚合架构现状";
+
     private final KnowledgeGraphBuilder knowledgeGraphBuilder;
     private final IncrementalKnowledgeGraphBuilder incrementalBuilder;
     private final GenerationTaskRepository taskRepository;
@@ -359,6 +368,9 @@ public class KgGenerationQueue {
         // 避免把上一轮的陈旧 COMPLETED 任务误当成本次结果（新任务在 @Async 线程插入，可能延迟）
         long maxVectorTaskIdBefore = 0L;
         IncrementalKnowledgeGraphBuilder.RefreshResult refreshResult = null;
+        // 主体建完时的计数：任务保持 RUNNING，等后续阶段都跑完再拿它标完成
+        int builtProgress = 0;
+        int builtTotal = 0;
 
         if (item.incremental()) {
             // 增量刷新（内部会异步触发向量生成；聚合移到 waitForVectorCompletion 之后统一执行）
@@ -368,7 +380,7 @@ public class KgGenerationQueue {
                     .orElse(0L);
             refreshResult = incrementalBuilder.incrementalRefresh(item.projectPath());
             if (refreshResult.success()) {
-                taskRepository.updateCompleted(item.taskId(), 0, 0, 0, 0);
+                taskRepository.updateBuilt(item.taskId(), builtProgress, builtTotal, 0, STEP_RELINK);
             } else {
                 taskRepository.updateFailed(item.taskId(), "Incremental refresh returned failure");
                 return;
@@ -382,9 +394,10 @@ public class KgGenerationQueue {
             Map<String, Object> buildResult = knowledgeGraphBuilder.buildKnowledgeGraph(
                     item.projectPath(), item.excludePaths(), item.generateVector(), item.buildMode());
             // B9：传真实方法数，修复 totalCount=0 恒 COMPLETED 且前端 methodNodeCount 恒 0
-            int methodNodeCount = buildResult != null && buildResult.get("methodNodeCount") != null
+            builtTotal = buildResult != null && buildResult.get("methodNodeCount") != null
                     ? ((Number) buildResult.get("methodNodeCount")).intValue() : 0;
-            taskRepository.updateCompleted(item.taskId(), 100, methodNodeCount, methodNodeCount, 0);
+            builtProgress = 100;
+            taskRepository.updateBuilt(item.taskId(), builtProgress, builtTotal, builtTotal, STEP_RELINK);
         }
 
         long kgTime = System.currentTimeMillis() - startTime;
@@ -410,6 +423,7 @@ public class KgGenerationQueue {
         boolean incrementalHasChanges = item.incremental()
                 && (refreshResult != null && !refreshResult.rebuiltNodeIds().isEmpty());
         if (item.generateVector() && (!item.incremental() || incrementalHasChanges)) {
+            taskRepository.updateCurrentStep(item.taskId(), STEP_VECTOR);
             waitForVectorCompletion(item.projectPath(), maxVectorTaskIdBefore);
         }
         // 架构现状聚合：在向量生成（方法描述）完成之后串行执行，保证类描述能用方法描述聚合。
@@ -420,6 +434,7 @@ public class KgGenerationQueue {
                     log.info("[KG Queue] 增量无变更，跳过架构现状增量聚合: projectPath={}", item.projectPath());
                 } else {
                     log.info("[KG Queue] 向量生成完成，开始架构现状增量聚合: projectPath={}", item.projectPath());
+                    taskRepository.updateCurrentStep(item.taskId(), STEP_AGGREGATE);
                     try {
                         aggregationPipeline.run(item.projectPath(), "INCREMENTAL",
                                 new java.util.HashSet<>(refreshResult.rebuiltNodeIds()),
@@ -432,15 +447,19 @@ public class KgGenerationQueue {
                 }
             } else {
                 log.info("[KG Queue] 向量生成完成，开始架构现状聚合: projectPath={}", item.projectPath());
+                taskRepository.updateCurrentStep(item.taskId(), STEP_AGGREGATE);
                 try {
                     aggregationPipeline.run(item.projectPath(), "FULL", null, null);
                     log.info("[KG Queue] 架构现状聚合完成: projectPath={}", item.projectPath());
                 } catch (Exception e) {
                     log.warn("[KG Queue] 架构现状聚合异常（不阻断）: projectPath={}, error={}",
-                        item.projectPath(), e.getMessage());
+                            item.projectPath(), e.getMessage());
                 }
             }
         }
+
+        // 图谱主体、向量、架构现状都落定了才算完成：此前一直 RUNNING，看到 COMPLETED 的诊断读到的才是完整现状
+        taskRepository.updateCompleted(item.taskId(), builtProgress, builtTotal, builtTotal, 0);
 
         long totalTime = System.currentTimeMillis() - startTime;
         log.info("[KG Queue] Full pipeline completed: projectPath={}, totalCostMs={}",
@@ -589,6 +608,7 @@ public class KgGenerationQueue {
         task.setProjectName(gt.getProjectPath() != null ? new File(gt.getProjectPath()).getName() : null);
         task.setStatus(gt.getStatus());
         task.setErrorMessage(gt.getErrorMessage());
+        task.setCurrentStep(gt.getCurrentStep());
         task.setMethodNodeCount(gt.getTotalCount());
         task.setRecordsProcessed(gt.getProgress());
         if (gt.getStartedAt() != null) {

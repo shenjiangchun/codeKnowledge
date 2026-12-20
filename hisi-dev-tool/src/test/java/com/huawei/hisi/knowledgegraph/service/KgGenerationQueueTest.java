@@ -23,12 +23,14 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.after;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -249,6 +251,38 @@ class KgGenerationQueueTest {
         // buildKnowledgeGraph 返回 methodNodeCount=1：完成的任务按真实计数回写
         verify(taskRepository, timeout(5000)).updateCompleted(eq(1L), eq(100), eq(1), eq(1), eq(0));
         verify(taskRepository, timeout(5000)).updateFailed(eq(2L), contains("build failed"));
+    }
+
+    /**
+     * 最终轮 #17（2026-12-20）：图谱主体建完不能就标 COMPLETED——向量 / 架构现状聚合还在跑，
+     * 这期间做的诊断读到的现状不完整。主体建完先落计数、状态保持 RUNNING 并写明阶段，聚合跑完才标完成。
+     */
+    @Test
+    void taskStaysRunningWithItsStepUntilAggregationFinishes(@TempDir Path tempDir) throws Exception {
+        String projectPath = KnowledgeGraphCommonUtils.normalizePath(tempDir.toString());
+        when(taskRepository.insert(any(GenerationTask.class))).thenReturn(kgTask(1L, projectPath));
+        when(taskRepository.findLatestByProjectPathAndType(projectPath, "KG")).thenReturn(Optional.empty());
+        when(knowledgeGraphBuilder.buildKnowledgeGraph(eq(projectPath), any(), anyBoolean(), any()))
+                .thenReturn(Map.of("methodNodeCount", 42));
+        CountDownLatch aggregating = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        doAnswer(inv -> {
+            aggregating.countDown();
+            release.await(10, TimeUnit.SECONDS);
+            return null;
+        }).when(aggregationPipeline).run(eq(projectPath), eq("FULL"), any(), any());
+
+        queue.init();
+        queue.enqueue(projectPath, null, false, true, BuildMode.REUSE);
+
+        // 聚合卡住期间：计数已经落库、阶段说明写到聚合，但任务没有标完成
+        assertThat(aggregating.await(5, TimeUnit.SECONDS)).isTrue();
+        verify(taskRepository).updateBuilt(eq(1L), eq(100), eq(42), eq(42), eq(KgGenerationQueue.STEP_RELINK));
+        verify(taskRepository).updateCurrentStep(eq(1L), eq(KgGenerationQueue.STEP_AGGREGATE));
+        verify(taskRepository, after(1500).never()).updateCompleted(anyLong(), anyInt(), anyInt(), anyInt(), anyInt());
+
+        release.countDown();
+        verify(taskRepository, timeout(5000)).updateCompleted(eq(1L), eq(100), eq(42), eq(42), eq(0));
     }
 
     private GenerationTask kgTask(Long id, String projectPath) {

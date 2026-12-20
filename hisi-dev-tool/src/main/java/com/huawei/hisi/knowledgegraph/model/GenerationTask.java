@@ -25,6 +25,8 @@ public class GenerationTask {
     private Integer successCount;
     private Integer failCount;
     private String errorMessage;
+    /** RUNNING 时当前在跑哪个阶段（图谱主体建完之后还有向量、架构现状聚合）；终态为 null。 */
+    private String currentStep;
     private Long startedAt;        // epoch seconds
     private Long finishedAt;       // epoch seconds
     private Long createdAt;        // epoch seconds

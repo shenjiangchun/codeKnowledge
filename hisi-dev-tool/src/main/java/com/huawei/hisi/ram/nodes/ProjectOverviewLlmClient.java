@@ -49,7 +49,8 @@ public class ProjectOverviewLlmClient {
               "recommendations": [
                 {
                   "topic": "建议主题",
-                  "detail": "建议详情"
+                  "detail": "建议详情",
+                  "basis": "这条建议依据的是上面哪条数据（入口 / 调用链 / 扫描结果）：直接写那条数据，不用以「依据」开头"
                 }
               ],
               "markdown_report": "完整Markdown格式报告（使用\\n换行）"
@@ -59,7 +60,8 @@ public class ProjectOverviewLlmClient {
             1. **必须聚焦用户问题**：报告内容应直接回答用户的问题，不相关的信息可省略
             2. 使用通俗易懂的语言，避免过多技术术语
             3. 入口点按类型分类，重点说明与问题相关的入口点
-            4. 核心调用链选择与问题最相关的，描述其业务含义和与问题的关联
+            4. 核心调用链以「核心入口调用链」为准（平台已按入口重要度从图谱展开、并原样写进了报告）：
+               每条写清业务含义和与问题的关联；关键词检索到的调用链作为补充。不要在 markdown_report 里重抄整棵调用树
             5. 模块分析聚焦问题涉及的模块
             6. 技术栈识别基于桥接类型推断
             7. 推荐部分指导如何解决问题或深入理解
@@ -68,6 +70,9 @@ public class ProjectOverviewLlmClient {
             10. 提示词里给了「确定性扫描结果（以此为准）」：包体量、文件行数、哪些控制器直接持有仓库或驱动、图谱新鲜度、测试源码规模，
                 这些数字直接引用，不要按图谱检索结果另估；「最该治理的包」按扫描出的体量和控制器依赖来排；
                 扫描结果里没有列出的事实不要写成「没有」或「缺乏」——有没有测试、测试多大规模以扫描给出的测试源码数字为准
+            11. **建议必须有依据**：每条建议的 basis 写明它依据上面哪条数据（入口、调用链、扫描结果），markdown_report 里的建议也把这句依据带上。
+                数据里看不出项目有没有某项能力（校验、异常处理、并发控制等）时，不要断言「缺少 / 没有」并建议补，写成「建议核对：…」；
+                调用链里已经能看到的方法，不要再建议补
             """;
 
     private final AgentLlmClient llm;
@@ -246,7 +251,12 @@ public class ProjectOverviewLlmClient {
         for (Entry e : entries.stream().limit(20).toList()) {
             sb.append("- ").append(e.type() != null ? e.type() : "UNKNOWN")
               .append(": ").append(e.className() != null ? e.className() : "?")
-              .append("#").append(e.methodName() != null ? e.methodName() : "?").append("\n");
+              .append("#").append(e.methodName() != null ? e.methodName() : "?");
+            // HTTP 入口带上动词和路径，模型才说得出这条链是哪个业务接口
+            if (e.httpMethod() != null && !e.httpMethod().isBlank() && e.urlPattern() != null && !e.urlPattern().isBlank()) {
+                sb.append("  ").append(e.httpMethod()).append(" ").append(e.urlPattern());
+            }
+            sb.append("\n");
         }
         sb.append("\n");
 
@@ -267,18 +277,21 @@ public class ProjectOverviewLlmClient {
         }
         sb.append("\n");
 
-        sb.append("## 调用链数据\n");
-        sb.append("共 ").append(ctx.callChains.size()).append(" 个调用链树：\n");
+        if (ctx.entryChains != null && !ctx.entryChains.isEmpty()) {
+            // 图谱直接展开的，报告里已经原样列出；以前只给根节点和第一层的 5 个，模型看不到业务链走没走到校验 / 落库
+            sb.append("## 核心入口调用链（按入口重要度取样，报告里已原样列出）\n");
+            sb.append("共 ").append(ctx.entryChains.size()).append(" 条，缩进表示调用层级：\n");
+            for (ProjectOverviewNode.EntryChain chain : ctx.entryChains) {
+                sb.append("入口 ").append(chain.label()).append("\n").append(ProjectOverviewNode.chainLines(chain));
+            }
+            sb.append("\n");
+        }
+
+        sb.append("## 调用链数据（关键词检索取样）\n");
+        sb.append("共 ").append(ctx.callChains.size()).append(" 个调用链树，缩进表示调用层级：\n");
         for (CallTreeNode tree : ctx.callChains) {
-            sb.append("- 根节点: ").append(tree.className() != null ? tree.className() : "?")
-              .append("#").append(tree.methodName() != null ? tree.methodName() : "?")
-              .append(", 深度=").append(tree.depth())
-              .append(", 子节点数=").append(tree.children() != null ? tree.children().size() : 0).append("\n");
-            if (tree.children() != null) {
-                for (CallTreeNode child : tree.children().stream().limit(5).toList()) {
-                    sb.append("  → ").append(child.className() != null ? child.className() : "?")
-                      .append("#").append(child.methodName() != null ? child.methodName() : "?").append("\n");
-                }
+            if (tree != null) {
+                sb.append(ProjectOverviewNode.chainLines(new ProjectOverviewNode.EntryChain("", tree)));
             }
         }
         sb.append("\n");
@@ -302,10 +315,33 @@ public class ProjectOverviewLlmClient {
         out.put("core_call_chains", asList(raw.get("core_call_chains")));
         out.put("modules_analysis", raw.getOrDefault("modules_analysis", ""));
         out.put("tech_stack", raw.get("tech_stack") instanceof Map<?, ?> m ? (Map<String, Object>) m : Map.of());
-        out.put("recommendations", asList(raw.get("recommendations")));
+        out.put("recommendations", withBasis(asList(raw.get("recommendations"))));
         out.put("markdown_report", raw.getOrDefault("markdown_report", ""));
 
         return out;
+    }
+
+    /** 模型没给依据时写在这条建议下面的话：如实说没给，不替它编一个。 */
+    static final String NO_BASIS = "模型没有给出依据，采纳前请对照代码核对";
+
+    /** 每条建议都带上依据（最终轮 #16：建议「补重叠校验」而代码里早就有）。 */
+    private static List<Map<String, Object>> withBasis(List<Map<String, Object>> recommendations) {
+        List<Map<String, Object>> out = new java.util.ArrayList<>(recommendations.size());
+        for (Map<String, Object> rec : recommendations) {
+            Map<String, Object> copy = new LinkedHashMap<>(rec);
+            if (!(copy.get("basis") instanceof String basis) || basis.isBlank()) {
+                copy.put("basis", NO_BASIS);
+            } else {
+                copy.put("basis", stripBasisPrefix(basis));
+            }
+            out.add(copy);
+        }
+        return out;
+    }
+
+    /** 模型常把「依据：」写进 basis；页面和 markdown 里自己会加「依据：」，这里去掉开头这两个字（真机：依据：依据核心入口调用链…） */
+    static String stripBasisPrefix(String basis) {
+        return basis.stripLeading().replaceFirst("^依据\\s*[:：]?\\s*", "").strip();
     }
 
     private Map<String, Object> minimalOutput(ProjectOverviewNode.ProjectOverviewContext ctx, String question) {
@@ -328,7 +364,8 @@ public class ProjectOverviewLlmClient {
             fallbackReport = "## 项目现状分析\n\n数据不足，请先生成知识图谱。";
         }
         out.put("recommendations", List.of(
-                Map.of("topic", "生成知识图谱", "detail", "运行知识图谱生成以获取完整项目分析")
+                Map.of("topic", "生成知识图谱", "detail", "运行知识图谱生成以获取完整项目分析",
+                        "basis", "图谱里没有可用的数据")
         ));
         out.put("markdown_report", fallbackReport);
         return out;

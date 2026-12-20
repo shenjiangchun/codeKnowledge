@@ -28,6 +28,14 @@
       :closable="false"
       class="guidance-alert"
     />
+    <!-- 已选项目不在本地仓库清单里：说清楚它在哪，这一页的「确认选择 (0)」才不会让人以为选丢了（最终轮 #18） -->
+    <p v-if="scopeHint === 'remote-tab'" class="scope-hint" data-testid="selected-in-remote-tab">
+      其中 {{ remoteOnlySelected.length }} 个在「远端项目」页签里（已克隆的远端项目），这一页的「确认选择」只管本地仓库。
+      <el-button link type="primary" data-testid="goto-remote-tab" @click="activeTab = 'remote'">去远端项目页签</el-button>
+    </p>
+    <p v-else-if="scopeHint === 'not-in-list'" class="scope-hint" data-testid="selected-not-in-list">
+      其中 {{ remoteOnlySelected.length }} 个不在当前的仓库清单里（项目目录配置变了，或仓库被移走了）。它们仍按原来的路径参与分析；要换项目，请在顶栏的「在看项目」里重新选择。
+    </p>
 
     <el-card>
       <el-tabs v-model="activeTab" @tab-change="handleTabChange">
@@ -114,6 +122,7 @@
                 </div>
               </template>
               <el-table
+                ref="groupTables"
                 :data="gp.projects"
                 stripe
                 @selection-change="(selection: GitRepositoryInfo[]) => handleGroupSelectionChange(gp.group?.appId || 'ungrouped', selection)"
@@ -325,6 +334,7 @@
                 </div>
               </template>
               <el-table
+                ref="remoteGroupTables"
                 :data="grp.projects"
                 stripe
                 @selection-change="(selection: RemoteProject[]) => handleRemoteGroupSelectionChange(grp.group?.appId || 'ungrouped', selection)"
@@ -887,10 +897,10 @@
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, computed, onMounted, onUnmounted, watch } from 'vue'
+import { ref, reactive, computed, onMounted, onUnmounted, watch, nextTick } from 'vue'
 import { useRouter } from 'vue-router'
 import { Plus, Select, FolderOpened, FolderAdd, Document, Refresh, Loading, DataAnalysis, Collection, Setting, EditPen } from '@element-plus/icons-vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessage, ElMessageBox, type TableInstance } from 'element-plus'
 import { projectApi } from '@/api/project'
 import { formatEpoch } from '@/utils/formatEpoch'
 import { gitApi, type GitCommit, type UpdateAllResponse } from '@/api/git'
@@ -908,6 +918,8 @@ import { ramChatApi } from '@/api/ramChat'
 import ProjectDirConfig from '@/components/ProjectDirConfig.vue'
 import GitOperations from '@/components/GitOperations.vue'
 import type { GitRepositoryInfo } from '@/types/callchain'
+import { kgRunningShortText, kgRunningText } from './kgTaskPhase'
+import { selectedOutsideList, selectionScopeHint } from './selectionScope'
 
 const router = useRouter()
 const appStore = useAppStore()
@@ -1373,7 +1385,8 @@ const getKnowledgeGraphStatusTooltip = (projectPath: string) => {
     }
     const tooltips: Record<string, string> = {
       PENDING: '等待生成知识图谱',
-      RUNNING: '正在生成知识图谱...',
+      // 最终轮 #17：图谱主体建完后任务还在跑向量 / 架构聚合，写明当前在跑什么
+      RUNNING: kgRunningText(task.currentStep),
       COMPLETED: `知识图谱已生成\n方法节点: ${task.methodNodeCount || 0}\n调用关系: ${task.callRelationCount || 0}\n入口点: ${task.entryPointCount || 0}`,
       FAILED: `生成失败: ${task.errorMessage || '未知错误'}`
     }
@@ -1393,6 +1406,10 @@ const getKnowledgeGraphStatusText = (status?: string, projectPath?: string) => {
   if (status === 'PENDING') {
     const queuePosition = getKgQueuePosition(projectPath)
     if (queuePosition) return `排队中 第${queuePosition}位`
+  }
+  if (status === 'RUNNING') {
+    // 最终轮 #17：主体建完后的阶段在窄列里写成「向量化」「聚合中」
+    return kgRunningShortText(knowledgeGraphTaskStatusMap.value[normalizePath(projectPath ?? '')]?.currentStep)
   }
   const texts: Record<string, string> = {
     PENDING: '等待中',
@@ -1764,6 +1781,13 @@ const handleScan = async () => {
       loadAllVectorGenerationStatuses(),
       loadGroups()
     ])
+    // 表格重画后把已在分析范围里的行勾上，「确认选择 (N)」才和页头的「已选择 N 个」对得上（最终轮 #18）
+    await syncSelectionFromStore()
+    // 已选项目不在本地仓库清单里（克隆的远端项目在「远端项目」页签）：把那份清单也读出来，勾选和页头提示才对得上
+    if (remoteOnlySelected.value.length && !remoteLoaded.value) {
+      await loadRemoteProjects()
+      await syncSelectionFromStore()
+    }
   } catch (error) {
     ElMessage.error('扫描失败')
   } finally {
@@ -2171,6 +2195,74 @@ const handleArchitectureAnalysis = async (row: GitRepositoryInfo) => {
 // ============================================================
 const selectedProjects = ref<GitRepositoryInfo[]>([])
 const selectedRemoteProjects = ref<RemoteProject[]>([])
+/** 分组表格实例（和 groupedProjects 同序），用来把已在分析范围里的行勾上 */
+const groupTables = ref<TableInstance[]>([])
+/** 远端项目分组表格实例（和 groupedRemoteProjects 同序） */
+const remoteGroupTables = ref<TableInstance[]>([])
+
+/** 已选项目里不在本地仓库清单中的那些：要么是克隆的远端项目（在「远端项目」页签里），要么两边清单都没有 */
+const remoteOnlySelected = computed(() => selectedOutsideList(
+  appStore.selectedProjects.map(p => p.path),
+  projects.value.map(p => p.path),
+))
+/** 页头「已选择 N 个」后面那句补充：这些项目在哪、怎么换 */
+const scopeHint = computed(() => (remoteOnlySelected.value.length
+  ? selectionScopeHint(
+    appStore.selectedProjects.map(p => p.path),
+    projects.value.map(p => p.path),
+    remoteLoaded.value ? remoteProjects.value.filter(p => p.cloneStatus === 'CLONED').map(p => p.localPath) : null,
+  )
+  : ''))
+
+/**
+ * 把已经在分析范围里的项目带进这一页的勾选（最终轮 #18）。
+ * 以前这里只给行打个「已选择」的标签，表格的勾选框和「确认选择 (N)」并不认它——页头写着已选 1 个，
+ * 按钮却是灰的 (0)。两个入口（顶栏抽屉、这一页）对「当前选了什么」从此是同一个数。
+ * 本地、远端两个页签的表格都对齐：已选的项目可能在任意一边。
+ */
+async function syncSelectionFromStore() {
+  const selectedPaths = new Set(appStore.selectedProjects.map(p => normalizePath(p.path)))
+  if (!selectedPaths.size) return
+  await nextTick()
+  // 按下标和分组对齐（同一个 v-for 渲染出来的，顺序一致）；toggleRowSelection 会走 selection-change，计数自己跟上
+  groupedProjects.value.forEach((group, index) => {
+    const table = groupTables.value[index]
+    if (!table) return
+    group.projects
+      .filter(p => selectedPaths.has(normalizePath(p.path)))
+      .forEach(row => table.toggleRowSelection(row, true))
+  })
+  groupedRemoteProjects.value.forEach((group, index) => {
+    const table = remoteGroupTables.value[index]
+    if (!table) return
+    group.projects
+      .filter(p => p.cloneStatus === 'CLONED' && selectedPaths.has(normalizePath(p.localPath || '')))
+      .forEach(row => table.toggleRowSelection(row, true))
+  })
+  // 兜底：表格实例还没就位时，至少让计数和页头一致
+  if (!groupTables.value.length) {
+    const selected = projects.value.filter(p => selectedPaths.has(normalizePath(p.path)))
+    const pickedByGroup = new Map<string, GitRepositoryInfo[]>()
+    for (const p of selected) {
+      const group = groupedProjects.value.find(g => g.projects.includes(p))
+      const key = group?.group?.appId || 'ungrouped'
+      pickedByGroup.set(key, [...(pickedByGroup.get(key) ?? []), p])
+    }
+    pickedByGroup.forEach((picked, key) => groupSelections.value.set(key, picked))
+    mergeAllGroupSelections()
+  }
+  if (!remoteGroupTables.value.length && remoteProjects.value.length) {
+    const pickedByGroup = new Map<string, RemoteProject[]>()
+    for (const p of remoteProjects.value) {
+      if (p.cloneStatus !== 'CLONED' || !selectedPaths.has(normalizePath(p.localPath || ''))) continue
+      const group = groupedRemoteProjects.value.find(g => g.projects.includes(p))
+      const key = group?.group?.appId || 'ungrouped'
+      pickedByGroup.set(key, [...(pickedByGroup.get(key) ?? []), p])
+    }
+    pickedByGroup.forEach((picked, key) => remoteGroupSelections.value.set(key, picked))
+    mergeAllRemoteGroupSelections()
+  }
+}
 
 /** 确认多选：将表格勾选的项目设置为全局选中 */
 function handleConfirmMultiSelect() {
@@ -2303,11 +2395,13 @@ async function handleRefreshProject(project: { path: string }) {
 // Tabs
 // ============================================================
 const activeTab = ref('local')
-let remoteLoaded = false
+/** 远端清单是否已经读出来。是 ref：页头的「在远端项目页签里」要跟着它变 */
+const remoteLoaded = ref(false)
 
 const handleTabChange = (tab: string | number) => {
-  if (tab === 'remote' && !remoteLoaded) {
-    loadRemoteProjects()
+  if (tab === 'remote' && !remoteLoaded.value) {
+    // 清单到位后再把已在分析范围里的行勾上（最终轮 #18）
+    loadRemoteProjects().then(() => syncSelectionFromStore())
   }
 }
 
@@ -2433,7 +2527,7 @@ const loadRemoteProjects = async () => {
   remoteLoading.value = true
   try {
     remoteProjects.value = await listRemoteProjects() as unknown as RemoteProject[]
-    remoteLoaded = true
+    remoteLoaded.value = true
     // 加载已克隆远端项目的 KG/向量任务状态
     await loadRemoteProjectTaskStatuses()
   } catch {
@@ -2739,6 +2833,18 @@ const handleScheduleSubmit = async () => {
 <style scoped>
 .guidance-alert {
   margin-bottom: 16px;
+}
+
+/* 页头「已选择 N 个」下面的一句补充：已选项目在远端页签里 / 不在当前清单里（最终轮 #18） */
+.scope-hint {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  margin: -8px 0 16px;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--el-text-color-regular);
 }
 
 .schedule-hint {

@@ -38,6 +38,7 @@ public class GenerationTaskRepository {
         .successCount(rs.getObject("success_count") != null ? rs.getInt("success_count") : 0)
         .failCount(rs.getObject("fail_count") != null ? rs.getInt("fail_count") : 0)
         .errorMessage(rs.getString("error_message"))
+        .currentStep(rs.getString("current_step"))
         .startedAt(rs.getObject("started_at") != null ? rs.getLong("started_at") : null)
         .finishedAt(rs.getObject("finished_at") != null ? rs.getLong("finished_at") : null)
         .createdAt(rs.getObject("created_at") != null ? rs.getLong("created_at") : null)
@@ -110,13 +111,33 @@ public class GenerationTaskRepository {
         String sql = """
             UPDATE generation_task SET status = ?,
                 progress = ?, total_count = ?, success_count = ?, fail_count = ?,
-                finished_at = strftime('%s','now')
+                finished_at = strftime('%s','now'), current_step = NULL
             WHERE id = ?
             """;
         int rows = jdbcTemplate.update(sql, status, progress, totalCount, successCount, failCount, id);
         LOG.info("[updateCompleted] Updated {} rows for id={}, final progress={}/{}, success={}, fail={}, status={}",
             rows, id, progress, totalCount, successCount, failCount, status);
         return rows;
+    }
+
+    /**
+     * 主体已经建完、后续阶段（跨服务重连 / 向量 / 架构现状聚合）还在跑：计数先落库，状态保持 RUNNING，
+     * 并写明当前阶段。以前主体一建完就标 COMPLETED，之后聚合还要跑几分钟，这期间做的诊断读到的现状并不完整。
+     */
+    public int updateBuilt(Long id, int progress, int totalCount, int successCount, String currentStep) {
+        LOG.info("[updateBuilt] id={}, progress={}, totalCount={}, currentStep={}", id, progress, totalCount, currentStep);
+        String sql = """
+            UPDATE generation_task SET status = 'RUNNING',
+                progress = ?, total_count = ?, success_count = ?, fail_count = 0,
+                current_step = ?, finished_at = NULL
+            WHERE id = ?
+            """;
+        return jdbcTemplate.update(sql, progress, totalCount, successCount, currentStep, id);
+    }
+
+    /** RUNNING 期间换阶段说明，不碰状态与计数。 */
+    public int updateCurrentStep(Long id, String currentStep) {
+        return jdbcTemplate.update("UPDATE generation_task SET current_step = ? WHERE id = ?", currentStep, id);
     }
 
     /**

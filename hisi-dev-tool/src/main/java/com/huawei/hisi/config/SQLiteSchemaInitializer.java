@@ -256,6 +256,9 @@ public class SQLiteSchemaInitializer {
         addColumnIfAbsent("kg_schedule", "build_mode", "TEXT DEFAULT 'REUSE'");
         migrateKgScheduleBuildMode();
 
+        // 建图任务的阶段说明：图谱主体建完后任务保持 RUNNING，这里写明当前在跑向量还是架构现状聚合
+        addColumnIfAbsent("generation_task", "current_step", "TEXT");
+
         jdbcTemplate.execute("""
             CREATE TABLE IF NOT EXISTS sys_user (
                 id         INTEGER PRIMARY KEY AUTOINCREMENT,
