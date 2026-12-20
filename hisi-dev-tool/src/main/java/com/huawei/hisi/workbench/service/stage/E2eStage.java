@@ -1477,8 +1477,14 @@ public class E2eStage implements StageHandler {
                 return "前置步骤执行失败：" + request[0] + " " + path + "：" + e.getMessage();
             }
             stepResult.put("status", status);
+            // 请求体和响应都记下来、写进原因：模型回到开发时要据此判断是改实现还是用例的数据不对
+            // （2026-12-20 真机：只写「POST /users → 400」，模型不知道当时发的是什么、被什么校验拒了，
+            // 跑出工作区去解包平台的 jar 反查 E2E 阶段是怎么发请求的，近半小时没收敛）
+            stepResult.put("requestBody", head(body, 200));
             if (status < 200 || status >= 300) {
-                return "前置步骤未通过：" + request[0] + " " + path + " → " + status + "（用例依赖的数据没有造出来）";
+                stepResult.put("responseBody", head(responseBody, 200));
+                return "前置步骤未通过：" + request[0] + " " + path + "，请求体 " + shown(body) + " → " + status
+                        + "，响应 " + shown(responseBody) + "（用例依赖的数据没有造出来）";
             }
             Object capture = setupStep.get("capture");
             if (capture != null && !isBlank(capture.toString())) {
@@ -1594,6 +1600,19 @@ public class E2eStage implements StageHandler {
 
     private static String tail(String text, int max) {
         return text == null ? "" : (text.length() <= max ? text : text.substring(text.length() - max));
+    }
+
+    /** 一段请求 / 响应体的开头：太长的截断并标出省略。 */
+    private static String head(String text, int max) {
+        if (text == null) {
+            return "";
+        }
+        return text.length() <= max ? text : text.substring(0, max) + "…";
+    }
+
+    /** 写进原因里的请求 / 响应体：空的写「（空）」，其余取开头 200 个字符。 */
+    private static String shown(String text) {
+        return text == null || text.isBlank() ? "（空）" : head(text.trim(), 200);
     }
 
     @PreDestroy

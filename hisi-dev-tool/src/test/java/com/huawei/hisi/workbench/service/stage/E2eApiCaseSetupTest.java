@@ -147,9 +147,28 @@ class E2eApiCaseSetupTest {
         Map<String, Object> result = E2eStage.runCase(client, port, testCase, List.of(), log::add);
 
         assertEquals(false, result.get("passed"));
-        assertEquals("前置步骤未通过：POST /api/rooms → 500（用例依赖的数据没有造出来）", result.get("error"));
+        // 原因里带上当时发的请求体和响应：模型据此判断是改实现还是用例的数据不对
+        // （2026-12-20 真机：只写「POST /users → 400」，模型跑出工作区去反查平台是怎么发请求的）
+        assertEquals("前置步骤未通过：POST /api/rooms，请求体 {\"name\":\"爆\"} → 500，响应 {\"code\":500}（用例依赖的数据没有造出来）",
+                result.get("error"));
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> setup = (List<Map<String, Object>>) result.get("setup");
+        assertEquals("{\"name\":\"爆\"}", setup.get(0).get("requestBody"));
+        assertEquals("{\"code\":500}", setup.get(0).get("responseBody"));
         assertEquals(1, seen.size(), "数据没造出来，主请求不应该再发");
         assertTrue(log.get(0).contains("前置步骤未通过"), log.toString());
+    }
+
+    @Test
+    void aFailingSetupStepWithoutABodySaysSo() {
+        Map<String, Object> testCase = apiCase("给会议室订一场", "POST /api/rooms/{roomId}/bookings", "返回 201");
+        testCase.put("setup", List.of(Map.of("target", "POST /api/rooms/99", "capture", "roomId")));
+
+        Map<String, Object> result = E2eStage.runCase(client, port, testCase, List.of(), message -> { });
+
+        assertEquals(false, result.get("passed"));
+        assertEquals("前置步骤未通过：POST /api/rooms/99，请求体 （空） → 404，响应 {\"code\":404}（用例依赖的数据没有造出来）",
+                result.get("error"));
     }
 
     @Test
