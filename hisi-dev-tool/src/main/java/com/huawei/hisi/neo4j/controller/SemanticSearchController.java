@@ -67,6 +67,10 @@ public class SemanticSearchController {
         String projectPath = (String) request.get("projectPath");
         List<String> projectPaths = request.get("projectPaths") != null ? (List<String>) request.get("projectPaths") : null;
         Integer limit = request.get("limit") != null ? ((Number) request.get("limit")).intValue() : 20;
+        // 最终轮 #15（2026-12-20）：默认不把测试方法混进结果（src/test/ 下）；要看测试代码时显式传 includeTests=true
+        boolean includeTests = Boolean.TRUE.equals(request.get("includeTests"));
+        // 过滤会让条数变少：多取一倍再截到 limit，免得结果比用户要的少一截
+        int fetchLimit = includeTests ? limit : Math.min(limit * 2, 200);
 
         // 从 filters 或顶层提取 language 参数
         String language = null;
@@ -118,7 +122,7 @@ public class SemanticSearchController {
         try {
             // 使用多路召回+RRF服务
             SearchResult searchResult = multiQueryHybridSearchService.multiQuerySearch(
-                    query, expandedPaths.get(0), expandedPaths, language, limit, graphDepth);
+                    query, expandedPaths.get(0), expandedPaths, language, fetchLimit, graphDepth);
 
             // 前端节点语义检索合并（nodeType 区分）
             List<SearchResultItem> frontendItems = frontendNodeSearchService.search(query, expandedPaths, limit);
@@ -130,14 +134,22 @@ public class SemanticSearchController {
 
             // 构建 nodeId -> similarityScore 映射（此处已是 RRF 分数）
             Map<String, Double> scoreMap = new HashMap<>();
+            // nodeId -> 召回项：带着它是被哪几路子查询命中的、原查询自己有没有召回它（最终轮 #15）
+            Map<String, SearchResultItem> itemByNodeId = new HashMap<>();
             for (SearchResultItem item : mergedItems) {
-                if (item.getNodeId() != null && item.getSimilarityScore() != null) {
-                    scoreMap.put(item.getNodeId(), item.getSimilarityScore());
+                if (item.getNodeId() != null) {
+                    if (item.getSimilarityScore() != null) {
+                        scoreMap.put(item.getNodeId(), item.getSimilarityScore());
+                    }
+                    itemByNodeId.putIfAbsent(item.getNodeId(), item);
                 }
             }
 
             List<Map<String, Object>> formattedResults = searchResult.getResults().stream()
-                    .map(node -> convertToSemanticResult(node, scoreMap.getOrDefault(node.getNodeId(), 0.0)))
+                    .filter(node -> includeTests || !isTestSource(node.getFilePath()))
+                    .limit(limit)
+                    .map(node -> convertToSemanticResult(node, scoreMap.getOrDefault(node.getNodeId(), 0.0),
+                            itemByNodeId.get(node.getNodeId())))
                     .collect(Collectors.toList());
 
             // 前端节点转为前端语义结果格式（type=component/route/apiClient）
@@ -341,6 +353,15 @@ public class SemanticSearchController {
      * 将 MethodNode 转换为前端 SemanticSearchResult 格式（带分数）
      */
     private Map<String, Object> convertToSemanticResult(MethodNode node, double relevanceScore) {
+        return convertToSemanticResult(node, relevanceScore, null);
+    }
+
+    /**
+     * 同上，并带上召回信息（最终轮 #15）：{@code matchedSubQueries} 是哪几路子查询命中了它，
+     * {@code expandedOnly} 表示原查询自己没有召回、只被模型拆出的检索词带进来——前端标成「扩展命中」并排在原查询命中之后。
+     */
+    private Map<String, Object> convertToSemanticResult(MethodNode node, double relevanceScore,
+                                                        SearchResultItem recall) {
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("id", node.getNodeId());
         result.put("nodeId", node.getNodeId());
@@ -352,6 +373,10 @@ public class SemanticSearchController {
         result.put("codeSnippet", node.getMethodBody() != null ?
                 truncate(node.getMethodBody(), 500) : "");
         result.put("relevanceScore", relevanceScore);
+        result.put("isTest", isTestSource(node.getFilePath()));
+        result.put("matchedSubQueries", recall == null || recall.getMatchedSubQueries() == null
+                ? Collections.emptyList() : recall.getMatchedSubQueries());
+        result.put("expandedOnly", recall != null && Boolean.TRUE.equals(recall.getExpandedOnly()));
 
         // 元数据
         Map<String, Object> metadata = new LinkedHashMap<>();
@@ -362,6 +387,15 @@ public class SemanticSearchController {
         result.put("metadata", metadata);
 
         return result;
+    }
+
+    /** 测试源码（{@code src/test/} 下）。路径分隔符两种写法都认。 */
+    static boolean isTestSource(String filePath) {
+        if (filePath == null) {
+            return false;
+        }
+        String normalized = filePath.replace('\\', '/');
+        return normalized.contains("/src/test/") || normalized.startsWith("src/test/");
     }
 
     /**

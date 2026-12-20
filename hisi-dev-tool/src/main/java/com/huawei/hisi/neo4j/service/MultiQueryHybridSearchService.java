@@ -59,22 +59,27 @@ public class MultiQueryHybridSearchService {
 
         log.info("Multi-query intent-aware search: {} sub-queries from original '{}'", subQueries.size(), query);
 
+        // 原查询自己先走一路（最终轮 #15）：用户原话召回的结果才算「原始命中」，只被模型拆出的检索词召回的
+        // 排在后面、标成「扩展命中」。以前原查询不是一路，模型拆出的词（哪怕是项目里没有的概念）召回来的结果
+        // 和原查询召回的一样重，「会议室预订」的第一名是 RoomService.create
+        List<Channel> channels = new ArrayList<>();
+        channels.add(Channel.primary(query));
         // 展开低置信度双通道冗余
-        List<SubQuery> expandedQueries = expandDualChannels(subQueries);
+        channels.addAll(expandDualChannels(subQueries));
 
         // 多路召回：每个子查询只做纯向量+关键词检索（graphDepth=0），不做图扩展
         long totalStart = System.currentTimeMillis();
         List<SearchResult> allResults = new ArrayList<>();
-        List<SubQuery> effectiveSubQueries = new ArrayList<>();
+        List<Channel> effectiveChannels = new ArrayList<>();
 
-        for (SubQuery sq : expandedQueries) {
+        for (Channel channel : channels) {
             try {
                 SearchResult sr = hybridSearchService.hybridSearch(
-                        sq.query(), projectPath, projectPaths, language, effectiveLimit, 0);
+                        channel.subQuery().query(), projectPath, projectPaths, language, effectiveLimit, 0);
                 allResults.add(sr);
-                effectiveSubQueries.add(sq);
+                effectiveChannels.add(channel);
             } catch (Exception e) {
-                log.warn("Sub-query '{}' failed: {}", sq.query(), e.getMessage());
+                log.warn("Sub-query '{}' failed: {}", channel.subQuery().query(), e.getMessage());
             }
         }
 
@@ -94,12 +99,25 @@ public class MultiQueryHybridSearchService {
         Map<String, List<IntentType>> intentTypesMap = new LinkedHashMap<>();
         // Track max effective weight per node for normalization
         Map<String, Double> maxEffWeightMap = new LinkedHashMap<>();
+        // 原查询那一路召回到的节点：其余的都是「扩展命中」（只被模型拆出的检索词召回）。
+        // 原查询那一路没搜成（异常）时不做这个区分，免得整批结果都被标成扩展命中
+        boolean originalSearched = effectiveChannels.stream().anyMatch(Channel::primary);
+        Set<String> originalHits = new HashSet<>();
 
         int rrfK = intentProperties.getRrfK();
 
         for (int qi = 0; qi < allResults.size(); qi++) {
-            SubQuery sq = effectiveSubQueries.get(qi);
+            Channel channel = effectiveChannels.get(qi);
+            SubQuery sq = channel.subQuery();
             double wEff = intentProperties.effectiveWeight(sq.intentType());
+            // 原查询的召回权重更高
+            if (channel.primary()) {
+                wEff *= intentProperties.getPrimaryQueryBoost();
+            }
+            // 兜底通道的权重打折：只靠它命中的结果排在原查询命中的后面（最终轮 #15）
+            if (channel.fallback()) {
+                wEff *= intentProperties.getExpandedHitFactor();
+            }
 
             SearchResult sr = allResults.get(qi);
 
@@ -131,6 +149,9 @@ public class MultiQueryHybridSearchService {
                     double contribution = wEff / (rrfK + rank + 1);
                     rrfScores.merge(nodeId, contribution, Double::sum);
                     nodeMap.putIfAbsent(nodeId, node);
+                    if (channel.primary()) {
+                        originalHits.add(nodeId);
+                    }
                     matchedQueriesMap.computeIfAbsent(nodeId, k -> new ArrayList<>()).add(sq.query());
                     intentTypesMap.computeIfAbsent(nodeId, k -> new ArrayList<>()).add(sq.intentType());
                     maxEffWeightMap.merge(nodeId, wEff, Double::max);
@@ -157,9 +178,17 @@ public class MultiQueryHybridSearchService {
         // Callee 权重传播
         applyCalleePropagation(rrfScores, nodeMap);
 
-        // 按 RRF 得分降序排序
+        // 只被模型拆出的检索词召回、原查询自己没召回的：分数打折，排在原始命中后面（最终轮 #15）
+        if (originalSearched) {
+            double factor = intentProperties.getExpandedHitFactor();
+            rrfScores.replaceAll((nodeId, score) -> originalHits.contains(nodeId) ? score : score * factor);
+        }
+
+        // 排序：原查询召回的在前、扩展命中在后，两组内部按 RRF 得分降序。
+        // 只按分数排不够：扩展命中被很多路拆出的词同时命中时，打了折仍可能越过只被原查询召回一条的结果（真机上出现过）
         List<Map.Entry<String, Double>> sorted = rrfScores.entrySet().stream()
-                .sorted(Map.Entry.<String, Double>comparingByValue().reversed())
+                .sorted(Comparator.<Map.Entry<String, Double>>comparingInt(e -> originalSearched && !originalHits.contains(e.getKey()) ? 1 : 0)
+                        .thenComparing(Map.Entry.<String, Double>comparingByValue().reversed()))
                 .collect(Collectors.toList());
 
         List<MethodNode> fusedResults = sorted.stream()
@@ -174,6 +203,7 @@ public class MultiQueryHybridSearchService {
                         item.setSimilarityScore(e.getValue());
                         item.setMatchedSubQueries(matchedQueriesMap.getOrDefault(e.getKey(), Collections.emptyList()));
                         item.setIntentTypes(intentTypesMap.getOrDefault(e.getKey(), Collections.emptyList()));
+                        item.setExpandedOnly(originalSearched && !originalHits.contains(e.getKey()));
                     }
                     return item;
                 })
@@ -205,9 +235,10 @@ public class MultiQueryHybridSearchService {
                 .map(SubQuery::query)
                 .collect(Collectors.toList());
 
-        log.info("[Intent-Aware-RRF] {} sub-queries ({} expanded) → {} unique nodes, " +
-                        "top-3 scores: {}, cost={}ms",
-                subQueries.size(), expandedQueries.size(), fusedResults.size(),
+        log.info("[Intent-Aware-RRF] original query + {} sub-queries ({} fallback channels) → {} unique nodes, "
+                        + "{} expanded-only, top-3 scores: {}, cost={}ms",
+                subQueries.size(), channels.stream().filter(Channel::fallback).count(), fusedResults.size(),
+                fusedItems.stream().filter(i -> Boolean.TRUE.equals(i.getExpandedOnly())).count(),
                 sorted.stream().limit(3)
                         .map(e -> String.format("%.4f", e.getValue()))
                         .collect(Collectors.joining(", ")),
@@ -232,20 +263,34 @@ public class MultiQueryHybridSearchService {
      * 展开低置信度双通道冗余：confidence < threshold 的非 GENERAL 子查询
      * 同时走 GENERAL 通道作为兜底。
      */
-    private List<SubQuery> expandDualChannels(List<SubQuery> subQueries) {
-        List<SubQuery> expanded = new ArrayList<>();
+    private List<Channel> expandDualChannels(List<SubQuery> subQueries) {
+        List<Channel> expanded = new ArrayList<>();
         double threshold = intentProperties.getDualChannelThreshold();
 
         for (SubQuery sq : subQueries) {
-            expanded.add(sq);
+            expanded.add(new Channel(sq, false));
             if (sq.needsDualChannel()) {
                 SubQuery generalFallback = new SubQuery(sq.query(), IntentType.GENERAL, 1.0);
-                expanded.add(generalFallback);
+                expanded.add(new Channel(generalFallback, true));
                 log.debug("[DUAL-CHANNEL] Low confidence ({}) for '{}' (type={}), adding GENERAL fallback",
                         String.format("%.2f", sq.confidence()), sq.query(), sq.intentType());
             }
         }
         return expanded;
+    }
+
+    /**
+     * 一路召回：原查询自己（primary）、拆出来的子查询本身，或者低置信度时为它加的那一路 GENERAL 兜底通道。
+     * primary = 用户原话那一路，它召回的才算原始命中；fallback = 兜底通道，权重打折。
+     */
+    private record Channel(SubQuery subQuery, boolean fallback, boolean primary) {
+        Channel(SubQuery subQuery, boolean fallback) {
+            this(subQuery, fallback, false);
+        }
+
+        static Channel primary(String query) {
+            return new Channel(SubQuery.general(query), false, true);
+        }
     }
 
     /**

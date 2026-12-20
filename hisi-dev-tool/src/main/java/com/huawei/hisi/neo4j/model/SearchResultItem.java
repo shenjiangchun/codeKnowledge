@@ -93,6 +93,17 @@ public class SearchResultItem {
     private List<IntentType> intentTypes;
 
     /**
+     * 扩展命中（最终轮 #15）：原查询自己那一路没有召回它，只被模型拆出的检索词（或兜底通道）带进来。
+     * 分数已经打折；前端标成「扩展命中」并排在原查询命中的后面
+     */
+    private Boolean expandedOnly;
+
+    /**
+     * 是不是测试代码（src/test/ 下的方法，最终轮 #15）：默认不返回测试方法，带上 includeTests=true 时才返回并标出来
+     */
+    private Boolean isTest;
+
+    /**
      * Post-filter 注解加分（如 @Scheduled 命中加分）
      */
     private Double bonusScore;

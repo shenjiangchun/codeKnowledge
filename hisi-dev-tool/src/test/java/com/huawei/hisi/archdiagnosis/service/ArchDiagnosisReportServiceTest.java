@@ -73,7 +73,7 @@ class ArchDiagnosisReportServiceTest {
         lenient().when(smellDetector.tooManyParams(anyList())).thenReturn(emptyItems());
         lenient().when(smellDetector.deepCallChains(anyList())).thenReturn(emptyItems());
         lenient().when(verticalDomainAggregator.loadClassRoles(anyList())).thenReturn(List.of());
-        lenient().when(verticalDomainNamer.nameDomains(anyList())).thenReturn(List.of());
+        lenient().when(verticalDomainNamer.nameDomains(anyList(), any())).thenReturn(List.of());
     }
 
     private Map<String, Object> empty() {
@@ -213,9 +213,16 @@ class ArchDiagnosisReportServiceTest {
                 Set.of("MODEL"), false);
         when(verticalDomainAggregator.aggregate(anyList()))
                 .thenReturn(new VerticalDomainResult(List.of(order), List.of(isolated)));
-        when(verticalDomainNamer.nameDomains(anyList())).thenReturn(List.of(order));
+        when(verticalDomainNamer.nameDomains(anyList(), any())).thenReturn(List.of(order));
 
         Map<String, Object> report = service().generate(List.of("p1"), "java", false);
+
+        // 命名带项目背景（目录名 + README 开头），缓存按项目分开
+        org.mockito.ArgumentCaptor<VerticalDomainNamer.ProjectContext> context =
+                org.mockito.ArgumentCaptor.forClass(VerticalDomainNamer.ProjectContext.class);
+        org.mockito.Mockito.verify(verticalDomainNamer).nameDomains(anyList(), context.capture());
+        assertThat(context.getValue().scope()).isEqualTo("p1");
+        assertThat(context.getValue().background()).startsWith("项目目录名: p1");
 
         Map<String, Object> project = projectChapter(report);
         assertThat(project).containsKeys("domains", "isolatedDataObjects");
@@ -297,6 +304,40 @@ class ArchDiagnosisReportServiceTest {
                 .containsEntry("className", "a.b.HotService")
                 .containsEntry("methodName", "handle")
                 .containsEntry("nodeId", "n9"));
+    }
+
+    @Test
+    @DisplayName("最终轮 #19：方法级热点设复杂度下限——构造方法、没有分支 / 单个分支的方法不进热点也不记 issue，只报滤掉了几条")
+    void methodHotspotsNeedRealComplexity() {
+        stubEmptyDefaults();
+        when(metricsService.methodHotspots(anyList(), org.mockito.ArgumentMatchers.anyInt()))
+                .thenReturn(List.of(
+                        hotspot("n1", "a.b.BookingService", "<init>", 1, 0.61),
+                        hotspot("n2", "a.b.RoomService", "getRoom", 1, 0.55),
+                        hotspot("n3", "a.b.BookingService", "cancel", 2, 0.5),
+                        hotspot("n4", "a.b.BookingService", "create", 7, 0.42)));
+
+        Map<String, Object> report = service().generate(List.of("p1"), "java", false);
+
+        @SuppressWarnings("unchecked")
+        Map<String, Object> chapter = (Map<String, Object>) ((Map<String, Object>) report.get("chapters")).get("method");
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> hotspots = (List<Map<String, Object>>) chapter.get("hotspots");
+        assertThat(hotspots).extracting(h -> h.get("methodName")).containsExactly("create");
+        assertThat(chapter).containsEntry("total", 1).containsEntry("lowComplexityFiltered", 3)
+                .containsEntry("minComplexity", ArchDiagnosisReportService.METHOD_HOTSPOT_MIN_COMPLEXITY);
+
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> issues = (List<Map<String, Object>>) report.get("issues");
+        assertThat(issues).filteredOn(i -> "method-hotspot".equals(i.get("sourceLevel")))
+                .extracting(i -> i.get("methodName")).containsExactly("create");
+    }
+
+    private static Map<String, Object> hotspot(String nodeId, String className, String methodName,
+                                               int complexity, double riskScore) {
+        return Map.of("nodeId", nodeId, "className", className, "methodName", methodName,
+                "filePath", className.substring(className.lastIndexOf('.') + 1) + ".java",
+                "complexity", complexity, "commitCount90d", 3, "inDegree", 2, "riskScore", riskScore);
     }
 
     @Test

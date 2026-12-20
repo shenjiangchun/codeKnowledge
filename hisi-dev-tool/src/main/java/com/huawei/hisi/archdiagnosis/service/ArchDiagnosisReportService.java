@@ -136,7 +136,9 @@ public class ArchDiagnosisReportService {
         try {
             List<ClassRoleRecord> records = verticalDomainAggregator.loadClassRoles(paths);
             VerticalDomainResult aggregated = verticalDomainAggregator.aggregate(records);
-            List<VerticalDomain> named = verticalDomainNamer.nameDomains(aggregated.domains());
+            List<VerticalDomain> named = verticalDomainNamer.nameDomains(aggregated.domains(),
+                    // 带项目背景：会议室预订系统里的 Room 是「会议室」不是「客房」，只看领域词判断不出来
+                    VerticalDomainNamer.ProjectContext.of(paths));
 
             List<Map<String, Object>> domains = new ArrayList<>();
             for (VerticalDomain domain : named) {
@@ -315,13 +317,21 @@ public class ArchDiagnosisReportService {
         b.chapter("class", chapter);
     }
 
-    /** 方法级章节：方法级热点 + 超长方法/过多参数/过深调用链。 */
+    /** 方法级章节：方法级热点（有复杂度下限）+ 超长方法/过多参数/过深调用链。 */
     private void collectMethodChapter(ReportBuilder b, List<String> paths, ArchSourceFindings source) {
         GraphItemRefresher refresher = source.refresher();
         Map<String, Object> chapter = new LinkedHashMap<>();
-        List<Map<String, Object>> hotspots = refresher.items(metricsService.methodHotspots(paths, 50), "className");
+        // 多取一些再按下限筛：风险分按百分位排名，没有分支的方法也可能靠调用多、改得多排进前列，把该看的挤出去
+        List<Map<String, Object>> ranked = refresher.items(metricsService.methodHotspots(paths, METHOD_HOTSPOT_RANKED), "className");
+        List<Map<String, Object>> real = ranked.stream()
+                .filter(h -> complexityOf(h) >= METHOD_HOTSPOT_MIN_COMPLEXITY)
+                .toList();
+        List<Map<String, Object>> hotspots = real.size() > METHOD_HOTSPOT_CAP
+                ? real.subList(0, METHOD_HOTSPOT_CAP) : real;
         chapter.put("hotspots", hotspots);
         chapter.put("total", hotspots.size());
+        chapter.put("lowComplexityFiltered", ranked.size() - real.size());
+        chapter.put("minComplexity", METHOD_HOTSPOT_MIN_COMPLEXITY);
         for (Map<String, Object> h : hotspots) {
             double score = (double) h.get("riskScore");
             String severity = score >= 0.6 ? "MEDIUM" : "LOW";
@@ -350,6 +360,21 @@ public class ArchDiagnosisReportService {
             item -> "过深调用链：深度 " + item.get("depth"));
 
         b.chapter("method", chapter);
+    }
+
+    /**
+     * 方法级热点计入章节与 issue 的圈复杂度下限（最终轮 #19）：1 是没有分支的方法（构造方法、getter、
+     * 直接转调），2 只有一个分支。最终轮 31 条热点里 20 多条是这类方法——风险分按百分位排名，
+     * 小项目里只要有人调用、改过几次就排得上，真正该拆的方法反而被淹没。
+     * 工作台修复流的证据阶段用同一个下限核验旧待办（{@code HotspotPremise}）：两处要一起改。
+     */
+    public static final int METHOD_HOTSPOT_MIN_COMPLEXITY = 3;
+    /** 从度量服务取多少条候选（按下限筛之前的排名），以及筛完之后章节最多列几条。 */
+    static final int METHOD_HOTSPOT_RANKED = 200;
+    static final int METHOD_HOTSPOT_CAP = 50;
+
+    private static int complexityOf(Map<String, Object> hotspot) {
+        return hotspot.get("complexity") instanceof Number n ? n.intValue() : 0;
     }
 
     /**

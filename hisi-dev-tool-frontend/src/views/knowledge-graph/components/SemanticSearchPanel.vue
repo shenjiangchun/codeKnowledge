@@ -17,13 +17,24 @@
           </el-button>
         </template>
       </el-input>
+      <!-- 最终轮 #15：测试代码默认不混在结果里；要看的时候勾上 -->
+      <div class="search-options">
+        <el-checkbox v-model="includeTests" data-testid="include-tests">包含测试代码</el-checkbox>
+        <span class="search-option-hint">默认只搜主代码（src/test/ 下的方法不返回）</span>
+      </div>
     </div>
+
+    <!-- 最终轮 #14：搜索失败要说出来。以前失败只在控制台记一笔，页面上看着像「没有结果」 -->
+    <el-alert v-if="searchError" type="error" show-icon :closable="false" class="search-error" data-testid="search-error">
+      <template #title>这次搜索没有完成：{{ searchError }}</template>
+      <el-button size="small" type="primary" plain :loading="loading" data-testid="search-retry" @click="handleSearch">重试</el-button>
+    </el-alert>
 
     <!-- 分词子查询展示 + 筛选 -->
     <div class="sub-queries-section" v-if="subQueries.length > 1">
       <div class="sub-queries-header">
         <el-icon><Connection /></el-icon>
-        <span class="sub-queries-label">AI 分词多路召回</span>
+        <span class="sub-queries-label" :title="SUB_QUERY_TITLE">模型拆出的检索词（不是结果）</span>
         <el-tag size="small" type="info">{{ subQueries.length }} 路</el-tag>
         <span class="filter-hint" v-if="activeFilter">（筛选中）</span>
       </div>
@@ -59,6 +70,23 @@
           <div class="result-header">
             <span class="method-name">{{ result.methodName }}</span>
             <el-tag size="small">{{ result.className.split('.').pop() }}</el-tag>
+            <!-- 最终轮 #15：只靠模型扩展出来的检索词带进来的，和原查询命中的分开标；测试代码勾了才出现 -->
+            <el-tag
+              v-if="result.expandedOnly"
+              size="small"
+              type="info"
+              effect="plain"
+              class="expanded-tag"
+              :title="EXPANDED_HIT_TITLE"
+            >扩展命中</el-tag>
+            <el-tag
+              v-if="result.isTest"
+              size="small"
+              type="warning"
+              effect="plain"
+              class="test-tag"
+              :title="TEST_HIT_TITLE"
+            >测试</el-tag>
             <!-- RRF 分数标签（多路召回时显示） -->
             <el-tag
               v-if="getRrfScore(result.nodeId) != null"
@@ -166,9 +194,9 @@
       </el-card>
     </div>
 
-    <!-- 空状态 -->
-    <el-empty v-if="!loading && searched && filteredResults.length === 0 && results.length > 0" description="当前筛选条件下无匹配结果" />
-    <el-empty v-if="!loading && searched && results.length === 0 && frontendResults.length === 0" description="未找到相关方法或前端节点" />
+    <!-- 空状态（搜索失败时不显示「未找到」：那是两回事） -->
+    <el-empty v-if="!loading && !searchError && searched && filteredResults.length === 0 && results.length > 0" description="当前筛选条件下无匹配结果" />
+    <el-empty v-if="!loading && !searchError && searched && results.length === 0 && frontendResults.length === 0" description="未找到相关方法或前端节点" />
 
     <!-- 耗时提示 -->
     <div class="search-info" v-if="costTimeMs">
@@ -230,6 +258,8 @@
 import { ref, computed } from 'vue'
 import { Search, Connection } from '@element-plus/icons-vue'
 import { vectorSearchApi, type VectorSearchResult, type VectorSearchResultItem } from '@/api/vectorSearch'
+import { apiErrorText } from '@/api/apiError'
+import { EXPANDED_HIT_TITLE, TEST_HIT_TITLE, SUB_QUERY_TITLE, indexSemanticHits, orderSemanticResults } from '../semanticSearch'
 
 const props = defineProps<{
   projectPath: string
@@ -246,6 +276,10 @@ const results = ref<VectorSearchResult[]>([])
 const frontendResults = ref<VectorSearchResultItem[]>([])
 const loading = ref(false)
 const searched = ref(false)
+/** 这次搜索失败的原因（最终轮 #14）；成功后清空 */
+const searchError = ref('')
+/** 要不要带上测试代码（最终轮 #15），默认不带 */
+const includeTests = ref(false)
 const totalCount = ref(0)
 const costTimeMs = ref(0)
 const subQueries = ref<string[]>([])
@@ -271,6 +305,7 @@ async function handleSearch() {
 
   loading.value = true
   searched.value = true
+  searchError.value = ''
   subQueries.value = []
   rrfScores.value = {}
   matchedSubQueriesMap.value = {}
@@ -280,32 +315,28 @@ async function handleSearch() {
       query: searchQuery.value,
       projectPath: props.projectPath,
       projectPaths: props.projectPaths && props.projectPaths.length > 0 ? props.projectPaths : undefined,
-      limit: 10
+      limit: 10,
+      includeTests: includeTests.value || undefined
     })
 
     // 保存分词和 RRF 分数
     subQueries.value = response.subQueries ?? []
     rrfScores.value = response.rrfScores ?? {}
 
-    // 合并 items 中的 similarityScore + matchedSubQueries 到 results（按 nodeId 匹配）
-    const scoreMap = new Map<string, number>()
-    const matchedMap = new Map<string, string[]>()
-    if (response.items && Array.isArray(response.items)) {
-      response.items.forEach(item => {
-        if (item && item.nodeId) {
-          if (item.similarityScore != null) {
-            scoreMap.set(item.nodeId, item.similarityScore)
-          }
-          if (item.matchedSubQueries && item.matchedSubQueries.length > 0) {
-            matchedMap.set(item.nodeId, item.matchedSubQueries)
-          }
-        }
-      })
-    }
-    matchedSubQueriesMap.value = Object.fromEntries(matchedMap)
-    results.value = (response.results || []).map(r => ({
-      ...r,
-      similarityScore: scoreMap.get(r.nodeId) ?? r.similarityScore
+    // 合并 items 中的 similarityScore + matchedSubQueries + 扩展 / 测试标记到 results（按 nodeId 匹配）；
+    // 只靠扩展检索词命中的排在原查询命中的后面
+    const hitById = indexSemanticHits(response.items)
+    matchedSubQueriesMap.value = Object.fromEntries(
+      [...hitById.values()].filter(hit => hit.matchedSubQueries?.length).map(hit => [hit.nodeId, hit.matchedSubQueries!])
+    )
+    results.value = orderSemanticResults((response.results || []).map(r => {
+      const hit = hitById.get(r.nodeId)
+      return {
+        ...r,
+        similarityScore: hit?.similarityScore ?? r.similarityScore,
+        expandedOnly: hit?.expandedOnly === true,
+        isTest: hit?.isTest === true
+      }
     }))
     // 前端节点（nodeType=Component/FrontendRoute/ApiClient）从 items 中提取
     frontendResults.value = (response.items || []).filter(
@@ -314,7 +345,13 @@ async function handleSearch() {
     totalCount.value = response.totalCount
     costTimeMs.value = response.costTimeMs
   } catch (error) {
+    // 失败不是「没有结果」：把原因留在页面上，并给重试的入口
     console.error('Semantic search failed:', error)
+    searchError.value = apiErrorText(error, '服务端没有返回结果，请稍后重试')
+    results.value = []
+    frontendResults.value = []
+    totalCount.value = 0
+    costTimeMs.value = 0
   } finally {
     loading.value = false
   }
@@ -437,6 +474,36 @@ function getFrontendDetailValue(item: VectorSearchResultItem): string {
   font-size: var(--fs-13, 13px);
   font-weight: 500;
   color: var(--el-text-color-regular);
+}
+
+/* 搜索选项（包含测试代码）与失败提示（最终轮 #14 / #15） */
+.search-options {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 4px;
+}
+
+.search-option-hint {
+  font-size: var(--fs-12, 12px);
+  color: var(--el-text-color-secondary);
+}
+
+.search-error {
+  margin-bottom: 16px;
+}
+
+.search-error :deep(.el-alert__content) {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.expanded-tag,
+.test-tag {
+  cursor: help;
 }
 
 /* 分词子查询展示 */

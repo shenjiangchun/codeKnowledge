@@ -91,7 +91,7 @@ class ArchDiagnosisReportServiceSourceTest {
         lenient().when(smellDetector.tooManyParams(anyList())).thenReturn(Map.of("items", List.of()));
         lenient().when(smellDetector.deepCallChains(anyList())).thenReturn(Map.of("items", List.of()));
         lenient().when(verticalDomainAggregator.loadClassRoles(anyList())).thenReturn(List.of());
-        lenient().when(verticalDomainNamer.nameDomains(anyList())).thenReturn(List.of());
+        lenient().when(verticalDomainNamer.nameDomains(anyList(), any())).thenReturn(List.of());
     }
 
     @SuppressWarnings("unchecked")

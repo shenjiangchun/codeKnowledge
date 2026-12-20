@@ -7,6 +7,8 @@ export interface VectorSearchRequest {
   limit?: number
   graphDepth?: number
   language?: string
+  /** 要不要把测试代码（src/test/ 下的方法）也放进结果；默认不放（最终轮 #15） */
+  includeTests?: boolean
 }
 
 /** 调用者摘要（对应后端 SearchResultItem.CallerSummary） */
@@ -51,6 +53,10 @@ export interface VectorSearchResult {
   callees?: CalleeSummary[]
   /** 相似度分数（0-1，仅在 items 中由后端返回） */
   similarityScore?: number
+  /** 只靠模型扩展的检索词带进来的结果（最终轮 #15）：页面上标「扩展命中」并排在原查询命中之后 */
+  expandedOnly?: boolean
+  /** 测试代码（src/test/ 下）；默认不返回，勾了「包含测试代码」才出现 */
+  isTest?: boolean
 }
 
 /**
@@ -76,6 +82,10 @@ export interface VectorSearchResultItem {
   url?: string
   /** 命中该结果的子查询列表（多路召回时记录，前端按分词筛选用） */
   matchedSubQueries?: string[]
+  /** 只靠兜底通道命中（最终轮 #15） */
+  expandedOnly?: boolean
+  /** 是不是测试代码（src/test/ 下） */
+  isTest?: boolean
   callers?: CallerSummary[]
   callees?: CalleeSummary[]
   entryPoints?: EntryPointSummary[]

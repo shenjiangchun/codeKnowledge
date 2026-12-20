@@ -44,6 +44,35 @@ public class SearchIntentProperties {
     /** Whether to enable required-word filtering for specialized channels. */
     private boolean requiredWordFilterEnabled = true;
 
+    /**
+     * 「扩展命中」的折扣（最终轮 #15，2026-12-20）。两处用同一个值：
+     * 兜底通道（低置信度子查询同时走的 GENERAL 那一路）的权重乘它；
+     * 融合后，原查询自己没召回、只被模型拆出的检索词召回的结果，分数再乘它，并标成扩展命中排在后面。
+     */
+    private double expandedHitFactor = 0.5;
+
+    public double getExpandedHitFactor() {
+        return expandedHitFactor;
+    }
+
+    public void setExpandedHitFactor(double expandedHitFactor) {
+        this.expandedHitFactor = expandedHitFactor;
+    }
+
+    /**
+     * 原查询那一路的权重倍数（最终轮 #15，2026-12-20）：多路召回时用户原话自己先走一路，
+     * 它召回的才算「原始命中」，权重比模型拆出来的检索词高——「会议室预订」的第一名不再是被拆出的词带偏的结果。
+     */
+    private double primaryQueryBoost = 1.5;
+
+    public double getPrimaryQueryBoost() {
+        return primaryQueryBoost;
+    }
+
+    public void setPrimaryQueryBoost(double primaryQueryBoost) {
+        this.primaryQueryBoost = primaryQueryBoost;
+    }
+
     // --- Getters / Setters ---
 
     public Map<IntentType, Double> getIntentWeights() {

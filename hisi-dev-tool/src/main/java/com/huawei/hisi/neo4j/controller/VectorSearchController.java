@@ -89,6 +89,32 @@ public class VectorSearchController {
     }
 
     /**
+     * 测试方法的去留（最终轮 #15）：默认拿掉 src/test/ 下的方法；includeTests=true 时保留。两种情况都裁回 limit。
+     * 每条结果都标上 isTest，页面上「测试代码」和主代码才分得开。
+     */
+    static SearchResult withoutTestMethods(SearchResult result, boolean includeTests, int limit) {
+        List<SearchResultItem> items = result.getItems() != null ? result.getItems() : List.of();
+        List<SearchResultItem> kept = new ArrayList<>();
+        java.util.Set<String> keptIds = new java.util.LinkedHashSet<>();
+        for (SearchResultItem item : items) {
+            boolean test = SemanticSearchController.isTestSource(item.getFilePath());
+            item.setIsTest(test);
+            if ((!test || includeTests) && kept.size() < limit) {
+                kept.add(item);
+                keptIds.add(item.getNodeId());
+            }
+        }
+        result.setItems(kept);
+        result.setTotalCount(kept.size());
+        if (result.getResults() != null) {
+            result.setResults(result.getResults().stream()
+                    .filter(node -> keptIds.contains(node.getNodeId()))
+                    .toList());
+        }
+        return result;
+    }
+
+    /**
      * 多路召回 + RRF 融合混合检索（v2）
      * 将查询分词为多个子查询，分别搜索后通过 RRF 聚合排序。
      * 返回的 SearchResult 额外包含 subQueries 和 rrfScores 字段。
@@ -130,14 +156,26 @@ public class VectorSearchController {
             // 绑定范围展开：给定任一目录，展开为「自身 + 绑定对中的对侧目录」
             List<String> expandedPaths = expandBindingScope(paths);
 
+            // 最终轮 #15（2026-12-20）：默认不把测试方法混进结果（src/test/ 下）；要看测试代码时显式传 includeTests=true。
+            // 过滤会减少条数，所以先多取一倍再裁回 limit
+            boolean includeTests = Boolean.TRUE.equals(request.getIncludeTests());
+            int limit = request.getLimit() != null && request.getLimit() > 0 ? request.getLimit() : 10;
+            int fetchLimit = includeTests ? limit : Math.min(limit * 2, 200);
+
             SearchResult result = multiQueryHybridSearchService.multiQuerySearch(
                     request.getQuery(),
                     normalizedProjectPath,
                     expandedPaths,
                     request.getLanguage(),
-                    request.getLimit(),
+                    fetchLimit,
                     request.getGraphDepth()
             );
+            if (result == null) {
+                // 服务层没给出结果（异常被它自己吞了）：按「没有命中」返回，不让页面拿到 500
+                result = SearchResult.builder().query(request.getQuery()).results(List.of()).items(List.of())
+                        .totalCount(0).costTimeMs(0L).build();
+            }
+            result = withoutTestMethods(result, includeTests, limit);
 
             // 前端节点语义检索：合并前端节点命中（nodeType 区分）
             List<SearchResultItem> frontendItems = frontendNodeSearchService.search(
@@ -305,6 +343,19 @@ public class VectorSearchController {
          * 为空时回退到 QueryTypeDetector 自动检测（向后兼容）。
          */
         private String searchType;
+
+        /**
+         * 可选: 要不要把测试代码（src/test/ 下的方法）也放进结果；默认不放（最终轮 #15）
+         */
+        private Boolean includeTests;
+
+        public Boolean getIncludeTests() {
+            return includeTests;
+        }
+
+        public void setIncludeTests(Boolean includeTests) {
+            this.includeTests = includeTests;
+        }
 
         public String getQuery() {
             return query;

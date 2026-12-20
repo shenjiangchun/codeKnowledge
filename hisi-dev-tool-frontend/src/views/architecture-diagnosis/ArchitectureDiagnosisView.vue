@@ -49,10 +49,30 @@
       <el-tabs v-if="hasProject" v-show="!loading" v-model="activeTopTab" type="border-card">
         <el-tab-pane label="实时报告" name="realtime">
           <div v-if="report" class="report-content">
-            <!-- 历史快照查看提示 -->
-            <el-alert v-if="viewingSnapshot" type="warning" :closable="false" class="desc-bar">
+            <!-- 历史快照查看提示（最终轮 #13：写明这份快照和代码当前提交对不对得上） -->
+            <el-alert
+              v-if="viewingSnapshot"
+              :type="snapshotVsCode === 'stale' ? 'warning' : 'info'"
+              :closable="false"
+              class="desc-bar"
+              show-icon
+              data-testid="arch-snapshot-banner"
+            >
               <template #title>
-                正在查看历史快照（保存于 {{ report.generatedAt }}）。「导出 Markdown」将导出此快照；点击「刷新报告」回到实时诊断。
+                正在查看历史快照（保存于 {{ report.generatedAt }}）。{{ snapshotFreshnessNote }}「导出 Markdown」将导出此快照；点击「刷新报告」回到实时诊断。
+              </template>
+            </el-alert>
+            <!-- 最新快照比代码旧、进页面直接给了实时报告时说明一句，免得以为快照丢了 -->
+            <el-alert
+              v-else-if="skippedSnapshotAt"
+              type="info"
+              :closable="false"
+              class="desc-bar"
+              show-icon
+              data-testid="arch-live-because-stale"
+            >
+              <template #title>
+                当前是实时诊断：最新的历史快照（保存于 {{ skippedSnapshotAt }}）比代码当前提交旧，所以没有默认展示它。要看旧快照请到下方「历史快照」。
               </template>
             </el-alert>
             <!-- 图谱新鲜度：图谱落后于代码时如实说明，并写明过滤了多少过期条目（过滤掉的不计分）。旧报告没有这一行 -->
@@ -375,6 +395,10 @@
                   <div class="chapter-content">
                     <h4>方法级热点（热力图，按风险分着色）</h4>
                     <div class="metric-desc">风险分 = 圈复杂度×0.35 + 变更频率×0.35 + 入度×0.20 + 循环惩罚×0.10（归一化 0~1）。热力图块大小 = 圈复杂度，颜色越红 = 风险分越高，越值得优先重构与测试。</div>
+                    <!-- 最终轮 #19：没有分支 / 单个分支的方法不算热点；旧报告没有这两个字段，不出这一行 -->
+                    <div v-if="lowComplexityFiltered > 0" class="metric-desc" data-testid="arch-hotspot-floor">
+                      已滤掉 {{ lowComplexityFiltered }} 个没有分支或只有一个分支的方法（圈复杂度低于 {{ hotspotMinComplexity }}，构造方法、getter 这类），它们不算热点，免得把真正该拆的方法淹没。
+                    </div>
                     <div v-if="methodHotspots.length" ref="methodChartRef" class="method-treemap" />
                     <el-empty v-else description="暂无方法级热点数据" :image-size="60" />
                     <el-collapse v-model="detailCollapse">
@@ -469,8 +493,10 @@ import { chartColors } from '@/constants/chartColors'
 import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
 import { getReport, getSnapshots, getSnapshotReport, exportReport } from '@/api/architectureDiagnosis'
+import { gitApi } from '@/api/git'
 import type { DiagnosisReport, SnapshotItem, MethodHotspot, ClassMetric } from '@/types/architectureDiagnosis'
 import { sourceScanLine as formatSourceScanLine, DEFAULT_OVERSIZED_LINES, DEFAULT_OVERSIZED_METHODS } from './sourceScan'
+import { judgeSnapshotVsCode, preferLiveReport, snapshotFreshnessText } from './snapshotFreshness'
 import DsmMatrix from '@/views/knowledge-graph/components/DsmMatrix.vue'
 import AiDeepAnalysisPanel from './AiDeepAnalysisPanel.vue'
 
@@ -487,6 +513,19 @@ const detailCollapse = ref<string[]>([])
 // 历史快照查看模式：非 null 表示正在展示某条历史快照（进入页面默认展示最新一条，不自动刷新）
 const viewingSnapshotId = ref<number | null>(null)
 const viewingSnapshot = computed(() => viewingSnapshotId.value != null)
+/** 项目当前的提交（进页面时读一次；最终轮 #13 用它比快照新不新） */
+const headCommit = ref('')
+/** 当前展示的快照和代码当前提交的关系：current / stale / unknown */
+const snapshotVsCode = ref<'current' | 'stale' | 'unknown'>('unknown')
+/** 因为最新快照比代码旧而改看实时报告时，记下被跳过的快照时间，页面上说明一句 */
+const skippedSnapshotAt = ref('')
+const snapshotFreshnessNote = computed(() => (viewingSnapshot.value && report.value
+  ? snapshotFreshnessText(snapshotVsCode.value, {
+    snapshotCommit: String(report.value.freshness?.['code_commit'] ?? ''),
+    headCommit: headCommit.value,
+    dirty: null,
+  })
+  : ''))
 const methodChartRef = ref<HTMLDivElement>()
 const godChartRef = ref<HTMLDivElement>()
 const hubChartRef = ref<HTMLDivElement>()
@@ -538,6 +577,9 @@ const chapterCycles = computed(() => {
 })
 
 const methodHotspots = computed<MethodHotspot[]>(() => chapterData('method', 'hotspots') as MethodHotspot[])
+/** 被复杂度下限滤掉的方法数、下限值（最终轮 #19）；旧报告没有这两个字段时为 0 */
+const lowComplexityFiltered = computed(() => Number(chapterData('method', 'lowComplexityFiltered') ?? 0) || 0)
+const hotspotMinComplexity = computed(() => Number(chapterData('method', 'minComplexity') ?? 3) || 3)
 
 const godClasses = computed<ClassMetric[]>(() => {
   const classChapter = report.value?.chapters?.class as Record<string, any> | undefined
@@ -632,11 +674,12 @@ function issueCountBySeverity(severity: string) {
 }
 
 /** 下拉单选：实时报告仅针对单个项目生成，选中即刷新报告 */
-async function generateReport(persist = false) {
+async function generateReport(persist = false, keepSkipNote = false) {
   const paths = realtimeProjectPaths.value
   if (paths.length === 0) {
     return
   }
+  if (!keepSkipNote) skippedSnapshotAt.value = ''
   const seq = ++reportRequestSeq
   loading.value = true
   try {
@@ -719,6 +762,12 @@ async function viewSnapshot(snapshotId: number) {
     }
     report.value = result
     viewingSnapshotId.value = snapshotId
+    // 这份快照和代码当前提交对不对得上（最终轮 #13）：当前提交此刻还读不到时先按提交号比，读不到就是 unknown
+    snapshotVsCode.value = judgeSnapshotVsCode({
+      snapshotCommit: String(result.freshness?.['code_commit'] ?? ''),
+      headCommit: headCommit.value,
+      dirty: null,
+    })
     activeTopTab.value = 'realtime'
   } catch (e: any) {
     if (seq !== reportRequestSeq) {
@@ -831,7 +880,7 @@ watch(activeChapter, renderCharts)
 watch(activeTopTab, renderCharts)
 watch(() => report.value, renderCharts)
 
-// 项目（单选）变化 → 重置状态并展示该项目最新一条历史快照（不自动触发实时生成）
+// 项目（单选）变化 → 重置状态并展示该项目最新一条历史快照；快照比当前提交旧时改给实时报告（最终轮 #13）
 watch(realtimeProjectName, async (name) => {
   report.value = null
   viewingSnapshotId.value = null
@@ -839,12 +888,43 @@ watch(realtimeProjectName, async (name) => {
   activeTopTab.value = 'realtime'
   detailCollapse.value = []
   if (name) {
-    await loadSnapshots(realtimeProjectPaths.value[0] ?? '')
+    const path = realtimeProjectPaths.value[0] ?? ''
+    skippedSnapshotAt.value = ''
+    await loadSnapshots(path)
     if (snapshots.value.length > 0) {
       await viewSnapshot(snapshots.value[0].id)
+      await preferLiveIfSnapshotIsStale(path)
     }
   }
 })
+
+/**
+ * 最终轮 #13：以前一进页面就是最新一条历史快照——代码往前走了几个提交也照样看旧的，要点「刷新报告」才是实时。
+ * 现在比一下快照记的提交和代码当前提交：对不上（或有未提交的改动）就默认生成实时报告，快照留在列表里。
+ * 读不到当前提交（不是 git 仓库、接口失败）时不折腾，照旧看快照。
+ */
+async function preferLiveIfSnapshotIsStale(path: string) {
+  if (!report.value || !viewingSnapshot.value) return
+  const code = await currentCodeState(path)
+  const input = {
+    snapshotCommit: String(report.value.freshness?.['code_commit'] ?? ''),
+    headCommit: code.headCommit,
+    dirty: code.dirty,
+  }
+  snapshotVsCode.value = judgeSnapshotVsCode(input)
+  if (!preferLiveReport(input)) return
+  skippedSnapshotAt.value = report.value.generatedAt
+  await generateReport(false, true)
+}
+
+/** 项目当前的提交和工作区状态；任何一步失败都当作读不到（不弹错） */
+async function currentCodeState(path: string): Promise<{ headCommit: string; dirty: boolean | null }> {
+  const logs = await gitApi.getLogs(path, 1).catch(() => null)
+  const status = await gitApi.getStatus(path).catch(() => null)
+  const commit = logs?.[0]?.commitId ?? ''
+  headCommit.value = commit
+  return { headCommit: commit, dirty: status ? !status.clean : null }
+}
 
 // 项目池变化 → 同步单选选中项（移除失效项 / 缺省选中首个），池为只读来源
 watch(() => appStore.selectedProjects, (projects) => {
