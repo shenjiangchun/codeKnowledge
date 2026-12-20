@@ -23,10 +23,36 @@ function backendMessage(err: unknown): string | undefined {
   return undefined
 }
 
+/**
+ * 请求超时：axios 等到上限（默认 2 分钟）也没拿到响应（最终轮 #14）。
+ * 以前这种失败弹的是「网络连接失败」一闪而过，页面上的按钮转完圈就没了下文。
+ */
+export function isTimeoutError(err: unknown): boolean {
+  const e = err as { code?: unknown; message?: unknown } | null
+  if (e?.code === 'ECONNABORTED' || e?.code === 'ETIMEDOUT') return true
+  return typeof e?.message === 'string' && /timeout of \d+ms exceeded/i.test(e.message)
+}
+
+/** 请求发出去了但没收到任何响应（服务没起来、连接被断）：既不是超时，也不是 HTTP 层错误。 */
+export function isNetworkError(err: unknown): boolean {
+  if (isTimeoutError(err)) return false
+  const e = err as { response?: unknown; request?: unknown; code?: unknown } | null
+  return !e?.response && (!!e?.request || e?.code === 'ERR_NETWORK')
+}
+
+/** 超时 / 断连时给人看的一句话；不是这两种返回空串。 */
+export function transportErrorText(err: unknown): string {
+  if (isTimeoutError(err)) return '服务端 2 分钟内没有返回结果（请求超时）。分析量可能太大，请缩小范围后重试'
+  if (isNetworkError(err)) return '连不上服务端（没有收到任何响应）。请确认后端在运行后重试'
+  return ''
+}
+
 /** 给用户看的失败原因；拿不到后端 message 时用 fallback。 */
 export function apiErrorText(err: unknown, fallback: string): string {
   const backend = backendMessage(err)
   if (backend) return backend
+  const transport = transportErrorText(err)
+  if (transport) return transport
   const message = (err as ErrLike)?.message
   // axios 自己的话术不含任何信息，不如用调用方给的 fallback
   if (typeof message === 'string' && message && !/^Request failed with status code \d+$/.test(message)) {

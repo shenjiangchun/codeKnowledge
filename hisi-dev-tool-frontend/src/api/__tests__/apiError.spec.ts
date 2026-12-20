@@ -5,7 +5,25 @@ vi.mock('element-plus', () => ({
 }))
 
 import { ElMessage } from 'element-plus'
-import { apiErrorText, isHttpLevelError, notifyApiError } from '../apiError'
+import {
+  apiErrorText, isHttpLevelError, isNetworkError, isTimeoutError, notifyApiError, transportErrorText,
+} from '../apiError'
+
+/** axios 超时时 reject 出来的错误：code=ECONNABORTED，只有 request 没有 response */
+function axiosTimeout(ms = 120000) {
+  const err = new Error(`timeout of ${ms}ms exceeded`) as Error & { code?: string; request?: unknown; response?: unknown }
+  err.code = 'ECONNABORTED'
+  err.request = {}
+  return err
+}
+
+/** 连不上服务端：只有 request，没有 response，也不是超时 */
+function axiosNetwork() {
+  const err = new Error('Network Error') as Error & { code?: string; request?: unknown; response?: unknown }
+  err.code = 'ERR_NETWORK'
+  err.request = {}
+  return err
+}
 
 /** request 拦截器对「HTTP 200 + code≠200」造出来的错误对象 */
 function businessError(code: number, message: string) {
@@ -78,5 +96,29 @@ describe('notifyApiError：同一个错误只弹一次', () => {
   it('没有后端 message 的普通错误：弹 fallback', () => {
     notifyApiError(new Error('boom'), '保存失败')
     expect(ElMessage.error).toHaveBeenCalledWith('boom')
+  })
+})
+
+describe('超时 / 断连（最终轮 #14）：分析类请求挂了要说明白，不能只闪一句「网络连接失败」', () => {
+  it('axios 超时错误认得出来，给的是「2 分钟没返回」的说法而不是 axios 的英文', () => {
+    expect(isTimeoutError(axiosTimeout())).toBe(true)
+    expect(isNetworkError(axiosTimeout())).toBe(false)
+    expect(apiErrorText(axiosTimeout(), '分析失败')).toContain('2 分钟内没有返回结果')
+    expect(apiErrorText(axiosTimeout(), '分析失败')).not.toContain('timeout of')
+  })
+
+  it('连不上服务端：和超时分开说', () => {
+    expect(isNetworkError(axiosNetwork())).toBe(true)
+    expect(isTimeoutError(axiosNetwork())).toBe(false)
+    expect(transportErrorText(axiosNetwork())).toContain('连不上服务端')
+  })
+
+  it('只有超时文案没有 code 的也按超时算；业务错误、HTTP 错误、普通错误不受影响', () => {
+    expect(isTimeoutError(new Error('timeout of 5000ms exceeded'))).toBe(true)
+    expect(transportErrorText(new Error('boom'))).toBe('')
+    expect(transportErrorText(businessError(500, '图谱未生成'))).toBe('')
+    expect(apiErrorText(businessError(500, '图谱未生成'), 'x')).toBe('图谱未生成')
+    expect(apiErrorText(new Error('boom'), '分析失败')).toBe('boom')
+    expect(isTimeoutError(null)).toBe(false)
   })
 })

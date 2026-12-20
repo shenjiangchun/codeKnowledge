@@ -313,16 +313,39 @@ describe('request.ts 响应拦截器', () => {
   })
 
   describe('网络错误处理', () => {
-    test('网络连接失败', async () => {
+    test('连不上服务端：说「连不上」而不是笼统的「网络连接失败」', async () => {
       const error = {
         request: {},
+        code: 'ERR_NETWORK',
         message: 'Network Error'
       } as AxiosError
 
       await expect(errorHandler(error)).rejects.toThrow()
 
       const { ElMessage } = await import('element-plus')
-      expect(ElMessage.error).toHaveBeenCalledWith('网络连接失败，请检查网络')
+      expect(ElMessage).toHaveBeenCalledWith(expect.objectContaining({
+        type: 'error',
+        message: '连不上服务端，请确认后端在运行后重试',
+        showClose: true,
+      }))
+    })
+
+    test('最终轮 #14：请求超时要说「2 分钟没返回」，停留更久、可以手动关，不再和断连混成一句话', async () => {
+      const error = {
+        request: {},
+        code: 'ECONNABORTED',
+        message: 'timeout of 120000ms exceeded'
+      } as AxiosError
+
+      await expect(errorHandler(error)).rejects.toThrow()
+
+      const { ElMessage } = await import('element-plus')
+      expect(ElMessage).toHaveBeenCalledWith(expect.objectContaining({
+        type: 'error',
+        message: '请求超时：服务端 2 分钟内没有返回结果。分析量可能太大，请缩小范围后重试',
+        duration: 8000,
+        showClose: true,
+      }))
     })
 
     test('请求配置错误', async () => {

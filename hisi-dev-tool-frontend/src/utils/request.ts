@@ -3,6 +3,7 @@ import type { AxiosError, AxiosInstance, AxiosRequestConfig, AxiosResponse } fro
 import { ElMessage } from 'element-plus'
 import type { ApiResponse, ValidationError } from '@/types/api'
 import { parseValidationErrors } from '@/types/api'
+import { isTimeoutError } from '@/api/apiError'
 
 /**
  * 由于响应拦截器已将 ApiResponse<T> 解包为 T，
@@ -219,9 +220,18 @@ request.interceptors.response.use(
         url: error.config?.url
       })
     } else if (error.request) {
-      // 请求已发出但没有收到响应
-      ElMessage.error('网络连接失败，请检查网络')
-      console.error('网络错误:', error.message)
+      // 请求已发出但没有收到响应。最终轮 #14：超时和断连分开说——以前一律是「网络连接失败」、3 秒就没了，
+      // 页面上按钮转完圈就没有下文；超时提示停留久一点、可以手动关
+      const timeout = isTimeoutError(error)
+      ElMessage({
+        type: 'error',
+        message: timeout
+          ? '请求超时：服务端 2 分钟内没有返回结果。分析量可能太大，请缩小范围后重试'
+          : '连不上服务端，请确认后端在运行后重试',
+        duration: timeout ? 8000 : 4000,
+        showClose: true,
+      })
+      console.error(timeout ? '请求超时:' : '网络错误:', error.message)
     } else {
       // 请求配置错误
       ElMessage.error('请求配置错误')
