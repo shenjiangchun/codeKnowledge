@@ -67,9 +67,10 @@ test('技术债看板聚合待办，自动修复流在监视器里确认方案�
   await expect(confirmBox).toBeHidden()
 
   // ── 跟到终态 ──
-  const statusBadge = monitor.locator('.mo-status')
-  await expect(statusBadge).toHaveText(/^(DONE|FAILED|ABORTED)$/, { timeout: RUN_TIMEOUT })
-  const finalStatus = (await statusBadge.innerText()).trim()
+  // 徽标显示的是中文（已完成 / 失败 / 已中止），状态码在 class 上：mo-status DONE
+  const finalBadge = monitor.locator('.mo-status.DONE, .mo-status.FAILED, .mo-status.ABORTED')
+  await expect(finalBadge).toBeVisible({ timeout: RUN_TIMEOUT })
+  const finalStatus = ((await finalBadge.getAttribute('class')) ?? '').match(/\b(DONE|FAILED|ABORTED)\b/)?.[1] ?? ''
   await monitor.screenshot({ path: test.info().outputPath('02-final.png') })
 
   // 运行记录：确认跑的是被分析项目、落在了哪个分支、改了什么
