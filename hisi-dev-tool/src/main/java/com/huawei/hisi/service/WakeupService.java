@@ -156,6 +156,47 @@ public class WakeupService {
     }
 
     /**
+     * 评论里 @ 了团队智能体、却没有一条评论规则会因它触发：返回这个智能体，让发评论的人当场知道「它不会动」，
+     * 并给出路（现在就交给智能体 / 添加唤醒规则）。2026-12-19 真机：@ 了智能体以为它会处理，实际什么都没发生，
+     * 页面上也没有任何提示。有规则会触发、@ 的不是团队智能体、或者评论是人工门回复时返回 null。
+     */
+    public AgentRepository.Agent unarmedMention(Long issueId, String author, String body) {
+        if (issueId == null || body == null || body.isBlank() || RUNTIME_AUTHOR.equals(author)) {
+            return null;
+        }
+        if (body.startsWith("确认") || body.startsWith("驳回") || body.startsWith("追问")) {
+            return null;
+        }
+        List<String> mentions = extractMentions(body);
+        if (mentions.isEmpty()) {
+            return null;
+        }
+        List<WakeupRepository.Wakeup> rules = wakeupRepository.listActiveByKind(issueId, KIND_COMMENT);
+        for (AgentRepository.Agent agent : agentRepository.findAll()) {
+            if (mentions.contains(agent.name()) && !commentRuleWouldWake(agent, rules, author)) {
+                return agent;
+            }
+        }
+        return null;
+    }
+
+    /** 这个 issue 上有没有评论规则会因这条评论唤醒这个智能体（与 {@link #onComment} 同一套判断）。 */
+    private boolean commentRuleWouldWake(AgentRepository.Agent agent, List<WakeupRepository.Wakeup> rules, String author) {
+        for (WakeupRepository.Wakeup rule : rules) {
+            Map<String, Object> condition = parse(rule.condition());
+            String onlyUser = condition.get("username") == null ? null : String.valueOf(condition.get("username"));
+            if (onlyUser != null && !onlyUser.equals(author)) {
+                continue; // 限某人的评论
+            }
+            // 未绑定智能体的规则 = 默认智能体，@任意团队智能体即触发
+            if (rule.agentId() == null || agent.id().equals(rule.agentId())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
      * 「现在就交给智能体」：不等规则触发，直接给这个智能体排一个任务（排队 → 运行时认领）。
      * 同一个 issue 上这个智能体已经有排队或运行中的任务时不重复排，返回 null。
      */

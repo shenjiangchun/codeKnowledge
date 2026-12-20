@@ -209,6 +209,21 @@ class RuntimeProtocolServiceTest {
     }
 
     @Test
+    @DisplayName("最终轮 #9：停在人工门 → 等待决策（不是成功）；之后的 complete 不再把它补成成功")
+    void waitingAtTheGateIsNotSuccess() {
+        RuntimeRepository.TaskRow task = service.createTask(null, 3L, null);
+        RuntimeProtocolService.RegisterResult rt = registerRuntime("worker-gate");
+        service.claim(rt.runtimeId()).orElseThrow();
+        service.start(task.id(), repository.findTaskById(task.id()).orElseThrow().dispatchedAt(), rt.runtimeId());
+
+        assertTrue(service.waitDecision(task.id(), "gpt", 100, 50, 3000));
+        assertEquals(RuntimeRepository.STATUS_WAITING_DECISION, repository.findTaskById(task.id()).orElseThrow().status());
+        assertFalse(service.complete(task.id(), null, null, null, null), "结论由决策给：不能被补成成功");
+        assertEquals(RuntimeRepository.STATUS_WAITING_DECISION, repository.findTaskById(task.id()).orElseThrow().status());
+        assertFalse(service.waitDecision(task.id(), null, null, null, null), "重复调用不再生效");
+    }
+
+    @Test
     @DisplayName("任务令牌哈希落库且与明文不对应")
     void taskTokenIsHashed() {
         RuntimeRepository.TaskRow task = service.createTask(null, 1L, null);

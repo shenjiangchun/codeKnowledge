@@ -33,6 +33,7 @@ class TeamTaskControllerTest {
     private ProjectRepository projectRepository;
     private UserRepository userRepository;
     private AgentRepository agentRepository;
+    private com.huawei.hisi.runtime.AgentRunIssueStatus issueStatus;
     private TeamTaskController controller;
     private JdbcTemplate jdbc;
 
@@ -72,7 +73,9 @@ class TeamTaskControllerTest {
         projectRepository = mock(ProjectRepository.class);
         userRepository = mock(UserRepository.class);
         agentRepository = mock(AgentRepository.class);
-        controller = new TeamTaskController(runtimeRepository, issueRepository, projectRepository, userRepository, agentRepository);
+        issueStatus = mock(com.huawei.hisi.runtime.AgentRunIssueStatus.class);
+        controller = new TeamTaskController(runtimeRepository, issueRepository, projectRepository, userRepository,
+                agentRepository, issueStatus);
     }
 
     private java.util.Map<?, ?> rowOfTask(Long taskId) {
@@ -269,5 +272,80 @@ class TeamTaskControllerTest {
         jdbc.update("UPDATE team_task SET status = 'cancelled' WHERE id = ?", second.id());
         ApiResponse<?> refused = controller.retry(request("root", true), second.id());
         assertEquals(409, refused.getCode(), "同一个智能体在这个 issue 上已经有排队中的任务");
+    }
+
+    @Test
+    @DisplayName("最终轮 #9：等决策的任务显示「等待决策」；决策落下后显示结论（方案已确认 / 已驳回），不是「已被取代」")
+    void aGateTaskShowsWaitingThenTheDecision() {
+        RuntimeRepository.TaskRow task = taskWithIssue(30L);
+        runtimeRepository.appendMessage(task.id(), 1, "plan", "方案", false, null);
+        runtimeRepository.appendMessage(task.id(), 2, "gate", "人工门等待决策", false, null);
+        runtimeRepository.appendMessage(task.id(), 3, "answer", "答复", false, null);
+        jdbc.update("UPDATE team_task SET status = ? WHERE id = ?", RuntimeRepository.STATUS_WAITING_DECISION, task.id());
+
+        java.util.Map<?, ?> waiting = rowOf(30L);
+        assertEquals(RuntimeRepository.STATUS_WAITING_DECISION, waiting.get("status"));
+        assertEquals("等待决策", waiting.get("stageLabel"), "等决策期间：阶段名就是等待决策（答复追问之后也一样）");
+        assertEquals(false, waiting.get("stuck"), "等人拍板不是卡住");
+
+        // 决策人确认：补一条决策说明，任务按成功收尾
+        runtimeRepository.appendMessage(task.id(), 4, RuntimeRepository.MESSAGE_DECISION, "方案已确认 · 后续见任务 #57", false, null);
+        runtimeRepository.setStatus(task.id(), RuntimeRepository.STATUS_SUCCEEDED, null);
+        java.util.Map<?, ?> decided = rowOf(30L);
+        assertEquals("方案已确认 · 后续见任务 #57", decided.get("stageLabel"));
+        assertEquals("answer", decided.get("stage"), "阶段仍是人工门那一段，进度不变");
+        assertEquals(35, decided.get("progress"));
+        assertEquals(true, decided.get("decision"));
+    }
+
+    @Test
+    @DisplayName("最终轮 #9：取消等决策的任务 = 放弃这个方案：直接取消（没有运行线程在读取消位），issue 退回待办、现场清掉")
+    void cancellingAWaitingDecisionTaskAbandonsThePlan() {
+        RuntimeRepository.TaskRow task = taskWithIssue(31L);
+        jdbc.update("UPDATE team_task SET status = ? WHERE id = ?", RuntimeRepository.STATUS_WAITING_DECISION, task.id());
+
+        assertEquals(200, controller.cancel(request("root", true), task.id()).getCode());
+
+        RuntimeRepository.TaskRow after = runtimeRepository.findTaskById(task.id()).orElseThrow();
+        assertEquals(RuntimeRepository.STATUS_CANCELLED, after.status());
+        assertEquals(false, after.cancelRequested());
+        org.mockito.Mockito.verify(issueStatus).abandon(31L);
+    }
+
+    @Test
+    @DisplayName("最终轮 #12：任务行带最近活动、当前阶段的步骤数；运行中太久没动静标记「可能卡住」")
+    void rowsCarryActivityAndFlagStuckRuns() {
+        RuntimeRepository.TaskRow task = taskWithIssue(32L);
+        jdbc.update("UPDATE team_task SET status = 'running', started_at = ? WHERE id = ?",
+                System.currentTimeMillis() / 1000 - 3000, task.id());
+        runtimeRepository.appendMessage(task.id(), 1, "test", "正在回归：运行测试", false, null);
+        runtimeRepository.appendMessage(task.id(), 2, "progress", "mvn test -pl api", false, null);
+        runtimeRepository.appendMessage(task.id(), 3, "progress", "Running UserControllerTest", false, null);
+        runtimeRepository.appendMessage(task.id(), 4, "progress", "Tests run: 12, Failures: 0\n最后一行", false, null);
+        // 最后一条消息是 40 分钟前，心跳也没再跳
+        long stale = System.currentTimeMillis() / 1000 - 2400;
+        jdbc.update("UPDATE team_task_message SET created_at = ? WHERE task_id = ?", stale, task.id());
+        runtimeRepository.heartbeatTask(task.id(), stale);
+
+        java.util.Map<?, ?> stuck = rowOf(32L);
+        assertEquals(true, stuck.get("stuck"));
+        assertTrue(((Number) stuck.get("idleSeconds")).longValue() >= 2400, String.valueOf(stuck.get("idleSeconds")));
+        assertEquals(3, stuck.get("stepsInStage"), "回归阶段里执行器报告了 3 条过程说明");
+        assertEquals("Tests run: 12, Failures: 0 最后一行", stuck.get("lastMessage"), "摘要压成一行");
+        assertEquals(stale, ((Number) stuck.get("lastActivityAt")).longValue());
+
+        // 有新的过程说明就不算卡住
+        runtimeRepository.appendMessage(task.id(), 5, "progress", "Tests run: 56, Failures: 0", false, null);
+        java.util.Map<?, ?> active = rowOf(32L);
+        assertEquals(false, active.get("stuck"));
+        assertEquals(4, active.get("stepsInStage"));
+        assertEquals("Tests run: 56, Failures: 0", active.get("lastMessage"));
+    }
+
+    @Test
+    @DisplayName("最终轮 #12：只有运行中的任务会被标记卡住；排队 / 等决策 / 已结束的不标")
+    void onlyRunningTasksCanBeStuck() {
+        RuntimeRepository.TaskRow queued = taskWithIssue(null);
+        assertEquals(false, rowOfTask(queued.id()).get("stuck"));
     }
 }

@@ -29,13 +29,15 @@ export interface Actor {
   isAdmin: boolean
 }
 
-export type IssueOwnerFields = Pick<TeamIssue, 'assigneeId' | 'assigneeName' | 'reporter'>
+export type IssueOwnerFields = Pick<TeamIssue, 'assigneeId' | 'assigneeName' | 'reporter'> & { status?: string }
 
 const OK: Permission = { allowed: true, reason: '' }
 const deny = (reason: string): Permission => ({ allowed: false, reason })
 
 const NOT_MEMBER = '加入团队项目后才能做这一步'
 const NOT_OWNER = '只有这条 Issue 的负责人（没人负责时是创建人）、项目负责人和管理员可以这么做'
+const NOT_REVIEWER = '评审人是提单人、负责人、项目负责人或管理员'
+const NOT_IN_REVIEW = '交付之后 Issue 进入「评审中」才有通过 / 驳回'
 
 function hasAssignee(issue: IssueOwnerFields): boolean {
   return issue.assigneeId !== null && issue.assigneeId !== undefined
@@ -68,6 +70,8 @@ export interface IssuePermissions {
   assign: Permission
   priority: Permission
   labels: Permission
+  /** 评审通过 / 驳回（最终轮 #10）：评审人 + Issue 正停在「评审中」 */
+  review: Permission
 }
 
 export function issuePermissions(issue: IssueOwnerFields, actor: Actor): IssuePermissions {
@@ -77,6 +81,7 @@ export function issuePermissions(issue: IssueOwnerFields, actor: Actor): IssuePe
   const ownerOrManage: Permission = owner || actor.canManage
     ? OK
     : deny(actor.isMember || actor.isAdmin ? NOT_OWNER : NOT_MEMBER)
+  const reviewer = owner || actor.canManage || (!!actor.username && actor.username === issue.reporter)
   return {
     comment: memberOrAdmin,
     claim: canClaim(issue, actor),
@@ -90,6 +95,34 @@ export function issuePermissions(issue: IssueOwnerFields, actor: Actor): IssuePe
     assign: actor.canManage ? OK : deny('指派由项目负责人或管理员操作；没人负责的 Issue 可以自己点「认领」'),
     priority: actor.canManage ? OK : deny('优先级由项目负责人或管理员修改'),
     labels: actor.canManage ? OK : deny('标签由项目负责人或管理员维护'),
+    review: !reviewer ? deny(actor.isMember || actor.isAdmin ? NOT_REVIEWER : NOT_MEMBER)
+      : issue.status !== 'in_review' ? deny(NOT_IN_REVIEW) : OK,
+  }
+}
+
+/**
+ * 后端在 issue 详情里给的权限（它才是最终裁决的那一方）。有就以它为准——包括「为什么不能改」的那句话，
+ * 页面据此把下拉置灰并写明原因；老后端没给时沿用本地判断，不会因为缺字段而全灰。
+ */
+export function withServerPermissions(
+  local: IssuePermissions, server: object | null | undefined,
+): IssuePermissions {
+  if (!server) return local
+  const given = server as Record<string, unknown>
+  const fix = (fallback: Permission, allowed: unknown, reason: unknown, defaultReason: string): Permission => {
+    if (typeof allowed !== 'boolean') return fallback
+    if (allowed) return OK
+    const text = typeof reason === 'string' && reason.trim() ? reason.trim() : (fallback.reason || defaultReason)
+    return deny(text)
+  }
+  return {
+    ...local,
+    transition: fix(local.transition, given.status, given.statusLockedReason, '仅自己负责的 Issue 可以流转状态'),
+    priority: fix(local.priority, given.priority, given.priorityLockedReason, '优先级由项目负责人或管理员修改'),
+    assign: fix(local.assign, given.assignee, null, '指派由项目负责人或管理员操作；没人负责的 Issue 可以自己点「认领」'),
+    review: typeof given.review === 'boolean'
+      ? (given.review ? OK : deny(local.review.reason || NOT_IN_REVIEW))
+      : local.review,
   }
 }
 

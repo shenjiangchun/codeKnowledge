@@ -55,6 +55,10 @@ public class ChainStateRepository {
                 ROW_MAPPER);
     }
 
+    public List<ChainState> listAll() {
+        return jdbc.query("SELECT * FROM team_runtime_chain ORDER BY issue_id", ROW_MAPPER);
+    }
+
     public void markGatePosted(Long issueId) {
         jdbc.update("""
                 UPDATE team_runtime_chain SET gate_posted_at = strftime('%s','now'),

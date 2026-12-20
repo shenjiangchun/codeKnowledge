@@ -9,7 +9,7 @@ import { issueApi, type TeamIssue } from '@/api/issue'
 import { teamApi, type TeamMember, type ProjectRequest } from '@/api/team'
 import { teamOpsApi, type DocRow, type RuntimeRow, type SquadRow, type TaskRow } from '@/api/team-ops'
 import {
-  canCancelTask, queuedTaskHint, taskProgress, taskStatusLabel, taskStatusTagType,
+  canCancelTask, queuedTaskHint, taskActivity, taskProgress, taskStatusLabel, taskStatusTagType,
 } from '@/api/taskStatus'
 import { notifyApiError } from '@/api/apiError'
 import { useAuthStore } from '@/stores/auth'
@@ -206,7 +206,10 @@ function runtimeName(t: TaskRow): string | null {
 }
 
 function taskHint(t: TaskRow): string {
-  return queuedTaskHint(t, runtimeName(t)) || t.failureReason || ''
+  // 卡住的说法优先于排队原因：两者不会同时出现（排队中没有「阶段内没有进展」这一说），保险起见先判
+  const activity = taskActivity(t)
+  if (activity.level === 'stuck') return activity.text
+  return queuedTaskHint(t, runtimeName(t)) || t.failureReason || (activity.level === 'ok' ? activity.text : '')
 }
 
 /** 任务对应的 issue：显示项目内序号和标题；看不到 issue 时只写编号 */
@@ -509,11 +512,12 @@ onActivated(() => {
         <template v-if="activeTaskRows.length">
           <p class="sub-title">智能体任务</p>
           <ul class="task-list" data-testid="active-tasks">
-            <li v-for="t in activeTaskRows" :key="t.taskId" class="task-row">
+            <li v-for="t in activeTaskRows" :key="t.taskId" class="task-row" :class="{ 'is-stuck': taskActivity(t).level === 'stuck' }">
               <div class="task-head">
                 <el-tag size="small" :type="taskStatusTagType(t.status)">{{ taskStatusLabel(t.status) }}</el-tag>
                 <b class="task-agent">{{ agentName(t) }}</b>
                 <span v-if="t.stageLabel && t.stageLabel !== taskStatusLabel(t.status)" class="muted">阶段：{{ t.stageLabel }}</span>
+                <el-tag v-if="taskActivity(t).level === 'stuck'" size="small" type="danger" effect="plain">可能卡住</el-tag>
                 <el-link v-if="taskIssue(t)" type="primary" class="task-issue" :title="taskIssue(t)?.title" @click="openTaskIssue(t)">
                   {{ taskIssue(t)?.ref }}<template v-if="taskIssue(t)?.title"> {{ taskIssue(t)?.title }}</template>
                 </el-link>
@@ -942,6 +946,11 @@ onActivated(() => {
   margin-bottom: 6px;
   border: 1px solid var(--color-border);
   border-radius: var(--radius-sm);
+}
+
+/* 可能卡住的任务（最终轮 #12）：描一圈警示色 */
+.task-row.is-stuck {
+  border-color: var(--el-color-warning);
 }
 
 .task-head {

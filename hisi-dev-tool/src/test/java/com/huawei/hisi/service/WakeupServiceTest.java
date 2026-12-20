@@ -204,6 +204,27 @@ class WakeupServiceTest {
     }
 
     @Test
+    @DisplayName("最终轮 #8：@ 了智能体却没有规则会唤醒它——报告是哪个智能体，页面才能说「它不会动」；有规则会触发时不报告")
+    void anAgentMentionedWithNoRuleToWakeItIsReported() {
+        AgentRepository.Agent agent = newAgent("zhaolei");
+
+        assertNull(service.unarmedMention(1L, "alice", "随便看看"), "没有 @ 任何人");
+        assertNull(service.unarmedMention(1L, "alice", "@路人甲 看一下"), "@ 的不是团队智能体");
+        AgentRepository.Agent reported = service.unarmedMention(1L, "alice", "@agent-zhaolei 帮我看看");
+        assertNotNull(reported, "没有规则：它不会动");
+        assertEquals(agent.id(), reported.id());
+        assertEquals("agent-zhaolei", reported.name());
+
+        // 限 bob 的评论规则：alice @ 它仍然不会触发；bob @ 它会
+        service.create(1L, WakeupService.KIND_COMMENT, "{\"username\":\"bob\"}", null, agent.id());
+        assertNotNull(service.unarmedMention(1L, "alice", "@agent-zhaolei 帮我看看"), "规则只认 bob 的评论");
+        assertNull(service.unarmedMention(1L, "bob", "@agent-zhaolei 帮我看看"), "有规则会唤醒：不报告");
+        assertNull(service.unarmedMention(1L, "bob", "驳回 @agent-zhaolei，重新分析"), "人工门回复另走续接");
+        assertNull(service.unarmedMention(1L, WakeupService.RUNTIME_AUTHOR, "@agent-zhaolei 汇报"), "智能体自己的评论不报告");
+        assertNull(service.unarmedMention(null, "alice", "@agent-zhaolei"), "没有 issue");
+    }
+
+    @Test
     @DisplayName("现在就交给智能体：排一个任务；同一个智能体在这个 issue 上忙着的就不重复排；结束后可以再派")
     void dispatchQueuesOneTaskAtATime() {
         AgentRepository.Agent agent = newAgent("zhaolei");

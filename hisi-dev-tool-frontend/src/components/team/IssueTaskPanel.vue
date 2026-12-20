@@ -6,7 +6,8 @@ import { issueApi } from '@/api/issue'
 import type { AgentItem } from '@/api/agent'
 import { teamOpsApi, type RuntimeRow, type TaskRow } from '@/api/team-ops'
 import {
-  canCancelTask, canRetryTask, isTaskActive, queuedTaskHint, taskProgress, taskStatusLabel, taskStatusTagType,
+  canCancelTask, canRetryTask, gateBadge, isTaskActive, isWaitingDecision, queuedTaskHint, reachedGate, taskActivity,
+  taskProgress, taskStatusLabel, taskStatusTagType,
 } from '@/api/taskStatus'
 import { notifyApiError } from '@/api/apiError'
 
@@ -14,8 +15,10 @@ import { notifyApiError } from '@/api/apiError'
  * Issue 抽屉里的「智能体任务」区（v7 试用 F17 / P24 / F19）。
  * - 列出这条 issue 的智能体任务：状态中文、当前阶段、进度、失败原因
  * - 排队中的能取消，失败 / 已取消的能重试（口径在 api/taskStatus.ts）
- * - 有排队中 / 运行中的任务时每 5 秒轮询一次；抽屉关了（active=false）或组件卸载就停
+ * - 有没结束的任务（排队 / 运行 / 等待决策）时每 5 秒轮询一次；抽屉关了（active=false）或组件卸载就停
  * - 「现在就交给智能体」：选一个智能体 + 可选一句话说明 → dispatch，成功后提示「已排队」
+ * - 人工门（最终轮 #9）：停在门上的任务是「等待决策」，拍过板的写结论，被更新方案取代的如实标
+ * - 最近活动（最终轮 #12）：本阶段步数、最近一条说明；很久没进展时提示「可能卡住」
  */
 const props = withDefaults(defineProps<{
   projectId: string
@@ -27,7 +30,9 @@ const props = withDefaults(defineProps<{
   /** 不能时给用户看的原因 */
   dispatchDenied?: string
   agents?: AgentItem[]
-}>(), { active: true, canDispatch: false, dispatchDenied: '', agents: () => [] })
+  /** 外部请求直接展开「交给智能体」并预选某个智能体（评论 @ 了智能体却没有唤醒规则时，#8）；nonce 变一次触发一次 */
+  dispatchRequest?: { agentId: string; nonce: number } | null
+}>(), { active: true, canDispatch: false, dispatchDenied: '', agents: () => [], dispatchRequest: null })
 
 const tasks = ref<TaskRow[]>([])
 const loading = ref(false)
@@ -123,6 +128,17 @@ function hintOf(task: TaskRow): string {
   return task.stageLabel ? `当前阶段：${task.stageLabel}` : ''
 }
 
+/** 到过人工门的任务里，比这一条更新的还有没有——有就说明它已经被新方案取代（拍板 2 的那句话现在按状态算） */
+function supersededAtGate(index: number): boolean {
+  if (!reachedGate(sorted.value[index])) return false
+  return sorted.value.slice(0, index).some(reachedGate)
+}
+
+/** 卡片上的「最近活动」一行（等待决策 / 可能卡住 / 正常）；后端没给活动信息时不显示 */
+function activityOf(task: TaskRow) {
+  return taskActivity(task)
+}
+
 function formatTime(ts: number | string | null | undefined): string {
   if (!ts) return ''
   const n = Number(ts)
@@ -134,7 +150,9 @@ async function cancel(task: TaskRow) {
   busyId.value = task.taskId
   try {
     await teamOpsApi.cancelTask(task.taskId)
-    ElMessage.success(task.status === 'queued' ? '已取消' : '已请求取消，等执行位置停下')
+    ElMessage.success(task.status === 'queued' ? '已取消'
+      : isWaitingDecision(task.status) ? '已取消：方案作废，没有执行'
+        : '已请求取消，等执行位置停下')
     await load()
   } catch (err: unknown) {
     notifyApiError(err, '取消失败')
@@ -184,6 +202,13 @@ async function doDispatch() {
     dispatching.value = false
   }
 }
+
+// 外部请求（评论里 @ 了智能体却没有唤醒规则）：展开派发并预选那个智能体，还差一句说明由用户补
+watch(() => props.dispatchRequest?.nonce, (nonce) => {
+  if (!nonce || !props.dispatchRequest) return
+  dispatch.value.agentId = props.dispatchRequest.agentId
+  dispatchOpen.value = true
+}, { immediate: true })
 </script>
 
 <template>
@@ -213,15 +238,16 @@ async function doDispatch() {
     <div v-loading="loading" class="task-list">
       <p v-if="failed" class="muted">智能体任务加载失败，稍后再打开这条 Issue 看看。</p>
       <p v-else-if="!loading && !sorted.length" class="muted">这条 Issue 还没有交给过智能体。</p>
-      <div v-for="(t, idx) in sorted" :key="t.taskId" class="task-row">
+      <div v-for="(t, idx) in sorted" :key="t.taskId" class="task-row" :class="{ 'is-stuck': activityOf(t).level === 'stuck' }">
         <div class="task-head">
           <el-tag :type="taskStatusTagType(t.status)" size="small">{{ taskStatusLabel(t.status) }}</el-tag>
           <b class="task-agent">{{ agentName(t) }}</b>
           <span v-if="t.stageLabel" class="muted">阶段：{{ t.stageLabel }}</span>
-          <!-- 拍板 2（2026-12-18）：多个等待决策 run 并存时标明哪个是最新方案、确认回复对它生效 -->
-          <el-tag v-if="t.stageLabel === '等待决策'" size="small" type="warning" effect="plain">
-            {{ idx === 0 ? '最新方案 · 回复「确认」对它生效' : '已被新方案取代' }}
+          <!-- 人工门（拍板 2 + 最终轮 #9）：到过门的任务标明是等人拍板、已拍板的结论，还是被更新的方案取代 -->
+          <el-tag v-if="gateBadge(t, supersededAtGate(idx))" size="small" :type="supersededAtGate(idx) ? 'info' : 'warning'" effect="plain">
+            {{ gateBadge(t, supersededAtGate(idx)) }}
           </el-tag>
+          <el-tag v-if="activityOf(t).level === 'stuck'" size="small" type="danger" effect="plain">可能卡住</el-tag>
           <span class="spring" />
           <span class="muted">{{ formatTime(t.createdAt) }}</span>
         </div>
@@ -231,9 +257,15 @@ async function doDispatch() {
           :stroke-width="6"
         />
         <p v-if="hintOf(t)" class="task-hint" :class="{ bad: t.status === 'failed' }">{{ hintOf(t) }}</p>
+        <!-- 最近活动（最终轮 #12）：卡住时用警示色，并把「可能卡住」的说明放在最前面 -->
+        <p v-if="activityOf(t).level !== 'quiet'" class="task-hint activity" :class="{ stuck: activityOf(t).level === 'stuck' }">
+          {{ activityOf(t).text }}
+        </p>
         <div class="task-actions">
           <el-button size="small" text type="primary" @click="openTranscript(t)">查看对话</el-button>
-          <el-button v-if="canCancelTask(t)" size="small" text type="danger" :loading="busyId === t.taskId" @click="cancel(t)">取消</el-button>
+          <el-button v-if="canCancelTask(t)" size="small" text type="danger" :loading="busyId === t.taskId" @click="cancel(t)">
+            {{ isWaitingDecision(t.status) && !t.cancelRequested ? '取消（方案作废）' : '取消' }}
+          </el-button>
           <el-button v-if="canRetryTask(t)" size="small" text type="primary" :loading="busyId === t.taskId" @click="retry(t)">重试</el-button>
           <span v-if="hasActive" class="muted">每 5 秒自动刷新</span>
         </div>
@@ -296,6 +328,21 @@ async function doDispatch() {
 
 .task-hint.bad {
   color: var(--el-color-danger);
+}
+
+/* 最近活动（最终轮 #12）：正常时是次要色；卡住时整张卡片描一圈警示色，那一行也用警示色 */
+.task-hint.activity {
+  color: var(--el-text-color-secondary);
+}
+
+.task-hint.stuck,
+.task-row.is-stuck .task-hint.stuck {
+  color: var(--el-color-warning-dark-2);
+  font-weight: 500;
+}
+
+.task-row.is-stuck {
+  border-color: var(--el-color-warning);
 }
 
 .task-actions {

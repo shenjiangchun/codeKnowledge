@@ -188,8 +188,9 @@
                 <el-option v-for="p in ISSUE_PRIORITIES" :key="p.value" :label="p.label" :value="p.value" />
               </el-select>
             </el-form-item>
-            <el-form-item v-if="canAssign" label="负责人">
-              <UserPicker v-model="createForm.assigneeId" placeholder="留空 = 暂不指派" :project-id="projectId || undefined" />
+            <!-- 最终轮 #20：建单时就能指定负责人（以前只有负责人 / 管理员看得到这一栏，成员只能建完再「认领」） -->
+            <el-form-item label="负责人">
+              <UserPicker v-model="createForm.assigneeId" placeholder="留空 = 暂不指派（成员可以自己认领）" :project-id="projectId || undefined" />
             </el-form-item>
           </div>
         </el-form>
@@ -204,6 +205,17 @@
         <template v-if="detail && perms">
           <el-alert v-if="!isMemberOf(detail.issue.projectId) && !authStore.isAdmin" type="info" :closable="false" show-icon class="mb"
             title="你不是这个项目的成员：可以查看，评论、认领、流转要先加入项目。" />
+
+          <!-- 评审（最终轮 #10）：交付后停在「评审中」，评审人有明确的通过 / 驳回；不是评审人也能看到为什么不能评 -->
+          <div v-if="detail.issue.status === 'in_review'" class="review-box" data-testid="review-box">
+            <template v-if="perms.review.allowed">
+              <span>智能体已交付，等你评审：</span>
+              <el-button type="success" size="small" :loading="reviewing === 'approve'" data-testid="review-approve" @click="handleReview('approve')">通过</el-button>
+              <el-button type="danger" plain size="small" :loading="reviewing === 'reject'" data-testid="review-reject" @click="handleReview('reject')">驳回</el-button>
+              <span class="muted">通过 = 已完成；驳回要写原因，Issue 回到进行中。</span>
+            </template>
+            <span v-else class="muted">这条 Issue 在评审中。{{ perms.review.reason }}</span>
+          </div>
 
           <el-form label-position="top">
             <div class="field-grid">
@@ -284,6 +296,7 @@
             :can-dispatch="perms.dispatch.allowed"
             :dispatch-denied="perms.dispatch.reason"
             :agents="agents"
+            :dispatch-request="dispatchRequest"
           />
 
           <el-divider>子任务</el-divider>
@@ -368,6 +381,22 @@
               @{{ n }} · 会唤醒智能体
             </el-tag>
           </div>
+          <!-- 最终轮 #8：评论里 @ 了智能体，但这条 Issue 没有配「评论时唤醒」的规则——明说这次不会触发任务，并给两个出口 -->
+          <el-alert v-if="wakeupNotice" type="warning" show-icon closable class="mb" data-testid="wakeup-notice" @close="wakeupNotice = null">
+            <template #title>
+              评论里 @ 了「{{ wakeupNotice.agentName }}」，但这条 Issue 没有配「评论时唤醒」的规则，这次不会触发任务。
+            </template>
+            <div class="wakeup-notice-actions">
+              <el-button
+                v-if="wakeupNotice.dispatchable && perms.dispatch.allowed"
+                size="small"
+                type="primary"
+                data-testid="wakeup-notice-dispatch"
+                @click="dispatchFromNotice"
+              >现在就交给智能体</el-button>
+              <el-button v-if="perms.wakeup.allowed" size="small" plain data-testid="wakeup-notice-rule" @click="addWakeupFromNotice">添加唤醒规则</el-button>
+            </div>
+          </el-alert>
           <p v-if="!perms.comment.allowed" class="perm-note">{{ perms.comment.reason }}</p>
 
           <el-divider>附件</el-divider>
@@ -522,13 +551,14 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onActivated, onMounted, reactive, ref } from 'vue'
+import { computed, nextTick, onActivated, onMounted, reactive, ref } from 'vue'
 import { useRoute, type LocationQueryRaw } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Search } from '@element-plus/icons-vue'
 import {
   issueApi, viewApi,
   type TeamIssue, type ColumnDef, type IssueRelation, type IssueComment, type IssueAttachment, type TeamLabel, type SavedView, type IssueEvent,
+  type IssueServerPermissions,
 } from '@/api/issue'
 import { agentApi, type AgentItem } from '@/api/agent'
 import { teamApi, type TeamProject } from '@/api/team'
@@ -550,7 +580,7 @@ import {
   emptyFilters, filtersFromQuery, filtersToQuery, hasAnyFilter, matchesClientFilters, parseFilters,
   serializeFilters, stripFilterQuery, toServerParams, type IssueFilterState,
 } from './issueFilters'
-import { issuePermissions, type Actor, type IssuePermissions } from './issuePermissions'
+import { issuePermissions, withServerPermissions, type Actor, type IssuePermissions } from './issuePermissions'
 import {
   badgeText, blockConfirmCopy, incomingRelations, needsBlockConfirm, openBlockers, relationBadges,
 } from './issueRelations'
@@ -990,7 +1020,13 @@ async function handleCreate() {
 
 // ── 详情抽屉 ──
 const detailVisible = ref(false)
-const detail = ref<{ issue: TeamIssue; properties: unknown[]; events: IssueEvent[] } | null>(null)
+const detail = ref<{
+  issue: TeamIssue
+  properties: unknown[]
+  events: IssueEvent[]
+  /** 后端给的「这个人在这条 Issue 上能改什么」（最终轮 #10）；老后端没有 */
+  permissions?: IssueServerPermissions
+} | null>(null)
 const statusDraft = ref('')
 const priorityDraft = ref('')
 const descDraft = ref('')
@@ -1073,7 +1109,43 @@ function canManageOf(pid: string): boolean {
     : membershipByProject.get(pid) === 'LEAD'
 }
 
-const perms = computed<IssuePermissions | null>(() => detail.value ? issuePermissions(detail.value.issue, actor.value) : null)
+// 本地判断 + 后端 detail 给的权限（最终轮 #10）：后端说了算，下拉为什么不能改也用它给的那句话
+const perms = computed<IssuePermissions | null>(() => detail.value
+  ? withServerPermissions(issuePermissions(detail.value.issue, actor.value), detail.value.permissions)
+  : null)
+
+// ── 评审（最终轮 #10）：停在「评审中」的 Issue 给评审人明确的「通过 / 驳回」──
+const reviewing = ref<'approve' | 'reject' | null>(null)
+
+async function handleReview(action: 'approve' | 'reject') {
+  if (!detail.value || !perms.value?.review.allowed || reviewing.value) return
+  let comment = ''
+  if (action === 'reject') {
+    try {
+      const { value } = await ElMessageBox.prompt('请写明驳回原因，处理的人照着改：', '驳回这次交付', {
+        inputType: 'textarea',
+        inputPlaceholder: '例如：边界值 2.5 没有拦截，接口直接返回了 200',
+        confirmButtonText: '驳回',
+        cancelButtonText: '再想想',
+        inputValidator: (text: string) => (text.trim() ? true : '驳回必须写原因'),
+      })
+      comment = value.trim()
+    } catch {
+      return
+    }
+  }
+  reviewing.value = action
+  try {
+    await issueApi.review(detail.value.issue.projectId, detail.value.issue.id, { action, comment })
+    ElMessage.success(action === 'approve' ? '评审通过，Issue 已完成' : '已驳回，Issue 回到进行中，原因已写在评论里')
+    await openDetail(detail.value.issue)
+    await loadIssues()
+  } catch (err: unknown) {
+    notifyApiError(err, action === 'approve' ? '评审通过失败' : '驳回失败')
+  } finally {
+    reviewing.value = null
+  }
+}
 
 const assignHint = computed(() => {
   if (!perms.value || !detail.value) return ''
@@ -1329,9 +1401,13 @@ async function handleAddComment() {
   }
   addingComment.value = true
   try {
-    await issueApi.addComment(detail.value.issue.projectId, detail.value.issue.id, newCommentBody.value.trim())
+    const posted = await issueApi.addComment(
+      detail.value.issue.projectId, detail.value.issue.id, newCommentBody.value.trim())
     newCommentBody.value = ''
-    ElMessage.success('评论已发表')
+    // 评论里 @ 了智能体却没有会唤醒它的规则：后端在返回的评论上带 wakeupHint（最终轮 #8）——
+    // 明说这次不会触发任务，并给出「现在就交给智能体 / 添加唤醒规则」两个出口，而不是让人以为已经在跑了
+    wakeupNotice.value = posted?.wakeupHint ?? null
+    ElMessage.success(wakeupNotice.value ? '评论已发表（这次没有触发智能体任务，见下方提示）' : '评论已发表')
     // 评论列表和时间线立刻刷新
     await reloadChildrenAndRelations()
   } catch (err: unknown) {
@@ -1339,6 +1415,28 @@ async function handleAddComment() {
   } finally {
     addingComment.value = false
   }
+}
+
+/** 评论 @ 了智能体却没有唤醒规则时的提示（见 handleAddComment） */
+const wakeupNotice = ref<IssueComment['wakeupHint']>(null)
+/** 让任务区展开「交给智能体」并预选这个智能体；nonce 变一次触发一次 */
+const dispatchRequest = ref<{ agentId: string; nonce: number } | null>(null)
+
+function dispatchFromNotice() {
+  if (!wakeupNotice.value) return
+  dispatchRequest.value = { agentId: String(wakeupNotice.value.agentId), nonce: Date.now() }
+  wakeupNotice.value = null
+}
+
+/** 顺着提示去加一条「评论时唤醒」的规则：预选被 @ 的那个智能体，滚到加规则的表单 */
+async function addWakeupFromNotice() {
+  if (!wakeupNotice.value) return
+  newWakeup.kind = 'comment'
+  newWakeup.agentId = String(wakeupNotice.value.agentId)
+  if (!agents.value.length) agents.value = await agentApi.list().catch(() => [])
+  wakeupNotice.value = null
+  await nextTick()
+  document.querySelector('.wakeup-form')?.scrollIntoView({ behavior: 'smooth', block: 'center' })
 }
 
 async function handleDeleteComment(comment: IssueComment) {
@@ -1982,6 +2080,27 @@ onMounted(async () => {
   gap: 4px;
   flex-wrap: wrap;
   min-height: 24px;
+}
+
+/* 评审条（最终轮 #10）：停在「评审中」时放在抽屉最上面 */
+.review-box {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 8px 10px;
+  margin-bottom: 12px;
+  border: 1px solid var(--el-color-success-light-5);
+  border-radius: var(--radius-sm);
+  background: var(--el-color-success-light-9);
+  font-size: var(--fs-13);
+}
+
+.wakeup-notice-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 6px;
 }
 
 .label-dot {

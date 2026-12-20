@@ -70,6 +70,29 @@ export interface IssueComment {
   revision: number | string
   editedAt: number | string | null
   createdAt: number | string
+  /**
+   * 刚发表的这条评论里 @ 了智能体、但这条 Issue 没有会因此唤醒它的规则（最终轮 #8）：
+   * 后端把被 @ 的智能体和「能不能直接派发」带回来，界面据此提示并给出「现在就交给智能体 / 添加唤醒规则」。
+   * 没有这种情况时后端不返回这个字段。
+   */
+  wakeupHint?: {
+    agentId: string | number
+    agentName: string
+    dispatchable: boolean
+  } | null
+}
+
+/**
+ * 当前登录的人在这条 Issue 上能改什么（后端 detail 给的，最终轮 #10）。
+ * 不能改的带一句原因；review = 此人能评审、且 Issue 正停在「评审中」。
+ */
+export interface IssueServerPermissions {
+  status?: boolean
+  priority?: boolean
+  assignee?: boolean
+  review?: boolean
+  statusLockedReason?: string | null
+  priorityLockedReason?: string | null
 }
 
 export interface IssueAttachment {
@@ -206,8 +229,16 @@ export const issueApi = {
     return `/api/team/projects/${projectId}/issues/${issueId}/attachments/${attachmentId}/download?token=${token}`
   },
 
-  detail(projectId: string, issueId: number | string): Promise<{ issue: TeamIssue; properties: IssueProperty[]; events: IssueEvent[] }> {
+  detail(projectId: string, issueId: number | string): Promise<{ issue: TeamIssue; properties: IssueProperty[]; events: IssueEvent[]; permissions?: IssueServerPermissions }> {
     return request.get(`/team/projects/${projectId}/issues/${issueId}`)
+  },
+
+  /**
+   * 评审（最终轮 #10）：通过 → 已完成；驳回必须写原因 → 回到进行中，原因留在评论里。
+   * 只有停在「评审中」的 Issue 能评审。
+   */
+  review(projectId: string, issueId: number | string, payload: { action: 'approve' | 'reject'; comment?: string }): Promise<TeamIssue> {
+    return request.post(`/team/projects/${projectId}/issues/${issueId}/review`, payload)
   },
 
   update(projectId: string, issueId: number | string, payload: { title?: string; description?: string; priority?: string; revision: number | string }): Promise<TeamIssue> {

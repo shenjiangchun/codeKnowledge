@@ -111,6 +111,23 @@ class IssueControllerTest {
     }
 
     @Test
+    @DisplayName("最终轮 #20：建单可以直接指定负责人；指定的人不存在时 400，不建单")
+    void creatingWithAnAssigneeChecksThePersonExists() {
+        approvedMember("alice", 7L, "MEMBER");
+        when(issueRepository.create(anyString(), anyString(), anyString(), anyString(), anyString(), anyString(), any(), any()))
+                .thenReturn(issue(2L, 9L, 1));
+        when(userRepository.existsById(9L)).thenReturn(true);
+
+        ApiResponse<TeamIssue> ok = controller.create(request, "p1", Map.of("title", "有人负责", "assigneeId", 9));
+        assertEquals(200, ok.getCode());
+        verify(issueRepository).create(anyString(), anyString(), eq("有人负责"), any(), anyString(), anyString(), eq(9L), any());
+
+        ApiResponse<TeamIssue> bad = controller.create(request, "p1", Map.of("title", "查无此人", "assigneeId", 99));
+        assertEquals(400, bad.getCode());
+        verify(issueRepository, never()).create(anyString(), anyString(), eq("查无此人"), any(), anyString(), anyString(), any(), any());
+    }
+
+    @Test
     @DisplayName("状态流转：成员限自己负责的 issue；负责人不限")
     void statusFlowOwnershipRule() {
         approvedMember("alice", 7L, "MEMBER");
@@ -194,6 +211,72 @@ class IssueControllerTest {
         assertEquals(10L, ((TeamIssue) resp.getData().get("issue")).id());
     }
 
+    private TeamIssue inReview(Long id, Long assigneeId) {
+        return new TeamIssue(id, 1, "p1", "task", "标题", "描述", "in_review", "medium",
+                assigneeId, "someone", "alice", null, null, null, null, null, 1, 1L, 1L, null);
+    }
+
+    @Test
+    @DisplayName("最终轮 #10：详情带当前登录人的权限——能改什么、不能改的原因；页面据此把下拉置灰并说明")
+    void detailCarriesPermissionsAndWhyTheyAreLocked() {
+        // bob：项目成员，但 issue 归 alice，也不是项目负责人
+        approvedMember("bob", 8L, "MEMBER");
+        when(projectRepository.isLead("p1", 8L)).thenReturn(false);
+        when(issueRepository.findById(10L)).thenReturn(Optional.of(issue(10L, 7L, 1)));
+        when(issueRepository.listProperties(10L)).thenReturn(java.util.List.of());
+        when(issueRepository.listEvents(10L)).thenReturn(java.util.List.of());
+
+        Map<?, ?> locked = (Map<?, ?>) controller.detail(request, "p1", 10L).getData().get("permissions");
+        assertEquals(false, locked.get("status"));
+        assertEquals(false, locked.get("priority"));
+        assertEquals(false, locked.get("assignee"));
+        assertEquals(false, locked.get("review"), "不是提单人 / 负责人 / 项目负责人：不能评审");
+        assertEquals("仅自己负责的 issue 可流转状态（负责人/管理员不限）", locked.get("statusLockedReason"));
+        assertEquals("优先级仅负责人/管理员可改", locked.get("priorityLockedReason"));
+
+        // alice：负责人（也是提单人）；issue 还在待办
+        approvedMember("alice", 7L, "MEMBER");
+        when(projectRepository.isLead("p1", 7L)).thenReturn(false);
+        Map<?, ?> owner = (Map<?, ?>) controller.detail(request, "p1", 10L).getData().get("permissions");
+        assertEquals(true, owner.get("status"));
+        assertEquals(false, owner.get("priority"), "负责人能流转状态；优先级只有项目负责人 / 管理员能改");
+        assertEquals("", owner.get("statusLockedReason"));
+        assertEquals(false, owner.get("review"), "待办状态没有可评审的东西");
+
+        when(issueRepository.findById(11L)).thenReturn(Optional.of(inReview(11L, 7L)));
+        when(issueRepository.listProperties(11L)).thenReturn(java.util.List.of());
+        when(issueRepository.listEvents(11L)).thenReturn(java.util.List.of());
+        assertEquals(true, ((Map<?, ?>) controller.detail(request, "p1", 11L).getData().get("permissions")).get("review"),
+                "待验收 + 提单人 / 负责人：可以评审");
+    }
+
+    @Test
+    @DisplayName("最终轮 #10：评审通过 → 完成；驳回必须写原因 → 回到进行中，原因留在评论里；非评审人 / 非待验收被拒")
+    void reviewApprovesOrRejectsWithAReason() {
+        approvedMember("bob", 8L, "MEMBER");
+        when(projectRepository.isLead("p1", 8L)).thenReturn(false);
+        when(issueRepository.findById(10L)).thenReturn(Optional.of(inReview(10L, 7L)));
+        assertEquals(403, controller.review(request, "p1", 10L, Map.of("action", "approve")).getCode(), "不是评审人");
+
+        approvedMember("alice", 7L, "MEMBER");
+        when(projectRepository.isLead("p1", 7L)).thenReturn(false);
+        assertEquals(400, controller.review(request, "p1", 10L, Map.of("action", "reject")).getCode(), "驳回要写原因");
+        assertEquals(400, controller.review(request, "p1", 10L, Map.of("action", "maybe")).getCode());
+
+        when(transition.applyStatus(10L, "in_progress", "alice", null)).thenReturn(true);
+        assertEquals(200, controller.review(request, "p1", 10L, Map.of("action", "reject", "comment", "边界没处理")).getCode());
+        verify(issueRepository).addComment(10L, "alice", "评审驳回：边界没处理");
+
+        when(transition.applyStatus(11L, "done", "alice", null)).thenReturn(true);
+        when(issueRepository.findById(11L)).thenReturn(Optional.of(inReview(11L, 7L)));
+        assertEquals(200, controller.review(request, "p1", 11L, Map.of("action", "approve", "comment", "可以上线")).getCode());
+        verify(issueRepository).addComment(11L, "alice", "评审通过：可以上线");
+
+        // 待办状态的 issue 没有可评审的东西
+        when(issueRepository.findById(12L)).thenReturn(Optional.of(issue(12L, 7L, 1)));
+        assertEquals(409, controller.review(request, "p1", 12L, Map.of("action", "approve")).getCode());
+    }
+
     @Test
     @DisplayName("字符串数字入参（全局 Long→String 序列化协议）：labelIds/assigneeId/revision 均可解析")
     void stringNumericInputsAreParsed() {
@@ -260,6 +343,31 @@ class IssueControllerTest {
         asUser("mallory", 9L);
         when(projectRepository.findMember("p1", 9L)).thenReturn(Optional.empty());
         assertEquals(403, controller.addComment(request, "p1", 10L, Map.of("body", "路人")).getCode());
+    }
+
+    @Test
+    @DisplayName("最终轮 #8：@ 了智能体却没有规则会唤醒它——评论照发，返回里带「它不会动」的提示和能不能直接派")
+    void mentioningAnAgentNoRuleWouldWakeReturnsAHint() {
+        when(issueRepository.findById(10L)).thenReturn(Optional.of(issue(10L, 7L, 1)));
+        approvedMember("alice", 7L, "MEMBER");
+        when(issueRepository.addComment(10L, "alice", "@研发助手 帮我看看")).thenReturn(
+                new IssueRepository.Comment(4L, 10L, "alice", "@研发助手 帮我看看", 1, null, 1L));
+        when(wakeupService.unarmedMention(10L, "alice", "@研发助手 帮我看看")).thenReturn(
+                new com.huawei.hisi.repository.AgentRepository.Agent(
+                        5L, "zhaolei", "研发助手", null, null, null, "PROJECT", null, 1, null, null));
+        when(wakeupService.canDispatch(5L, "alice", 7L, false)).thenReturn(true);
+
+        ApiResponse<IssueRepository.Comment> added =
+                controller.addComment(request, "p1", 10L, Map.of("body", "@研发助手 帮我看看"));
+
+        assertEquals(200, added.getCode(), "评论照发");
+        assertEquals("@研发助手 帮我看看", added.getData().body());
+        assertEquals(Map.of("agentId", 5L, "agentName", "研发助手", "dispatchable", true), added.getData().wakeupHint());
+
+        // 有规则会唤醒（或没 @ 智能体）：不带提示
+        when(issueRepository.addComment(10L, "alice", "随便看看")).thenReturn(
+                new IssueRepository.Comment(5L, 10L, "alice", "随便看看", 1, null, 1L));
+        assertEquals(null, controller.addComment(request, "p1", 10L, Map.of("body", "随便看看")).getData().wakeupHint());
     }
 
     @Test

@@ -63,6 +63,8 @@ public class HiSiChainEngine {
     private final RuntimeProtocolService protocolService;
     private final IssueRepository issueRepository;
     private final IssueTransitionService issueTransitionService;
+    /** 智能体运行期间 issue 的状态（进行中 ↔ 待办），见 {@link AgentRunIssueStatus}。 */
+    private final AgentRunIssueStatus issueStatus;
     private final NotificationService notificationService;
     private final AgentRepository agentRepository;
     private final SkillRepository skillRepository;
@@ -101,12 +103,14 @@ public class HiSiChainEngine {
                            CodeHubClient codeHubClient, ChainExecutor executor,
                            PluginRepository pluginRepository, ProjectRepository projectRepository,
                            ObjectMapper objectMapper,
+                           AgentRunIssueStatus issueStatus,
                            @Value("${hisi-runtime.workdir:${user.home}/.hisi-devtool/v7-runtime}") String workdir) {
         this.chainStateRepository = chainStateRepository;
         this.runtimeRepository = runtimeRepository;
         this.protocolService = protocolService;
         this.issueRepository = issueRepository;
         this.issueTransitionService = issueTransitionService;
+        this.issueStatus = issueStatus;
         this.notificationService = notificationService;
         this.agentRepository = agentRepository;
         this.skillRepository = skillRepository;
@@ -155,6 +159,8 @@ public class HiSiChainEngine {
         ctx.put("plugins", boundPlugins(task.agentId()));
         // v7.0 M4.2：运行时 CLI 会话统一入会话页（每次 run 一条，归属 agent 属主）
         recordSession(task, issue);
+        // 最终轮 #11：智能体开始处理，issue 从待办转「进行中」（随现场记下是自己转的，失败 / 取消时退回）
+        issueStatus.markStarted(issue, ctx);
         log.info("[HiSiRuntime] 任务启动 task={} issue={} stage={}", task.id(), issueId, stage);
 
         try {
@@ -207,7 +213,8 @@ public class HiSiChainEngine {
                                 NotificationService.TYPE_DECISION_PENDING, issueId, task.id(),
                                 "「" + issue.title() + "」的修复方案已就绪，等待决策：回复「确认 A」继续，「驳回：原因」重出方案，「追问：问题」补充说明");
                         report(task, 35, "gate", "人工门等待决策");
-                        completeWithUsage(task, ctx, usageInBase, usageOutBase);
+                        // 最终轮 #9：停在人工门的任务记「等待决策」，不是成功；issue 保持「进行中」
+                        endRun(task, ctx, usageInBase, usageOutBase, true);
                         log.info("[HiSiRuntime] 人工门等待 task={} issue={}", task.id(), issueId);
                         return;
                     }
@@ -305,7 +312,7 @@ public class HiSiChainEngine {
                                 + "\n\n方案仍待决策：回复「确认 A」继续；「驳回：原因」重出方案；「追问：问题」继续追问");
                         save(issueId, task.agentId(), STAGE_GATE, ctx);
                         report(task, 35, "answer", answer);
-                        completeWithUsage(task, ctx, usageInBase, usageOutBase);
+                        endRun(task, ctx, usageInBase, usageOutBase, true);
                         log.info("[HiSiRuntime] 追问已答复 task={} issue={}", task.id(), issueId);
                         return;
                     }
@@ -334,8 +341,17 @@ public class HiSiChainEngine {
             }
         } catch (Exception e) {
             log.error("[HiSiRuntime] 链异常 task={}", task.id(), e);
+            issueStatus.release(issueId);
             protocolService.fail(task.id(), "现场不可恢复：" + e.getMessage());
         }
+    }
+
+    /**
+     * issue 状态对账（平台 worker 定期调）：智能体转成「进行中」的 issue，运行已经不在了（外部上报失败、
+     * 清扫器判失败、重启中断）却没人退回的，这里退回待办。返回退回的条数。
+     */
+    public int reconcileIssueStatus() {
+        return issueStatus.reconcile();
     }
 
     /** 演示执行器的交付：分支名带 issue 标识；推送按设置；runtime 不自行合并。 */
@@ -357,7 +373,7 @@ public class HiSiChainEngine {
         issueRepository.addComment(task.issueId(), "runtime", deliverNote);
         issueTransitionService.applyStatus(task.issueId(), "in_review", "runtime", null);
         chainStateRepository.delete(task.issueId());
-        completeWithUsage(task, ctx, usageInBase, usageOutBase);
+        endRun(task, ctx, usageInBase, usageOutBase, false);
         log.info("[HiSiRuntime] 交付完成 task={} issue={} branch={}", task.id(), task.issueId(), branch);
     }
 
@@ -397,7 +413,7 @@ public class HiSiChainEngine {
         issueRepository.addComment(task.issueId(), "runtime", deliverNote);
         issueTransitionService.applyStatus(task.issueId(), "in_review", "runtime", null);
         chainStateRepository.delete(task.issueId());
-        completeWithUsage(task, ctx, usageInBase, usageOutBase);
+        endRun(task, ctx, usageInBase, usageOutBase, false);
         log.info("[HiSiRuntime] 交付完成 task={} issue={} branch={} commit={}",
                 task.id(), task.issueId(), delivery.branch(), commit);
     }
@@ -416,6 +432,7 @@ public class HiSiChainEngine {
                     "修复 #" + issue.identifier() + " " + issue.title());
             return "已推送并创建合并请求 #" + mr.getOrDefault("iid", "?") + "（合并由评审把关，runtime 不自行合并）。";
         } catch (Exception e) {
+            issueStatus.release(task.issueId());
             protocolService.fail(task.id(), "交付失败：代码平台推送异常 — " + e.getMessage());
             log.warn("[HiSiRuntime] 交付推送失败 task={} {}", task.id(), e.getMessage());
             return null;
@@ -451,6 +468,8 @@ public class HiSiChainEngine {
         writeArtifact(issue.id(), "deliver.md", note);
         report(task, 100, "deliver_blocked", note);
         issueRepository.addComment(issue.id(), "runtime", note);
+        // 先退回 issue 状态（标记在现场里），再清现场
+        issueStatus.release(issue.id());
         chainStateRepository.delete(issue.id());
         protocolService.fail(task.id(), "未产生可验收的改动：" + reason);
         log.warn("[HiSiRuntime] 未交付 task={} issue={} 原因={}", task.id(), issue.id(), reason);
@@ -461,6 +480,7 @@ public class HiSiChainEngine {
         issueRepository.addComment(issueId, "runtime", "任务已取消（run #" + task.id() + "）。现场保留在「"
                 + stage + "」，重新派发时从这里继续。");
         report(task, 100, "cancelled", "任务已取消");
+        issueStatus.release(issueId);
         protocolService.cancelAck(task.id());
         log.info("[HiSiRuntime] 任务已取消 task={} issue={} stage={}", task.id(), issueId, stage);
     }
@@ -581,6 +601,7 @@ public class HiSiChainEngine {
 
     /** 已知名单失败原因。 */
     private void failKnown(RuntimeRepository.TaskRow task, String reason) {
+        issueStatus.release(task.issueId());
         protocolService.fail(task.id(), reason);
         log.warn("[HiSiRuntime] 失败 task={} reason={}", task.id(), reason);
     }
@@ -620,8 +641,8 @@ public class HiSiChainEngine {
      * token 以现场里的累计值为准（执行器按消息累加），与 run 开始时的基线相减得到本 run 的量；模型名执行器不报，
      * 时长用任务从创建到完成的墙钟耗时（ms）。
      */
-    private void completeWithUsage(RuntimeRepository.TaskRow task, Map<String, Object> ctx,
-                                   long usageInBase, long usageOutBase) {
+    private void endRun(RuntimeRepository.TaskRow task, Map<String, Object> ctx,
+                        long usageInBase, long usageOutBase, boolean atGate) {
         long in = Math.max(0, longOf(ctx, "usageIn") - usageInBase);
         long out = Math.max(0, longOf(ctx, "usageOut") - usageOutBase);
         Integer inTokens = in > 0 ? (int) Math.min(in, Integer.MAX_VALUE) : null;
@@ -636,7 +657,12 @@ public class HiSiChainEngine {
                 durationMs = (int) Math.min(wall * 1000, Integer.MAX_VALUE);
             }
         }
-        protocolService.complete(task.id(), model, inTokens, outTokens, durationMs);
+        // 停在人工门的那一轮：记「等待决策」而不是成功（最终轮 #9）
+        if (atGate) {
+            protocolService.waitDecision(task.id(), model, inTokens, outTokens, durationMs);
+        } else {
+            protocolService.complete(task.id(), model, inTokens, outTokens, durationMs);
+        }
     }
 
     /** agent 绑定的技能（team_agent.skills JSON 名单）→ 名字到内容的映射。 */

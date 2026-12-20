@@ -76,7 +76,32 @@ public class RuntimeGateService {
         chainStateRepository.upsert(issueId, state.agentId(), nextStage, write(ctx));
         // 新 run：同一 issue 的续接任务（运行时恢复后宽限内认领，离线等待语义由队列+租约承担）
         RuntimeRepository.TaskRow follow = runtimeRepository.createTask(state.agentId(), issueId, null);
+        // 最终轮 #9：等决策的那个任务按结论收尾——「方案已确认 / 已驳回 / 已追问」，而不是含糊的「已被新方案取代」
+        resolveWaiting(issueId, decisionLabel(trimmed) + " · 后续见任务 #" + follow.id());
         log.info("[HiSiRuntime] 门回复创建续接任务 task={} issue={} stage={}", follow.id(), issueId, nextStage);
+    }
+
+    /** 门回复对应的结论标签。 */
+    static String decisionLabel(String reply) {
+        if (reply.startsWith("确认")) {
+            return "方案已确认";
+        }
+        if (reply.startsWith("驳回")) {
+            return "方案已驳回";
+        }
+        return "决策人追问，待答复";
+    }
+
+    /** 停在这个 issue 人工门上的任务：补一条决策说明、按成功收尾（它这一轮的工作完成了，结论是决策人给的）。 */
+    private void resolveWaiting(Long issueId, String decision) {
+        for (RuntimeRepository.TaskRow task : runtimeRepository.listAllTasks()) {
+            if (!issueId.equals(task.issueId()) || !RuntimeRepository.STATUS_WAITING_DECISION.equals(task.status())) {
+                continue;
+            }
+            runtimeRepository.appendMessage(task.id(), runtimeRepository.listMessages(task.id()).size() + 1,
+                    RuntimeRepository.MESSAGE_DECISION, decision, false, null);
+            runtimeRepository.setStatus(task.id(), RuntimeRepository.STATUS_SUCCEEDED, null);
+        }
     }
 
     /** 7 天未决策仅再提醒一次（不自动放行/取消）。 */

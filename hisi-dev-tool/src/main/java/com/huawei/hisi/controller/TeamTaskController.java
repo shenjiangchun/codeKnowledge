@@ -32,9 +32,14 @@ public class TeamTaskController {
     private final ProjectRepository projectRepository;
     private final UserRepository userRepository;
     private final AgentRepository agentRepository;
+    /** 取消「等待决策」的任务 = 放弃这个方案：issue 退回待办、现场清掉（见 AgentRunIssueStatus）。 */
+    private final com.huawei.hisi.runtime.AgentRunIssueStatus issueStatus;
     /** 平台同时跑的任务数上限（和 HiSiPlatformWorker 用同一个配置）：算「排队原因」时用。 */
     @Value("${hisi-runtime.max-parallel:2}")
     private int maxParallel = 2;
+    /** 运行中的任务这么久没有任何活动（没有转录、没有心跳）就提示「可能卡住」（最终轮 #12）。 */
+    @Value("${hisi-runtime.stuck-after-seconds:1200}")
+    private long stuckAfterSeconds = 1200;
 
     @GetMapping("/{taskId}/messages")
     public ApiResponse<Map<String, Object>> messages(HttpServletRequest request, @PathVariable Long taskId) {
@@ -106,6 +111,10 @@ public class TeamTaskController {
         }
         if (RuntimeRepository.STATUS_QUEUED.equals(task.status())) {
             runtimeRepository.setStatus(taskId, RuntimeRepository.STATUS_CANCELLED, "取消：还没开始就取消了");
+        } else if (RuntimeRepository.STATUS_WAITING_DECISION.equals(task.status())) {
+            // 等决策的任务没有运行线程在跑：置取消位没人读。直接取消 = 放弃这个方案，issue 退回待办、现场清掉
+            runtimeRepository.setStatus(taskId, RuntimeRepository.STATUS_CANCELLED, "取消：方案作废，没有执行");
+            issueStatus.abandon(task.issueId());
         } else {
             runtimeRepository.requestCancel(taskId);
         }
@@ -169,20 +178,62 @@ public class TeamTaskController {
         row.put("runtimeName", runtimeNameOf(runtimeId));
         row.put("queueReason", RuntimeRepository.STATUS_QUEUED.equals(task.status())
                 ? queueReason(agent, runtimeId, allTasks == null ? runtimeRepository.listAllTasks() : allTasks) : "");
-        row.putAll(stageOf(runtimeRepository.listMessages(task.id())));
+        List<RuntimeRepository.MessageRow> messages = runtimeRepository.listMessages(task.id());
+        row.putAll(stageOf(messages));
         if (RuntimeRepository.STATUS_FAILED.equals(task.status())) {
             row.put("stage", "failed");
             row.put("stageLabel", "失败");
         } else if (RuntimeRepository.STATUS_CANCELLED.equals(task.status())) {
             row.put("stage", "cancelled");
             row.put("stageLabel", "已取消");
+        } else if (RuntimeRepository.STATUS_WAITING_DECISION.equals(task.status())) {
+            row.put("stageLabel", "等待决策");
         }
         row.put("failureReason", task.failureReason() == null ? "" : task.failureReason());
         row.put("cancelRequested", task.cancelRequested());
         row.put("createdAt", task.createdAt());
         row.put("startedAt", task.startedAt());
         row.put("updatedAt", task.updatedAt());
+        row.putAll(activityOf(task, messages));
         return row;
+    }
+
+    /**
+     * 最近活动与「可能卡住」（最终轮 #12）：卡片原来只有阶段名和一个多分钟不动的百分比，看不出智能体是在干活还是挂了。
+     * 最近活动时间取转录里最后一条消息与任务心跳里较新的那个；附带最近一条过程说明、当前阶段里的步骤数。
+     */
+    private Map<String, Object> activityOf(RuntimeRepository.TaskRow task, List<RuntimeRepository.MessageRow> messages) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        RuntimeRepository.MessageRow last = messages.isEmpty() ? null : messages.get(messages.size() - 1);
+        long lastActivityAt = last != null && last.createdAt() != null ? last.createdAt()
+                : task.startedAt() != null ? task.startedAt() : task.createdAt() == null ? 0L : task.createdAt();
+        if (task.lastHeartbeatAt() != null && task.lastHeartbeatAt() > lastActivityAt) {
+            lastActivityAt = task.lastHeartbeatAt();
+        }
+        long now = System.currentTimeMillis() / 1000;
+        long idleSeconds = Math.max(0, now - lastActivityAt);
+        // 子进度：最后一个阶段消息之后，执行器报告了多少条过程说明
+        int steps = 0;
+        for (int i = messages.size() - 1; i >= 0 && !STAGES.containsKey(String.valueOf(messages.get(i).type())); i--) {
+            if ("progress".equals(messages.get(i).type())) {
+                steps++;
+            }
+        }
+        out.put("lastActivityAt", lastActivityAt);
+        out.put("idleSeconds", idleSeconds);
+        out.put("lastMessage", last == null ? "" : excerpt(last.content()));
+        out.put("stepsInStage", steps);
+        out.put("stuck", RuntimeRepository.STATUS_RUNNING.equals(task.status()) && idleSeconds > stuckAfterSeconds);
+        return out;
+    }
+
+    /** 过程说明的摘要：压成一行、最多 120 字。 */
+    static String excerpt(String content) {
+        if (content == null) {
+            return "";
+        }
+        String oneLine = content.strip().replaceAll("\\s+", " ");
+        return oneLine.length() <= 120 ? oneLine : oneLine.substring(0, 120) + "…";
     }
 
     private record Stage(String key, String label, int percent) {
@@ -206,12 +257,24 @@ public class TeamTaskController {
             Map.entry("deliver_blocked", new Stage("deliver", "没有交付", 100)),
             Map.entry("cancelled", new Stage("cancelled", "已取消", 100)));
 
-    /** 阶段与进度：转录里最后一条阶段消息；一条都没有就是还没开始。 */
+    /**
+     * 阶段与进度：转录里最后一条阶段消息；一条都没有就是还没开始。
+     * 人工门上有了结论的任务，最后一条是决策说明（方案已确认 / 已驳回 / 已追问）：阶段名换成结论，进度仍取那个阶段的。
+     */
     static Map<String, Object> stageOf(List<RuntimeRepository.MessageRow> messages) {
+        String decision = null;
         for (int i = messages.size() - 1; i >= 0; i--) {
-            Stage stage = STAGES.get(String.valueOf(messages.get(i).type()));
+            String type = String.valueOf(messages.get(i).type());
+            if (RuntimeRepository.MESSAGE_DECISION.equals(type)) {
+                decision = messages.get(i).content();
+                continue;
+            }
+            Stage stage = STAGES.get(type);
             if (stage != null) {
-                return Map.of("stage", stage.key(), "stageLabel", stage.label(), "progress", stage.percent());
+                return decision == null
+                        ? Map.of("stage", stage.key(), "stageLabel", stage.label(), "progress", stage.percent())
+                        : Map.of("stage", stage.key(), "stageLabel", decision, "progress", stage.percent(),
+                        "decision", true);
             }
         }
         return Map.of("stage", "queued", "stageLabel", "排队中", "progress", 0);

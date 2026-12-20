@@ -1,5 +1,6 @@
 package com.huawei.hisi.repository;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.huawei.hisi.config.SqliteWriteQueue;
 import com.huawei.hisi.model.TeamIssue;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -13,6 +14,7 @@ import java.sql.PreparedStatement;
 import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.function.Supplier;
 
@@ -506,8 +508,22 @@ public class IssueRepository {
 
     // ──────────────────────────── 评论与附件（v7.0 M1.5） ────────────────────────────
 
+    /**
+     * {@code wakeupHint} 只在「发表评论」的返回里带：@ 了团队智能体却没有规则会唤醒它时的提示
+     * （agentId / agentName / dispatchable）。列表与落库都不涉及，所以为空时不输出。
+     */
     public record Comment(Long id, Long issueId, String author, String body,
-                          Integer revision, Long editedAt, Long createdAt) {}
+                          Integer revision, Long editedAt, Long createdAt,
+                          @JsonInclude(JsonInclude.Include.NON_NULL) Map<String, Object> wakeupHint) {
+
+        public Comment(Long id, Long issueId, String author, String body, Integer revision, Long editedAt, Long createdAt) {
+            this(id, issueId, author, body, revision, editedAt, createdAt, null);
+        }
+
+        public Comment withWakeupHint(Map<String, Object> hint) {
+            return new Comment(id, issueId, author, body, revision, editedAt, createdAt, hint);
+        }
+    }
 
     public record Attachment(Long id, Long issueId, Long commentId, String name, Long size,
                              String mime, String uploader, Long createdAt) {}

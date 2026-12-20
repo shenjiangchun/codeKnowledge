@@ -27,7 +27,10 @@ export interface PlatformCapabilities {
 // ── 智能体任务（issue 抽屉 / 首页 / 任务会话页共用）──
 export interface TaskRow {
   taskId: string
-  /** queued → dispatched → running → succeeded | failed | cancelled（见 api/taskStatus.ts） */
+  /**
+   * queued → dispatched → running → succeeded | failed | cancelled（见 api/taskStatus.ts）；
+   * waiting_local_directory 是可选的中间态，waiting_decision 是人工门上等人拍板（最终轮 #9）。
+   */
   status: string
   agentId: string | null
   runtimeId: string | null
@@ -45,6 +48,18 @@ export interface TaskRow {
   progress?: number | string | null
   /** 已请求取消、运行时还没停下来的过渡态 */
   cancelRequested?: boolean
+  /** 人工门上已经拍过板的任务（最终轮 #9）：stageLabel 是「方案已确认 / 方案已驳回 / 决策人追问 · 后续见任务 #N」 */
+  decision?: boolean
+  /** 最近一次活动（阶段消息、过程说明或心跳）的时间，秒级时间戳（最终轮 #12） */
+  lastActivityAt?: number | string | null
+  /** 距最近一次活动多少秒；按后端的时钟算，页面不再拿本地时间比 */
+  idleSeconds?: number | string | null
+  /** 最近一条过程说明的摘要（最多 120 字） */
+  lastMessage?: string | null
+  /** 当前阶段里执行器报告了几条过程说明 */
+  stepsInStage?: number | string | null
+  /** 运行中、且超过阈值（默认 20 分钟）没有新进展 */
+  stuck?: boolean
   failureReason?: string | null
   createdAt: string
   startedAt?: string | null

@@ -148,11 +148,16 @@ class HiSiChainEngineTest {
                 new AgentRepository(jdbc), new SkillRepository(jdbc),
                 mock(SessionRepository.class), codeHubClient, executor,
                 new com.huawei.hisi.repository.PluginRepository(jdbc), projectRepository,
-                new ObjectMapper(), tempDir.toString());
+                new ObjectMapper(), new AgentRunIssueStatus(chainStateRepository, runtimeRepository,
+                issueTransitionService, new ObjectMapper()), tempDir.toString());
     }
 
     private TeamIssue issue(Long id, String title) {
-        return new TeamIssue(id, id.intValue(), "p1", "task", title, null, "todo", "medium",
+        return issue(id, title, "todo");
+    }
+
+    private TeamIssue issue(Long id, String title, String status) {
+        return new TeamIssue(id, id.intValue(), "p1", "task", title, null, status, "medium",
                 null, null, "alice", null, null, null, null, null, 1, 1L, 1L, List.of());
     }
 
@@ -185,7 +190,8 @@ class HiSiChainEngineTest {
         RuntimeRepository.TaskRow task = claimAndRun(1L);
         runTask(task.id());
 
-        assertEquals(RuntimeRepository.STATUS_SUCCEEDED, taskStatus(task.id()), "门结束当前 run（succeeded）");
+        // 最终轮 #9：停在人工门的是「等待决策」，不是成功——方案还在等人拍板
+        assertEquals(RuntimeRepository.STATUS_WAITING_DECISION, taskStatus(task.id()), "门结束当前 run（等待决策）");
         ChainStateRepository.ChainState state = chainStateRepository.findByIssue(1L).orElseThrow();
         assertEquals(HiSiChainEngine.STAGE_GATE, state.stage());
         assertTrue(state.stateJson().contains("演示方案 v1"), "方案落现场 JSON");
@@ -195,6 +201,66 @@ class HiSiChainEngineTest {
         List<RuntimeRepository.MessageRow> messages = runtimeRepository.listMessages(task.id());
         assertTrue(messages.stream().anyMatch(m -> "gate".equals(m.type())));
         assertTrue(messages.stream().anyMatch(m -> "plan".equals(m.type())));
+    }
+
+    @Test
+    @DisplayName("最终轮 #9：决策人回复后，等决策的任务按结论收尾（方案已确认 / 已驳回 / 已追问），不再是含糊的「已被取代」")
+    void aDecidedGateTaskEndsWithTheDecision() {
+        when(issueRepository.findById(3L)).thenReturn(Optional.of(issue(3L, "决策收尾")));
+        RuntimeRepository.TaskRow gateTask = claimAndRun(3L);
+        runTask(gateTask.id());
+
+        gateService.onGateReply(3L, "驳回：边界没有处理");
+
+        assertEquals(RuntimeRepository.STATUS_SUCCEEDED, taskStatus(gateTask.id()), "这一轮的工作完成了，结论是决策人给的");
+        List<RuntimeRepository.MessageRow> messages = runtimeRepository.listMessages(gateTask.id());
+        RuntimeRepository.MessageRow last = messages.get(messages.size() - 1);
+        assertEquals(RuntimeRepository.MESSAGE_DECISION, last.type());
+        assertTrue(last.content().startsWith("方案已驳回"), last.content());
+        assertTrue(last.content().contains("后续见任务 #"), last.content());
+    }
+
+    @Test
+    @DisplayName("最终轮 #11：智能体开始处理 → issue 进行中；停在人工门保持进行中；这一轮没交付 → 退回待办")
+    void theIssueFollowsTheAgentRun() {
+        when(issueTransitionService.applyStatus(eq(6L), eq("in_progress"), eq("runtime"), isNull())).thenReturn(true);
+        // 第一轮开跑时是待办；续接那一轮开跑时已经是进行中（不会再转一次）
+        when(issueRepository.findById(6L)).thenReturn(Optional.of(issue(6L, "状态跟随")),
+                Optional.of(issue(6L, "状态跟随", "in_progress")));
+        // 改不了代码的执行器：确认之后到交付步如实收尾（任务失败）
+        HiSiChainEngine toolless = engineWith(new ToollessStub());
+        RuntimeRepository.TaskRow gateTask = claimAndRun(6L);
+        toolless.run(gateTask);
+
+        verify(issueTransitionService).applyStatus(6L, "in_progress", "runtime", null);
+        verify(issueTransitionService, never()).applyStatus(eq(6L), eq("todo"), any(), any());
+
+        gateService.onGateReply(6L, "确认 A");
+        RuntimeRepository.TaskRow started = startByRuntime(runtimeRepository.listQueued().get(0), "follow-6");
+        toolless.run(started);
+
+        assertEquals(RuntimeRepository.STATUS_FAILED, taskStatus(started.id()), "没有交付物：失败");
+        verify(issueTransitionService).applyStatus(6L, "todo", "runtime", null);
+    }
+
+    @Test
+    @DisplayName("最终轮 #11：不是智能体转的「进行中」不退回；绕过引擎的失败（外部上报、清扫器）由对账退回")
+    void onlyAgentMadeInProgressIsReleasedAndReconcileCoversOutsideFailures() {
+        when(issueRepository.findById(7L)).thenReturn(Optional.of(issue(7L, "人工进行中")));
+        RuntimeRepository.TaskRow human = claimAndRun(7L);
+        runTask(human.id());
+        verify(issueTransitionService, never()).applyStatus(eq(7L), eq("todo"), any(), any());
+
+        // 引擎自己转的：停在人工门后，等待决策的任务被外部判失败（issue 上没有任何在途任务了）→ 对账退回
+        when(issueTransitionService.applyStatus(eq(8L), eq("in_progress"), eq("runtime"), isNull())).thenReturn(true);
+        when(issueRepository.findById(8L)).thenReturn(Optional.of(issue(8L, "对账")));
+        RuntimeRepository.TaskRow gateTask = claimAndRun(8L);
+        runTask(gateTask.id());
+        assertTrue(protocolService.fail(gateTask.id(), "外部上报失败"));
+        verify(issueTransitionService, never()).applyStatus(eq(8L), eq("todo"), any(), any());
+
+        assertEquals(1, engine.reconcileIssueStatus());
+        verify(issueTransitionService).applyStatus(8L, "todo", "runtime", null);
     }
 
     @Test
@@ -282,7 +348,8 @@ class HiSiChainEngineTest {
         protocolService.start(follow.id(), runtimeRepository.findTaskById(follow.id()).orElseThrow().dispatchedAt(), rt.runtimeId());
         runTask(follow.id());
 
-        assertEquals(RuntimeRepository.STATUS_SUCCEEDED, taskStatus(follow.id()));
+        // 最终轮 #9：答完追问回到人工门，这一轮同样是「等待决策」
+        assertEquals(RuntimeRepository.STATUS_WAITING_DECISION, taskStatus(follow.id()));
         verify(issueRepository, times(2)).addComment(eq(4L), eq("runtime"), anyString());
         verify(issueRepository).addComment(eq(4L), eq("runtime"),
                 org.mockito.ArgumentMatchers.contains("追问答复"));
@@ -315,7 +382,9 @@ class HiSiChainEngineTest {
         RuntimeRepository.TaskRow done = runtimeRepository.findTaskById(follow.id()).orElseThrow();
         assertEquals(RuntimeRepository.STATUS_FAILED, done.status());
         assertTrue(String.valueOf(done.failureReason()).contains("未产生可验收的改动"));
-        verify(issueTransitionService, never()).applyStatus(any(), any(), any(), any());
+        // 最终轮 #11：运行期间 issue 会短暂转「进行中」；不交付就退回待办——除它之外的任何状态都不许转（尤其不是待验收）
+        verify(issueTransitionService, never()).applyStatus(any(),
+                org.mockito.ArgumentMatchers.argThat((String status) -> !"in_progress".equals(status)), any(), any());
         verify(issueRepository).addComment(eq(9L), eq("runtime"),
                 org.mockito.ArgumentMatchers.contains("没有产生可验收的改动"));
         verify(issueRepository, never()).addComment(eq(9L), eq("runtime"),
@@ -496,7 +565,9 @@ class HiSiChainEngineTest {
         assertEquals(1, messages.stream().filter(m -> "dev_blocked".equals(m.type())).count(), "做不了只记一条「开发做不了」");
         assertTrue(messages.stream().noneMatch(m -> "dev_retry".equals(m.type()) || "test".equals(m.type())),
                 "做不了就不该带着反馈重试，也不进回归");
-        verify(issueTransitionService, never()).applyStatus(any(), any(), any(), any());
+        // 最终轮 #11：运行期间 issue 会短暂转「进行中」；不交付就退回待办——除它之外的任何状态都不许转（尤其不是待验收）
+        verify(issueTransitionService, never()).applyStatus(any(),
+                org.mockito.ArgumentMatchers.argThat((String status) -> !"in_progress".equals(status)), any(), any());
         verify(issueRepository, never()).addComment(eq(11L), eq("runtime"),
                 org.mockito.ArgumentMatchers.contains("交付完成"));
     }
@@ -518,7 +589,9 @@ class HiSiChainEngineTest {
         verify(issueRepository).addComment(eq(6L), eq("runtime"), org.mockito.ArgumentMatchers.contains("任务已取消"));
         verify(issueRepository, never()).addComment(eq(6L), eq("runtime"),
                 org.mockito.ArgumentMatchers.contains("交付完成"));
-        verify(issueTransitionService, never()).applyStatus(any(), any(), any(), any());
+        // 最终轮 #11：运行期间 issue 会短暂转「进行中」；不交付就退回待办——除它之外的任何状态都不许转（尤其不是待验收）
+        verify(issueTransitionService, never()).applyStatus(any(),
+                org.mockito.ArgumentMatchers.argThat((String status) -> !"in_progress".equals(status)), any(), any());
         assertEquals(HiSiChainEngine.STAGE_SPEC, chainStateRepository.findByIssue(6L).orElseThrow().stage(),
                 "现场保留，重新派发时从这里继续");
     }

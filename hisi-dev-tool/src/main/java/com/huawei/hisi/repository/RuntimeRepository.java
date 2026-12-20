@@ -25,6 +25,14 @@ public class RuntimeRepository {
     public static final String STATUS_SUCCEEDED = "succeeded";
     public static final String STATUS_FAILED = "failed";
     public static final String STATUS_CANCELLED = "cancelled";
+    /**
+     * 链停在人工门等决策人回复（最终轮 #9，2026-12-20）：这一轮运行已经结束，但事情没有结论——
+     * 决策之后才给这个 run 定论（成功 + 决策说明）。以前直接记成「成功」，任务卡片上显示「成功」，
+     * 而方案其实还在等人拍板。
+     */
+    public static final String STATUS_WAITING_DECISION = "waiting_decision";
+    /** 任务转录里的决策说明消息：人工门的结论（已确认 / 已驳回 / 已追问）写在等决策的那个任务上。 */
+    public static final String MESSAGE_DECISION = "decision";
 
     private final JdbcTemplate jdbc;
 

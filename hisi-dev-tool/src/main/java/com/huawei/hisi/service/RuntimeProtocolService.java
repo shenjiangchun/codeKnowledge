@@ -179,6 +179,27 @@ public class RuntimeProtocolService {
         return true;
     }
 
+    /**
+     * 链停在人工门（最终轮 #9）：这一轮运行结束、等决策人回复。用量照记（这一段真实花掉的 token），
+     * 任务状态是「等待决策」而不是成功；run_done 照旧触发（与改动前一致：以前这一步就是按 run 结束处理的）。
+     * 结论由决策落下时补上（{@link RuntimeGateService}）。
+     */
+    public boolean waitDecision(Long taskId, String model, Integer inTokens, Integer outTokens, Integer durationMs) {
+        RuntimeRepository.TaskRow task = repository.findTaskById(taskId).orElse(null);
+        if (task == null || !RuntimeRepository.STATUS_RUNNING.equals(task.status())) {
+            return false;
+        }
+        repository.setStatus(taskId, RuntimeRepository.STATUS_WAITING_DECISION, null);
+        if (model != null || inTokens != null || outTokens != null || durationMs != null) {
+            repository.recordUsage(taskId, model, inTokens, outTokens, durationMs);
+        }
+        if (wakeupService != null) {
+            wakeupService.onRunDone(task.issueId());
+        }
+        log.info("[Runtime] 任务停在人工门等待决策 task={}", taskId);
+        return true;
+    }
+
     public boolean fail(Long taskId, String reason) {
         RuntimeRepository.TaskRow task = repository.findTaskById(taskId).orElse(null);
         if (task == null) {

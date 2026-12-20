@@ -4,6 +4,7 @@ import com.huawei.hisi.config.SecurityContext;
 import com.huawei.hisi.model.ApiResponse;
 import com.huawei.hisi.model.ProjectMember;
 import com.huawei.hisi.model.TeamIssue;
+import com.huawei.hisi.repository.AgentRepository;
 import com.huawei.hisi.repository.IssueRepository;
 import com.huawei.hisi.repository.ProjectRepository;
 import com.huawei.hisi.repository.RuntimeRepository;
@@ -24,6 +25,7 @@ import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.io.IOException;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -146,6 +148,10 @@ public class IssueController {
             return ApiResponse.<TeamIssue>builder().code(400).message("priority 只允许 low/medium/high/urgent").build();
         }
         Long assigneeId = toLong(body.get("assigneeId"));
+        // 建单可以直接指定负责人（最终轮 #20：以前界面上只有负责人 / 管理员能填）；人和指派接口一样要真实存在
+        if (assigneeId != null && !userRepository.existsById(assigneeId)) {
+            return ApiResponse.<TeamIssue>builder().code(400).message("负责人不存在").build();
+        }
         Long parentId = toLong(body.get("parentId"));
         if (parentId != null) {
             Optional<TeamIssue> parent = issueRepository.findById(parentId);
@@ -174,10 +180,79 @@ public class IssueController {
         if (issue.isEmpty() || !projectId.equals(issue.get().projectId())) {
             return ApiResponse.<Map<String, Object>>builder().code(404).message("issue 不存在").build();
         }
-        return ApiResponse.success(Map.of(
-                "issue", issue.get(),
-                "properties", issueRepository.listProperties(issueId),
-                "events", issueRepository.listEvents(issueId)));
+        Map<String, Object> detail = new LinkedHashMap<>();
+        detail.put("issue", issue.get());
+        detail.put("properties", issueRepository.listProperties(issueId));
+        detail.put("events", issueRepository.listEvents(issueId));
+        // 最终轮 #10：当前登录的人在这个 issue 上能改什么、不能改的原因——页面上据此把下拉置灰并说明，而不是点了没反应
+        SecurityContext ctx = (SecurityContext) request.getAttribute(SecurityContext.ATTR_NAME);
+        Long userId = userIdOf(ctx);
+        boolean privileged = isLeadOrAdmin(request, projectId, ctx, userId);
+        boolean own = owns(issue.get(), ctx, userId);
+        Map<String, Object> permissions = new LinkedHashMap<>();
+        permissions.put("status", privileged || own);
+        permissions.put("priority", privileged);
+        permissions.put("assignee", privileged);
+        permissions.put("review", canReview(issue.get(), request, projectId, ctx, userId)
+                && "in_review".equals(issue.get().status()));
+        permissions.put("statusLockedReason", privileged || own ? "" : "仅自己负责的 issue 可流转状态（负责人/管理员不限）");
+        permissions.put("priorityLockedReason", privileged ? "" : "优先级仅负责人/管理员可改");
+        detail.put("permissions", permissions);
+        return ApiResponse.success(detail);
+    }
+
+    /**
+     * 评审（最终轮 #10，2026-12-20）：交付之后 issue 停在「待验收」，评审人要有明确的「通过 / 驳回」，
+     * 而不是自己去状态下拉里挑。通过 → 完成；驳回（必须写原因）→ 回到进行中，原因留在评论里。
+     * 谁能评：提单人、负责人（未指派时即提单人）、项目负责人、管理员。
+     */
+    @PostMapping("/{issueId}/review")
+    public ApiResponse<TeamIssue> review(HttpServletRequest request, @PathVariable String projectId,
+                                         @PathVariable Long issueId, @RequestBody Map<String, Object> body) {
+        ApiResponse<Void> gate = gate(request, projectId);
+        if (gate != null) {
+            return ApiResponse.<TeamIssue>builder().code(gate.getCode()).message(gate.getMessage()).build();
+        }
+        Optional<TeamIssue> found = issueRepository.findById(issueId);
+        if (found.isEmpty() || !projectId.equals(found.get().projectId())) {
+            return ApiResponse.<TeamIssue>builder().code(404).message("issue 不存在").build();
+        }
+        String action = str(body.get("action"));
+        if (!"approve".equals(action) && !"reject".equals(action)) {
+            return ApiResponse.<TeamIssue>builder().code(400).message("action 只允许 approve / reject").build();
+        }
+        String comment = str(body.get("comment"));
+        boolean approve = "approve".equals(action);
+        if (!approve && (comment == null || comment.isBlank())) {
+            return ApiResponse.<TeamIssue>builder().code(400).message("驳回请写明原因，处理的人才能照着改").build();
+        }
+        SecurityContext ctx = (SecurityContext) request.getAttribute(SecurityContext.ATTR_NAME);
+        Long userId = userIdOf(ctx);
+        TeamIssue issue = found.get();
+        if (!canReview(issue, request, projectId, ctx, userId)) {
+            return ApiResponse.<TeamIssue>builder().code(403).message("只有提单人、负责人或项目负责人可以评审").build();
+        }
+        if (!"in_review".equals(issue.status())) {
+            return ApiResponse.<TeamIssue>builder().code(409)
+                    .message("只有待验收的 issue 可以评审（当前状态：" + issue.status() + "）").build();
+        }
+        String author = ctx == null ? null : ctx.username();
+        // 副作用（时间线 / 依赖收齐 / 唤醒钩子）与手动流转走同一条路
+        if (!issueTransitionService.applyStatus(issueId, approve ? "done" : "in_progress", author, null)) {
+            return ApiResponse.<TeamIssue>builder().code(409).message("内容已被他人修改，请刷新后重试").build();
+        }
+        String note = comment == null || comment.isBlank()
+                ? (approve ? "评审通过" : "评审驳回")
+                : (approve ? "评审通过：" : "评审驳回：") + comment.trim();
+        issueRepository.addComment(issueId, author, note);
+        return ApiResponse.success(issueRepository.findById(issueId).orElse(issue));
+    }
+
+    /** 能不能评审：提单人、负责人（或未指派时的提单人）、项目负责人、管理员。 */
+    private boolean canReview(TeamIssue issue, HttpServletRequest request, String projectId, SecurityContext ctx,
+                              Long userId) {
+        return isLeadOrAdmin(request, projectId, ctx, userId) || owns(issue, ctx, userId)
+                || (ctx != null && ctx.username() != null && ctx.username().equals(issue.reporter()));
     }
 
     /** 常规编辑（标题/描述/优先级仅负责人或管理员可改优先级；revision 防覆盖）。 */
@@ -587,7 +662,16 @@ public class IssueController {
         runtimeGateService.onGateReply(issueId, text);
         // v7.0 M1.8：@提及 → 被提及者收件箱（本人提及自己除外；同一个人在同一条评论里只通知一次）
         notifyMentions(projectId, issueId, author, text, "评论", null);
-        return ApiResponse.success(comment);
+        // 最终轮 #8（2026-12-20）：@ 了智能体却没有规则会唤醒它 → 评论照发，但要让发的人当场知道「它不会动」，
+        // 并给出路（现在就交给智能体 / 添加唤醒规则）。以前页面上一声不吭，发的人以为智能体会处理
+        AgentRepository.Agent unarmed = wakeupService.unarmedMention(issueId, author, text);
+        if (unarmed == null) {
+            return ApiResponse.success(comment);
+        }
+        return ApiResponse.success(comment.withWakeupHint(Map.of(
+                "agentId", unarmed.id(),
+                "agentName", unarmed.name(),
+                "dispatchable", wakeupService.canDispatch(unarmed.id(), author, userId, ctx != null && ctx.isAdmin()))));
     }
 
     /** 「指派给我」：项目成员在没人负责的 issue 上把自己设为负责人；已被别人认领的返回 409。 */

@@ -39,6 +39,9 @@ public class HiSiPlatformWorker {
     private volatile Long platformRuntimeId;
     /** 本次进程是否已经收尾过「重启前留在运行中的任务」；只做一次，必须在本进程认领任何任务之前。 */
     private volatile boolean recovered;
+    /** tick 计数：每 {@link #RECONCILE_EVERY_TICKS} 轮做一次 issue 状态对账（5 秒一轮 → 约一分钟）。 */
+    private long ticks;
+    static final int RECONCILE_EVERY_TICKS = 12;
     private final ScheduledExecutorService scheduler =
             Executors.newSingleThreadScheduledExecutor(r -> {
                 Thread t = new Thread(r, "hisi-platform-worker");
@@ -75,6 +78,11 @@ public class HiSiPlatformWorker {
             if (!recovered) {
                 recovered = true;
                 recoverInterrupted(runtimeId);
+                reconcileIssueStatus();
+            }
+            // issue 状态对账每分钟一次：智能体转成「进行中」的 issue，运行不在了（外部上报失败、清扫器判失败）却没人退回的
+            if (++ticks % RECONCILE_EVERY_TICKS == 0) {
+                reconcileIssueStatus();
             }
             for (RuntimeRepository.TaskRow task : repository.listQueued()) {
                 if (task.agentId() == null) {
@@ -130,6 +138,17 @@ public class HiSiPlatformWorker {
 
     /** 重启收尾写进任务失败原因的话。 */
     static final String RESTART_INTERRUPTED = "平台重启，任务中断（可重试）";
+
+    private void reconcileIssueStatus() {
+        if (engine == null) {
+            return;
+        }
+        try {
+            engine.reconcileIssueStatus();
+        } catch (Exception e) {
+            log.warn("[HiSiRuntime] issue 状态对账异常: {}", e.getMessage());
+        }
+    }
 
     /** 这个智能体的任务归不归平台跑：执行位置留空，或选的就是平台内置运行时；选了别的运行时的不抢。 */
     static boolean runsHere(AgentRepository.Agent agent, long platformRuntimeId) {
