@@ -16,6 +16,7 @@ import jakarta.annotation.PreDestroy;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.context.annotation.DependsOn;
 import org.springframework.context.annotation.Lazy;
 import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
@@ -49,9 +50,12 @@ import java.util.stream.Collectors;
  */
 @Service
 @Slf4j
+@DependsOn("SQLiteSchemaInitializer")
 public class VectorGenerationService {
 
     private static final String TASK_TYPE = "VECTOR";
+    /** 上一个进程里没跑完的任务在启动时改成失败时写的原因。 */
+    static final String INTERRUPTED_MESSAGE = "应用重启，任务中断；已生成的描述和向量都留在图里，重新发起会从断点续传";
     private static final int MAX_METHOD_BODY_LENGTH = 2000;
     private static final String LOG_DIR = "logs/local-model";
     private static final String LOG_FILE = "vector-generation.log";
@@ -123,6 +127,27 @@ public class VectorGenerationService {
         // batchSize defaults to concurrency if not explicitly set
         fileLog("========== VectorGenerationService 初始化完成: concurrency={}, batchSize={}, 限流=令牌桶 ==========",
                 concurrency, getBatchSize());
+        recoverInterruptedTasks();
+    }
+
+    /**
+     * 启动恢复：向量任务由本进程的线程池在跑，重启后遗留的 RUNNING 任务已经没有人跑了。
+     * 状态页只看每个项目最新的一条，新任务一发起就顶掉；但顶栏「运行中」托盘是按状态取的，
+     * 不处理就会一直挂着上一个进程里没跑完的那条（2026-12-20 真机：托盘里挂着两天前启动的
+     * 「向量生成·运行中」，进度停在 900，中间后端重启过多次）。标 FAILED 并写明已完成的部分还在。
+     * 不自动重跑：和图谱队列一样，任务参数没有持久化；重新发起本身会从断点续传。
+     */
+    private void recoverInterruptedTasks() {
+        try {
+            List<GenerationTask> orphans = taskRepository.findRunningOrPending(TASK_TYPE);
+            for (GenerationTask orphan : orphans) {
+                taskRepository.updateFailed(orphan.getId(), INTERRUPTED_MESSAGE);
+                fileLog("[向量生成] 启动恢复：上一个进程里未完成的任务标 FAILED: id={}, projectPath={}",
+                        orphan.getId(), orphan.getProjectPath());
+            }
+        } catch (Exception e) {
+            log.error("[向量生成] 启动恢复失败", e);
+        }
     }
 
     private int getBatchSize() {

@@ -106,7 +106,7 @@ public class KgGenerationQueue {
      * 启动恢复：队列是内存态，重启后遗留的 PENDING/RUNNING KG 任务无人认领（消费线程已丢）。
      * 不处理会导致前端永远轮询不到终态。标 FAILED 让用户可重新触发。
      * 不自动重跑：excludePaths/buildMode 等任务参数未持久化，无法安全重放。
-     * VECTOR 孤儿任务不处理：新构建会插入新任务，findLatestByProjectPathAndType 取最新自然顶掉。
+     * VECTOR 孤儿任务不在这里处理：由 VectorGenerationService 启动时自己收（托盘按状态取，不收会一直挂着）。
      */
     private void recoverOrphanTasks() {
         try {
