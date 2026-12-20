@@ -92,6 +92,14 @@ class HiSiChainEngineTest {
                     type TEXT NOT NULL, content TEXT, output_truncated INTEGER DEFAULT 0, content_full TEXT,
                     created_at INTEGER DEFAULT (strftime('%s','now')), UNIQUE (task_id, seq))
                 """,
+                // 一轮运行结束（完成、或停在人工门）时链会按墙钟耗时记一行用量；任务创建到结束只要跨过秒边界就会真的落库，
+                // 这张表缺失时链在这一步抛异常、任务被判失败（2026-12-20 全量回归在机器忙时露出来：平时 0.4 秒跑完碰不到）
+                """
+                CREATE TABLE team_task_usage (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, task_id INTEGER NOT NULL, model TEXT,
+                    in_tokens INTEGER, out_tokens INTEGER, duration_ms INTEGER,
+                    created_at INTEGER DEFAULT (strftime('%s','now')))
+                """,
                 """
                 CREATE TABLE team_wakeup (
                     id INTEGER PRIMARY KEY AUTOINCREMENT, issue_id INTEGER NOT NULL, kind TEXT NOT NULL,
