@@ -60,6 +60,19 @@ class FlowToolManifestTest {
     }
 
     @Test
+    void guardLocksWriteFlowsToTheWorkdirAndOnlyDeniesPlatformDirsOnReadFlows() {
+        assertEquals(FlowToolManifest.Guard.WORKSPACE, FlowToolManifest.forFlow(FlowToolManifest.WORKBENCH_DEV).guard());
+        // 只读流的工作目录只是其中一个项目：不锁范围，只是不许碰平台自身的目录
+        for (String flow : List.of("arch-react", "log-analysis", "ram", "chat-read", "workbench-read",
+                FlowToolManifest.WORKBENCH_MA, "nonsense")) {
+            assertEquals(FlowToolManifest.Guard.DENY, FlowToolManifest.forFlow(flow).guard(), flow);
+        }
+        // 没有工具的流不需要护栏
+        assertEquals(FlowToolManifest.Guard.NONE, FlowToolManifest.forFlow(FlowToolManifest.ONE_SHOT).guard());
+        assertEquals(FlowToolManifest.Guard.NONE, FlowToolManifest.forFlow(FlowToolManifest.ONE_SHOT_THINKING).guard());
+    }
+
+    @Test
     void oneShotCallsGetNoToolsNoMcpAndThinkingOffByDefault() {
         FlowToolManifest manifest = FlowToolManifest.forFlow(FlowToolManifest.ONE_SHOT);
 

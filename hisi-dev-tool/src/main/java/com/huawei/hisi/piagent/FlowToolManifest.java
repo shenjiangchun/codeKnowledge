@@ -16,12 +16,28 @@ import java.util.Set;
  *   <li>写流（工作台 develop/tests/e2e）额外拿 {@code write/edit/bash}，且 pi 的
  *      工作目录被限定在 worktree 内；</li>
  *   <li>git（commit/push）永远不属于任何清单 —— 提交推送由后端执行；</li>
- *   <li>pi 的工具白名单只在启动时生效，会话内不可改，因此清单即权限边界。</li>
+ *   <li>pi 的工具白名单只在启动时生效，会话内不可改，因此清单即权限边界；</li>
+ *   <li>清单只管「有哪些工具」，不管「工具落在哪里」——文件类工具能读写哪些目录、bash 能指向哪里，
+ *       由工作区护栏（pi 扩展 {@code pi-ext/hisi-workspace-guard.js}，{@link Guard}）兜住：写流的文件类工具只能落在
+ *       工作目录里，所有流都不许碰平台自身的路径（{@code PiAgentInstaller.platformPaths()}）。</li>
  * </ul>
  */
 public final class FlowToolManifest {
 
     public enum Level { READ, WRITE, EXEC }
+
+    /**
+     * 工作区护栏的模式。2026-12-20 真机：修复流的开发智能体跑出工作区，去解包平台自己的 jar、翻平台目录
+     * （只读，没改东西）——工具清单拦不住这种：read / bash 本来就不限路径。
+     * <ul>
+     *   <li>{@link #WORKSPACE}：写流。工作目录是唯一许读写的范围（文件类工具落到工作目录之外一律拒绝），
+     *       bash 命令指向平台自身的目录时拒绝；</li>
+     *   <li>{@link #DENY}：只读流。它们的工作目录只是其中一个项目（通用对话的工作目录干脆就是后端的启动目录，
+     *       分析时会读多个项目），不设范围，只是文件类工具和 bash 都不许碰平台自身的目录；</li>
+     *   <li>{@link #NONE}：没有工具的流（一次性结构化调用），不需要护栏。</li>
+     * </ul>
+     */
+    public enum Guard { NONE, WORKSPACE, DENY }
 
     /**
      * pi 内置只读工具。codemode 是 QuickJS 沙箱脚本（无文件系统/网络/Node API），
@@ -84,6 +100,7 @@ public final class FlowToolManifest {
      * 有的网关模型不接受 {@code off}（「该模型始终思考」400/1210），只能降到 {@code low}。
      */
     private final String thinkingLevel;
+    private final Guard guard;
 
     private FlowToolManifest(String flow, List<String> builtin, List<String> mcpTools, Level maxLevel, boolean useMcp,
                              String thinkingLevel) {
@@ -95,6 +112,8 @@ public final class FlowToolManifest {
         for (String tool : mcpTools) {
             tools.add(MCP_PREFIX + tool);
         }
+        // 有文件类工具才需要护栏：写流锁到工作目录，只读流只是不许碰平台自身的目录
+        this.guard = builtin.isEmpty() ? Guard.NONE : maxLevel == Level.EXEC ? Guard.WORKSPACE : Guard.DENY;
     }
 
     /** 按流类型解析清单。未知流一律按纯只读处理（宁缺毋滥）。 */
@@ -147,6 +166,8 @@ public final class FlowToolManifest {
     public boolean hasThinkingLevel() { return thinkingLevel != null; }
     /** {@code --thinking} 的档位值（{@code off}/{@code low}/…），不传时为 {@code null}。 */
     public String thinkingLevel() { return thinkingLevel; }
+    /** 工作区护栏的模式；启动 pi 时据此带上 {@code --extension} 和两个环境变量（见 PiFlowClient）。 */
+    public Guard guard() { return guard; }
     public Set<String> tools() { return Set.copyOf(tools); }
 
     /** pi --tools 参数：全量白名单（含 mcp__ 前缀条目时 MCP 按白名单过滤）。 */

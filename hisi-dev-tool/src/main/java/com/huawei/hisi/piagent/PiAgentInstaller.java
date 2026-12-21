@@ -12,6 +12,7 @@ import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -28,7 +29,10 @@ import java.util.concurrent.TimeUnit;
  *   <li>{@code <agent-dir>/mcp.json}：进程内 MCP 服务端（Spring 原生，streamable HTTP，{@code /mcp}）的连接配置，
  *       工具由后端自己的 {@code @McpTool} 方法提供（35 个只读 + 5 个 act_* 接口写工具，每个流按清单取子集）；
  *       普通目录与 act 目录（{@code <agent-dir>-act}）各一份，后者多一个令牌请求头的环境变量引用；</li>
- *   <li>{@code <agent-dir>/settings.json}：pi 自带会话压缩的触发阈值与保留量（上下文管理的第二层）。</li>
+ *   <li>{@code <agent-dir>/settings.json}：pi 自带会话压缩的触发阈值与保留量（上下文管理的第二层）；</li>
+ *   <li>{@code <agent-dir>/extensions/hisi-workspace-guard.js}：工作区护栏（pi 扩展），每个带文件工具的流启动 pi 时
+ *       用 {@code --extension} 显式加载——文件类工具只能落在本次任务的工作目录里（写流）或不许碰平台自身的目录（只读流），
+ *       bash 命令指向平台自身的路径时拒绝；平台自身路径的清单见 {@link #platformPaths()}。</li>
  * </ul>
  */
 @Slf4j
@@ -259,6 +263,71 @@ public class PiAgentInstaller {
         writeMcpJson(dir);
         writeSettingsJson(dir, properties.getContext(), resolvedCapabilities, objectMapper);
         syncSkills(dir);
+        copyResource(new org.springframework.core.io.ClassPathResource("pi-ext/" + GUARD_EXTENSION_FILE, getClass().getClassLoader()),
+                guardExtensionIn(dir));
+    }
+
+    /** 工作区护栏扩展的文件名（classpath:pi-ext/ 下的同名资源）。 */
+    public static final String GUARD_EXTENSION_FILE = "hisi-workspace-guard.js";
+
+    /** 护栏扩展在某个配置目录里的位置。 */
+    static Path guardExtensionIn(Path dir) {
+        return dir.resolve("extensions").resolve(GUARD_EXTENSION_FILE);
+    }
+
+    /** 工作区护栏扩展在本实例配置目录里的位置；带文件工具的流启动 pi 时用 --extension 显式加载它。 */
+    public Path guardExtension() {
+        return agentDir == null ? null : guardExtensionIn(agentDir);
+    }
+
+    /**
+     * 平台自身的路径：agent 的文件类工具不许碰（只读流），bash 命令指向它们时拒绝（写流）。
+     * 平台主目录（{@code <user.home>/.hisi-devtool}：库、密钥、各实例的 pi 配置、工作台的 worktree）、
+     * pi 的安装目录与配置目录、程序包（跑 jar 时是 jar 文件本身，从 classes 目录起时是这个目录）、
+     * 启动目录里的本地配置（{@code .env.local} / {@code .env} / {@code config/}，本地密钥在这里）。
+     * 启动目录本身不整个算进来：项目常常就放在它下面，而里面要护的只有这几个文件。
+     * 落在别的平台路径里面的不再单列（{@code .hisi-devtool/pi-agent} 已被 {@code .hisi-devtool} 覆盖）。
+     */
+    public List<Path> platformPaths() {
+        return platformPaths(agentDir, installDir);
+    }
+
+    static List<Path> platformPaths(Path agentDir, Path installDir) {
+        java.util.LinkedHashSet<Path> candidates = new java.util.LinkedHashSet<>();
+        candidates.add(Path.of(System.getProperty("user.home", ""), ".hisi-devtool"));
+        Path launchDir = Path.of(System.getProperty("user.dir", "."));
+        for (String local : List.of(".env.local", ".env", "config")) {
+            candidates.add(launchDir.resolve(local));
+        }
+        Path codeSource = codeSourcePath();
+        if (codeSource != null) {
+            candidates.add(codeSource);
+        }
+        if (installDir != null) {
+            candidates.add(installDir);
+        }
+        if (agentDir != null) {
+            candidates.add(agentDir);
+        }
+        List<Path> all = candidates.stream().map(p -> p.toAbsolutePath().normalize()).toList();
+        List<Path> out = new ArrayList<>();
+        for (Path path : all) {
+            boolean covered = all.stream().anyMatch(other -> !other.equals(path) && path.startsWith(other));
+            if (!covered && !out.contains(path)) {
+                out.add(path);
+            }
+        }
+        return List.copyOf(out);
+    }
+
+    /** 程序包：跑 jar 时是 jar 文件本身，从 classes 目录起时就是这个目录；取不到返回 null。 */
+    private static Path codeSourcePath() {
+        try {
+            return Path.of(PiAgentInstaller.class.getProtectionDomain().getCodeSource().getLocation().toURI())
+                    .toAbsolutePath().normalize();
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     private void writeModelsJson(Path dir) throws Exception {

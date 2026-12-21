@@ -214,6 +214,15 @@ public class PiFlowClient {
         command.add("--model"); command.add(modelRef(manifest));
         command.add("--system-prompt"); command.add(systemPromptArg(sessionDir, systemPrompt));
         command.addAll(manifest.cliArgs());
+        if (manifest.guard() != FlowToolManifest.Guard.NONE) {
+            Path guard = installer.guardExtension();
+            if (guard == null || !Files.isRegularFile(guard)) {
+                // 护栏是安全边界：没有它，写流的智能体能读写机器上任何目录。宁可不跑
+                throw new IllegalStateException("工作区护栏扩展缺失（" + guard + "），拒绝执行带文件工具的流 " + flow);
+            }
+            command.add("--extension");
+            command.add(guard.toString());
+        }
         if (skillPaths != null) {
             for (Path skill : skillPaths) {
                 command.add("--skill");
@@ -230,6 +239,12 @@ public class PiFlowClient {
         // pi 按 HTTP_PROXY 选代理且不豁免回环：显式加 NO_PROXY，否则回环代理/MCP 连接会被本机代理劫持
         String noProxy = System.getenv("NO_PROXY");
         env.put("NO_PROXY", (noProxy == null || noProxy.isBlank() ? "" : noProxy + ",") + "127.0.0.1,localhost,::1");
+        if (manifest.guard() != FlowToolManifest.Guard.NONE) {
+            // 工作区护栏（hisi-workspace-guard.js）的开关：模式 + 平台自身路径的清单
+            env.put("HISI_GUARD_MODE", manifest.guard() == FlowToolManifest.Guard.WORKSPACE ? "workspace" : "deny");
+            env.put("HISI_PLATFORM_PATHS", installer.platformPaths().stream().map(Path::toString)
+                    .collect(java.util.stream.Collectors.joining(java.io.File.pathSeparator)));
+        }
 
         PiProcess pi = null;
         RunState state = new RunState(listener);
@@ -238,7 +253,10 @@ public class PiFlowClient {
         try {
             pi = new PiProcess(command, workdir, env, state::accept);
             live.add(pi);
-            log.info("[PiAgent] flow={} session={} workdir={} tools={}", flow, sessionId, workdir, manifest.tools().size());
+            log.info("[PiAgent] flow={} session={} workdir={} tools={} guard={}", flow, sessionId, workdir,
+                    manifest.tools().size(), manifest.guard());
+
+            verifyGuardLoaded(pi, flow, manifest);
 
             // prompt 的响应只表示「已受理」：success=false 或被扩展直接处理（没有起 run）时不能干等 agent_settled
             Map<String, Object> accepted = pi.prompt(userPrompt).get(5, TimeUnit.MINUTES);
@@ -295,6 +313,40 @@ public class PiFlowClient {
             }
         }
     }
+
+    /**
+     * 护栏是安全边界，而 pi 加载扩展失败时只在 stderr 记一条、照常运行。发 prompt 之前先问一句 get_commands：
+     * 护栏扩展会注册一个空命令 hisi-guard，命令列表里看不到它就说明没加载上，拒绝往下跑
+     * （抛出后由调用方结束进程；真机核实过 pi 启动后第一条命令就能看到它）。
+     */
+    private void verifyGuardLoaded(PiProcess pi, String flow, FlowToolManifest manifest) throws Exception {
+        if (manifest.guard() == FlowToolManifest.Guard.NONE) {
+            return;
+        }
+        Map<String, Object> response = pi.send("get_commands", Map.of()).get(1, TimeUnit.MINUTES);
+        if (!Boolean.TRUE.equals(response.get("success")) || !guardCommandListed(response)) {
+            throw new IllegalStateException("工作区护栏没有加载上（pi 的命令列表里没有 hisi-guard），拒绝执行 flow=" + flow);
+        }
+    }
+
+    /** get_commands 的响应里有没有护栏注册的命令。 */
+    static boolean guardCommandListed(Map<String, Object> response) {
+        if (!(response.get("data") instanceof Map<?, ?> data) || !(data.get("commands") instanceof List<?> commands)) {
+            return false;
+        }
+        for (Object command : commands) {
+            if (command instanceof Map<?, ?> entry && GUARD_COMMAND.equals(String.valueOf(entry.get("name")))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** 护栏扩展注册的空命令的名字（pi-ext/hisi-workspace-guard.js）；在这里出现即说明护栏已加载。 */
+    static final String GUARD_COMMAND = "hisi-guard";
+
+    /** 护栏每拦下一次调用，在 pi 的 stderr 上打一行以它开头的日志。 */
+    static final String GUARD_BLOCK_MARK = "[hisi-guard] blocked";
 
     static boolean isAssistant(Map<String, Object> event) {
         return event.get("message") instanceof Map<?, ?> message && "assistant".equals(String.valueOf(message.get("role")));

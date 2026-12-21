@@ -42,6 +42,8 @@ models/
 *.js
 !*.spec.js
 !*.test.js
+# pi 的工作区护栏扩展：随 jar 发布的源码，不是生成物
+!hisi-dev-tool/src/main/resources/pi-ext/*.js
 remote-repos/
 ai-sessions/
 **/application-local.yml

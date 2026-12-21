@@ -162,6 +162,10 @@ public class PiProcess {
                     continue;
                 }
                 // pi 正常运行时 stderr 也会有进度/警告输出：逐行 DEBUG，但留最近几行用于异常退出时定位
+                if (line.contains(PiFlowClient.GUARD_BLOCK_MARK)) {
+                    // 工作区护栏拦下的调用要看得见：它在 stderr 上只有这一行，模型那边收到的是「被拒绝」
+                    log.warn("[PiAgent] {}", line);
+                }
                 log.debug("[PiAgent:stderr] {}", line);
                 synchronized (lastStderr) {
                     lastStderr.addLast(line.length() > 300 ? line.substring(0, 300) + "…" : line);
