@@ -39,6 +39,7 @@ class HisiWorkspaceGuardTest {
     private Path worktree;
     private Path sibling;
     private Path project;
+    private Path skills;
 
     @BeforeAll
     static void nodeRequired() {
@@ -51,8 +52,12 @@ class HisiWorkspaceGuardTest {
         worktree = platform.resolve("worktrees").resolve("wt-1");
         sibling = platform.resolve("worktrees").resolve("wt-2");
         project = root.resolve("other-proj").resolve("java-spring-test");
+        skills = platform.resolve("pi-agent").resolve("skills");
         for (Path file : List.of(platform.resolve("secret.key"), platform.resolve("devtool.db"),
                 platform.resolve("pi-agent").resolve("auth.json"),
+                platform.resolve("pi-agent").resolve("models.json"),
+                skills.resolve("architecture-review").resolve("SKILL.md"),
+                skills.resolve("architecture-review").resolve("references").resolve("checklist.md"),
                 worktree.resolve("src").resolve("App.java"), worktree.resolve("src").resolve("main").resolve("java").resolve("X.java"),
                 sibling.resolve("x.txt"), project.resolve("A.java"))) {
             Files.createDirectories(file.getParent());
@@ -218,6 +223,60 @@ class HisiWorkspaceGuardTest {
         assertThat(results.get("commands").get(0).asText()).isEqualTo(PiFlowClient.GUARD_COMMAND);
     }
 
+    @Test
+    @DisplayName("技能目录两种模式下都能读（智能体靠 read 读 SKILL.md）：只读工具放行、往里写不许、bash cat 它放行；旁边的平台文件照拦")
+    void skillDirsStayReadableInBothModes() throws Exception {
+        layout();
+        String skill = skills.resolve("architecture-review").resolve("SKILL.md").toString();
+        String ref = skills.resolve("architecture-review").resolve("references").resolve("checklist.md").toString();
+        // 只读流：工作目录是别的项目，平台主目录整个是禁区——技能目录是唯一的例外
+        String cwd = project.toString();
+        List<ObjectNode> readOnly = List.of(
+                call("read", "path", skill, cwd),
+                call("read", "path", slash(skills.resolve("architecture-review")).toUpperCase() + "/REFERENCES/checklist.md", cwd),
+                call("ls", "path", skills.toString(), cwd),
+                call("grep", "path", skills.toString(), cwd),
+                call("read", "path", platform.resolve("pi-agent").resolve("models.json").toString(), cwd),
+                call("read", "path", platform.resolve("secret.key").toString(), cwd),
+                call("ls", "path", platform.resolve("pi-agent").toString(), cwd),
+                call("bash", "command", "cat " + slash(skills.resolve("architecture-review").resolve("SKILL.md")), cwd),
+                call("bash", "command", "cat ~/.hisi-devtool/pi-agent/skills/architecture-review/SKILL.md", cwd),
+                call("bash", "command", "cat ~/.hisi-devtool/pi-agent/models.json", cwd),
+                call("bash", "command", "ls ~/.hisi-devtool", cwd),
+                call("bash", "command", "ls -R ~/.hisi-devtool", cwd));
+        JsonNode denied = run("deny", List.of(platform), List.of(skills), readOnly);
+        assertThat(blocks(denied)).containsExactly(false, false, false, false, true, true, true, false, false, true, true, true);
+
+        // 写流：工作目录之外只有技能目录能读，写仍然不许
+        String wt = worktree.toString();
+        List<ObjectNode> write = List.of(
+                call("read", "path", skill, wt),
+                call("ls", "path", skills.toString(), wt),
+                call("write", "path", skills.resolve("architecture-review").resolve("notes.md").toString(), wt),
+                call("edit", "path", skill, wt),
+                call("read", "path", "../../pi-agent/models.json", wt),
+                call("bash", "command", "cat " + slash(skills.resolve("architecture-review").resolve("references").resolve("checklist.md")), wt),
+                call("bash", "command", "cat ../../pi-agent/models.json", wt));
+        JsonNode written = run("workspace", List.of(platform), List.of(skills), write);
+        assertThat(blocks(written)).containsExactly(false, false, true, true, true, false, true);
+        assertThat(reasons(written).get(2)).contains("不在本次任务的工作区内");
+    }
+
+    @Test
+    @DisplayName("盘符根目录不算平台路径：后端把它传进来时挡掉，项目自己照读（2026-12-21 真机：整个 C 盘被当成了平台目录）")
+    void aDriveRootIsNeverAPlatformPath() throws Exception {
+        layout();
+        String cwd = project.toString();
+        List<ObjectNode> calls = List.of(
+                call("ls", "path", project.toString(), cwd),
+                call("read", "path", "A.java", cwd),
+                call("read", "path", sibling.resolve("x.txt").toString(), cwd),
+                call("read", "path", "~/.hisi-devtool/secret.key", cwd));
+        JsonNode results = run("deny", List.of(project.getRoot(), platform), calls);
+
+        assertThat(blocks(results)).containsExactly(false, false, true, true);
+    }
+
     // ──────────────────────────── 驱动 ────────────────────────────
 
     /** 在工作目录里造一个指向外面（linkTarget）的链接：先试符号链接，Windows 上没权限就退到目录联接（mklink /J，不要权限）。 */
@@ -254,6 +313,10 @@ class HisiWorkspaceGuardTest {
 
     /** 跑测试驱动：返回 {commands, results}。 */
     private JsonNode run(String mode, List<Path> platformDirs, List<ObjectNode> calls) throws Exception {
+        return run(mode, platformDirs, List.of(), calls);
+    }
+
+    private JsonNode run(String mode, List<Path> platformDirs, List<Path> skillDirs, List<ObjectNode> calls) throws Exception {
         Path work = Files.createDirectories(root.resolve("harness"));
         Path extension = copy("pi-ext/hisi-workspace-guard.js", work.resolve("guard.mjs"));
         Path harness = copy("pi-ext/hisi-workspace-guard.harness.mjs", work.resolve("harness.mjs"));
@@ -273,6 +336,8 @@ class HisiWorkspaceGuardTest {
         pb.environment().put("HOME", home.toString());
         pb.environment().put("HISI_GUARD_MODE", mode);
         pb.environment().put("HISI_PLATFORM_PATHS", String.join(java.io.File.pathSeparator, joined));
+        pb.environment().put("HISI_SKILL_PATHS", String.join(java.io.File.pathSeparator,
+                skillDirs.stream().map(Path::toString).toList()));
         pb.redirectErrorStream(true);
         Process process = pb.start();
         String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);

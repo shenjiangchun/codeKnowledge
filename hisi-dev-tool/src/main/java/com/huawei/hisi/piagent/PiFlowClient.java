@@ -244,6 +244,12 @@ public class PiFlowClient {
             env.put("HISI_GUARD_MODE", manifest.guard() == FlowToolManifest.Guard.WORKSPACE ? "workspace" : "deny");
             env.put("HISI_PLATFORM_PATHS", installer.platformPaths().stream().map(Path::toString)
                     .collect(java.util.stream.Collectors.joining(java.io.File.pathSeparator)));
+            // 技能目录不算平台自身的文件：智能体用技能时要 read SKILL.md 和它带的文件
+            List<Path> kits = PiAgentInstaller.readableKits(skillPaths);
+            if (!kits.isEmpty()) {
+                env.put("HISI_SKILL_PATHS", kits.stream().map(Path::toString)
+                        .collect(java.util.stream.Collectors.joining(java.io.File.pathSeparator)));
+            }
         }
 
         PiProcess pi = null;

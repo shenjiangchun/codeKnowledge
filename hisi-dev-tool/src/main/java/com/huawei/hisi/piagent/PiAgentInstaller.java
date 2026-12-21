@@ -309,7 +309,10 @@ public class PiAgentInstaller {
         if (agentDir != null) {
             candidates.add(agentDir);
         }
-        List<Path> all = candidates.stream().map(p -> p.toAbsolutePath().normalize()).toList();
+        List<Path> all = candidates.stream().map(p -> p.toAbsolutePath().normalize())
+                // 只认本机文件系统上的路径，盘符根目录不算（「平台自身的路径」套不住一整个盘；见 codeSourcePath）
+                .filter(p -> p.getFileSystem() == java.nio.file.FileSystems.getDefault() && !p.equals(p.getRoot()))
+                .toList();
         List<Path> out = new ArrayList<>();
         for (Path path : all) {
             boolean covered = all.stream().anyMatch(other -> !other.equals(path) && path.startsWith(other));
@@ -320,14 +323,68 @@ public class PiAgentInstaller {
         return List.copyOf(out);
     }
 
-    /** 程序包：跑 jar 时是 jar 文件本身，从 classes 目录起时就是这个目录；取不到返回 null。 */
+    /**
+     * 智能体自己要读的目录（技能目录）：护栏对只读的文件类工具放开它们（见 pi-ext/hisi-workspace-guard.js）。
+     * 技能装在 {@code <配置目录>/skills/<名字>} 下时给整个 skills 目录（智能体会先 ls 它看有哪些）。落在别的里面的不再单列。
+     */
+    static List<Path> readableKits(List<Path> skillPaths) {
+        if (skillPaths == null || skillPaths.isEmpty()) {
+            return List.of();
+        }
+        List<Path> all = skillPaths.stream().filter(java.util.Objects::nonNull)
+                .map(PiAgentInstaller::kitRoot)
+                .map(p -> p.toAbsolutePath().normalize()).distinct().toList();
+        List<Path> out = new ArrayList<>();
+        for (Path path : all) {
+            boolean covered = all.stream().anyMatch(other -> !other.equals(path) && path.startsWith(other));
+            if (!covered && !out.contains(path)) {
+                out.add(path);
+            }
+        }
+        return List.copyOf(out);
+    }
+
+    private static Path kitRoot(Path skillPath) {
+        Path parent = skillPath.getParent();
+        return parent != null && parent.getFileName() != null && "skills".equals(parent.getFileName().toString()) ? parent : skillPath;
+    }
+
+    /** 程序包：跑 jar 时是 jar 文件本身，从 classes 目录起时就是这个目录；取不到、或取出来的不是本机文件系统上的路径，返回 null。 */
     private static Path codeSourcePath() {
         try {
-            return Path.of(PiAgentInstaller.class.getProtectionDomain().getCodeSource().getLocation().toURI())
-                    .toAbsolutePath().normalize();
+            Path file = localFilePath(
+                    PiAgentInstaller.class.getProtectionDomain().getCodeSource().getLocation().toURI());
+            return file == null ? null : file.toAbsolutePath().normalize();
         } catch (Exception e) {
             return null;
         }
+    }
+
+    /**
+     * 把代码来源还原成本机文件系统上的路径：{@code file:} 直接用；{@code jar:file:/…/x.jar!/…} 和 Spring Boot 可执行 jar 的
+     * {@code jar:nested:file:/…/x.jar/!BOOT-INF/classes/!/} 取外层的 jar 文件；别的形式返回 null。
+     * 不能直接 {@code Path.of(uri)}：2026-12-21 真机上，jar 包里的类来源被解析成了 zip 文件系统里的根目录「/」，
+     * 换成 Windows 路径就是盘符根 C:\——整个 C 盘被当成了「平台自身的目录」，需求分析的智能体连项目根目录都 ls 不了。
+     */
+    static Path localFilePath(java.net.URI location) {
+        if (location == null) {
+            return null;
+        }
+        String text = location.toString();
+        int bang = text.indexOf('!');
+        if (bang > 0) {
+            text = text.substring(0, bang);
+        }
+        for (String wrapper : List.of("jar:", "nested:")) {
+            if (text.startsWith(wrapper)) {
+                text = text.substring(wrapper.length());
+            }
+        }
+        java.net.URI uri = java.net.URI.create(text);
+        if (!"file".equalsIgnoreCase(uri.getScheme()) || uri.isOpaque()) {
+            return null;
+        }
+        return Path.of(uri);
     }
 
     private void writeModelsJson(Path dir) throws Exception {

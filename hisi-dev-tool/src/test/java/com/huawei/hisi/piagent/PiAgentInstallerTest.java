@@ -97,6 +97,39 @@ class PiAgentInstallerTest {
     }
 
     @Test
+    @DisplayName("跑 jar 时的代码来源：从 Spring Boot 可执行 jar 的 jar:nested:… 里取外层 jar 文件，不交给 Path.of(URI)")
+    void codeSourceOfANestedJarIsTheJarFile() {
+        // 2026-12-21 真机：Path.of(URI) 对这个地址给的是 zip 文件系统里的根目录，换成 Windows 路径就是盘符根 C:\——
+        // 整个 C 盘被当成了「平台自身的目录」，需求分析的智能体连项目根目录都 ls 不了
+        assertThat(PiAgentInstaller.localFilePath(java.net.URI.create(
+                "jar:nested:file:///C:/tmp/hisi_kb/ux_study/run/devTools-7.0.0.125438.jar/!BOOT-INF/classes/!/")))
+                .isEqualTo(Path.of("C:/tmp/hisi_kb/ux_study/run/devTools-7.0.0.125438.jar"));
+        assertThat(PiAgentInstaller.localFilePath(java.net.URI.create("jar:file:///C:/x/app.jar!/BOOT-INF/classes/")))
+                .isEqualTo(Path.of("C:/x/app.jar"));
+        assertThat(PiAgentInstaller.localFilePath(java.net.URI.create("file:///C:/x/classes/")))
+                .isEqualTo(Path.of("C:/x/classes"));
+        // 认不出是本机文件的不要（宁可少列一条平台路径，也不能列出一个把什么都套进去的）
+        assertThat(PiAgentInstaller.localFilePath(java.net.URI.create("jar:nested:/C:/x/app.jar/!x!/"))).isNull();
+        assertThat(PiAgentInstaller.localFilePath(null)).isNull();
+    }
+
+    @Test
+    @DisplayName("护栏放开的技能目录：装在 skills/<名字> 下的给整个 skills 目录，落在它里面的不再单列；没给技能时为空")
+    void readableKitsCollapseToTheSkillsRoot() {
+        Path agent = dir.resolve("agent");
+
+        List<Path> kits = PiAgentInstaller.readableKits(List.of(
+                agent.resolve("skills").resolve("architecture-review"),
+                agent.resolve("skills").resolve("java-fix-tdd"),
+                agent.resolve("skills").resolve("deep").resolve("kit"),
+                Path.of("D:/elsewhere/my-skill")));
+
+        assertThat(kits).containsExactlyInAnyOrder(agent.resolve("skills"), Path.of("D:/elsewhere/my-skill"));
+        assertThat(PiAgentInstaller.readableKits(List.of())).isEmpty();
+        assertThat(PiAgentInstaller.readableKits(null)).isEmpty();
+    }
+
+    @Test
     @DisplayName("护栏扩展随包发布：落在配置目录的 extensions/ 下，内容就是 pi-ext/ 里的那份")
     void guardExtensionShipsAsAClasspathResource() throws Exception {
         assertThat(PiAgentInstaller.guardExtensionIn(dir))
@@ -104,7 +137,8 @@ class PiAgentInstallerTest {
         try (var in = getClass().getClassLoader().getResourceAsStream("pi-ext/hisi-workspace-guard.js")) {
             assertThat(in).as("护栏扩展缺失时，带文件工具的流会因「护栏缺失」拒绝执行").isNotNull();
             String text = new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
-            assertThat(text).contains("tool_call").contains(PiFlowClient.GUARD_COMMAND).contains("HISI_PLATFORM_PATHS");
+            assertThat(text).contains("tool_call").contains(PiFlowClient.GUARD_COMMAND).contains("HISI_PLATFORM_PATHS")
+                    .contains("HISI_SKILL_PATHS");
         }
     }
 

@@ -5,10 +5,12 @@
  *   workspace 模式（写流：工作台开发、团队链开发）—— 工作目录是唯一许读写的范围，工作目录之外一律拒绝；
  *   deny 模式（只读分析流）—— 工作目录只是其中一个项目，不设范围，但不许碰平台自身的路径。
  * bash 两种模式都查：命令指向平台自身的路径时拒绝。
+ * 例外只有技能目录（HISI_SKILL_PATHS）：智能体用技能时要用 read 读 SKILL.md 和它带的文件，所以两种模式下技能目录都对
+ * 只读工具（read / ls / find / grep）开放；往里写、bash 里 cat 它，也算正常用法。
  *
  * 平台自身的路径（HISI_PLATFORM_PATHS，按 path.delimiter 分隔；多数是目录，程序包和 .env.local 是文件）里如果有工作目录
- * （工作台的 worktree 默认就建在 <用户目录>/.hisi-devtool/worktrees 下），不许碰的是它里面除「工作目录这一条链」以外的每一枝，
- * 链上各级目录本身不算，工作目录里面的东西是本次任务的。
+ * （工作台的 worktree 默认就建在 <用户目录>/.hisi-devtool/worktrees 下）或技能目录，不许碰的是它里面除「通到这两者的链」
+ * 以外的每一枝，链上各级目录本身不算，工作目录 / 技能目录里面的东西是允许的。盘符根目录不算平台路径（后端传错了也挡掉）。
  *
  * 做不到的事，说在前面：bash 是一个 shell，先 cd 到别处再用相对路径（cd ~ && cat .hisi-devtool/secret.key）、
  * 用变量拼路径、用短文件名（PROGRA~1），这里的文本比对拦不住。文件类工具的限制是硬的，bash 这一条只兜常见情形
@@ -24,6 +26,8 @@ import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const FILE_TOOLS = new Set(["read", "write", "edit", "ls", "find", "grep"]);
+/** 只读的文件类工具：写流里工作目录之外，只有技能目录对它们开放。 */
+const READ_FILE_TOOLS = new Set(["read", "ls", "find", "grep"]);
 const UNICODE_SPACES = /[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g;
 const WIN = process.platform === "win32";
 
@@ -103,54 +107,75 @@ function listDir(dir) {
     }
 }
 
-/** roots（平台自身的路径）里不许碰的子树，相对工作目录 cwd 来算。 */
-function forbiddenSubtrees(roots, cwd) {
-    const out = [];
+/**
+ * roots（平台自身的路径）里不许碰的子树（给 bash 的文本比对用），相对「要留出的路径」来算：工作目录 cwd，
+ * 和智能体自己的技能目录 kits（技能正文就是靠 read 工具读的，两种模式下都要能读）。留出的路径落在 root 里面时，
+ * 沿着 root → 它 这条链逐级看，每一级里除链上下一个目录以外的条目都不许碰；到了它自己这一级就停，它里面的东西是允许的。
+ * 链上的目录自己不列进来（文件类工具对它们的判断见 fileVerdict）：bash 命令里沿链往下写是正常用法，
+ * 提到链上目录本身算不算越界，由 bashVerdict 按「后面跟的是不是这条链」来判。
+ */
+function forbiddenSubtrees(roots, cwd, kits = []) {
+    const trees = [];
     for (const root of roots) {
-        if (!isWithin(root, cwd)) {
-            out.push(root);
+        // 只留最外层的留出路径（被别的留出路径套着的不再单算）
+        const kept = [];
+        for (const p of [cwd, ...kits]) {
+            if (isWithin(root, p) && !kept.some((k) => isWithin(k, p))) {
+                kept.push(p);
+            }
+        }
+        if (kept.length === 0) {
+            trees.push(root);
             continue;
         }
-        // 工作目录在 root 里面：沿着 root → cwd 这条链逐级看，每一级里除链上下一个目录以外的条目都不许碰；
-        // 到了工作目录自己这一级就停，它里面的东西是本次任务的
-        let dir = root;
-        const segs = path.relative(root, cwd).split(path.sep).filter(Boolean);
-        for (let i = 0; i < segs.length; i++) {
-            const next = key(segs[i]);
-            for (const child of listDir(dir) ?? []) {
-                if (key(child) !== next) {
-                    out.push(path.join(dir, child));
+        // pending：在某个留出路径的上层、还要进去看下一级的目录
+        let pending = [root];
+        while (pending.length > 0) {
+            const next = [];
+            for (const dir of pending) {
+                for (const child of listDir(dir) ?? []) {
+                    const target = path.join(dir, child);
+                    if (kept.some((k) => key(target) === key(k))) {
+                        continue;   // 留出的路径自己：里面的东西是允许的
+                    }
+                    if (kept.some((k) => isWithin(target, k))) {
+                        next.push(target);
+                    } else {
+                        trees.push(target);
+                    }
                 }
             }
-            dir = path.join(dir, segs[i]);
-        }
-        if (segs.length === 0) {
-            for (const child of listDir(dir) ?? []) {
-                out.push(path.join(dir, child));
-            }
+            pending = next;
         }
     }
-    return out;
+    return trees;
 }
 
-/** 一次文件类工具调用的结论：null = 放行；否则是拒绝的原因标签（outside / platform）。 */
-export function fileVerdict(target, cwd, mode, forbidden) {
+/**
+ * 一次文件类工具调用的结论：null = 放行；否则是拒绝的原因标签（outside / platform）。
+ * readOnly：只读的工具（read / ls / find / grep）。写流里工作目录之外只有技能目录（kits）能读，写仍然不许。
+ * deny 模式：目标（按真实路径算）落在平台自身的路径（roots）里、且不在留出的路径（工作目录 / 技能目录）里面才拒绝。
+ */
+export function fileVerdict(target, cwd, mode, roots, kits = [], readOnly = true) {
     const resolved = resolveIn(target, cwd);
     const real = realish(resolved);
+    const under = (parent) => isWithin(parent, resolved) && !(real && !isWithin(realish(parent) ?? parent, real));
+    const escapes = (parent) => real && !isWithin(realish(parent) ?? parent, real);
     if (mode === "workspace") {
-        if (!isWithin(cwd, resolved)) {
-            return "outside";
-        }
         // 工作目录里的符号链接指向外面：按真实路径算
-        return real && !isWithin(realish(cwd) ?? cwd, real) ? "outside" : null;
+        if (isWithin(cwd, resolved) && !escapes(cwd)) {
+            return null;
+        }
+        if (readOnly && kits.some((kit) => isWithin(kit, resolved) && !escapes(kit))) {
+            return null;
+        }
+        return "outside";
     }
-    for (const tree of forbidden) {
-        if (isWithin(tree, resolved)) {
-            return "platform";
-        }
-        if (real && isWithin(realish(tree) ?? tree, real)) {
-            return "platform";
-        }
+    const landsIn = (parent) => isWithin(parent, resolved) || (real && isWithin(realish(parent) ?? parent, real));
+    // 工作目录只有在平台路径里面时才算留出（工作目录是用户主目录这种「套着平台路径」的情况不算）
+    const kept = roots.some((root) => isWithin(root, cwd)) ? [cwd, ...kits] : [...kits];
+    if (roots.some(landsIn) && !kept.some(landsIn)) {
+        return "platform";
     }
     return null;
 }
@@ -180,8 +205,11 @@ function spellings(f) {
     return [...out];
 }
 
-/** 一条 bash 命令的结论：null = 放行；否则是它指向的那个不许碰的路径。 */
-export function bashVerdict(command, forbidden, roots = [], cwd = process.cwd()) {
+/**
+ * 一条 bash 命令的结论：null = 放行；否则是它指向的那个不许碰的路径。
+ * kits：智能体自己的技能目录（命令里 cat 技能正文是正常用法）。
+ */
+export function bashVerdict(command, forbidden, roots = [], cwd = process.cwd(), kits = []) {
     const lower = String(command ?? "").toLowerCase().replace(UNICODE_SPACES, " ");
     const slashed = lower.replace(/\\/g, "/");
     // 双引号里的路径常写成 c:\\Users\\…：连着的斜杠压成一个再比
@@ -197,13 +225,15 @@ export function bashVerdict(command, forbidden, roots = [], cwd = process.cwd())
             }
         }
     }
-    // 套着工作目录的那几级平台目录：命令里提到它，只能沿着「通到工作目录」的那一条往下写
+    // 套着留出路径（工作目录 / 技能目录）的那几级平台目录：命令里提到它，只能沿着「通到留出路径」的那几条往下写
     // （ls -R ~/.hisi-devtool 会把旁边那些枝整个列出来）
     for (const root of roots) {
-        if (!isWithin(root, cwd)) {
+        const chains = [cwd, ...kits].filter((p) => isWithin(root, p))
+                .map((p) => path.relative(root, p).split(path.sep).filter(Boolean).join("/").toLowerCase())
+                .filter((chain) => chain !== "");
+        if (chains.length === 0) {
             continue;
         }
-        const chain = path.relative(root, cwd).split(path.sep).filter(Boolean).join("/").toLowerCase();
         for (const spelling of spellings(root)) {
             if (spelling.includes("\\")) {
                 continue;
@@ -218,7 +248,7 @@ export function bashVerdict(command, forbidden, roots = [], cwd = process.cwd())
                 if (after !== "" && !after.startsWith("/")) {
                     continue;
                 }
-                if (chain !== "" && after.startsWith("/" + chain)) {
+                if (chains.some((chain) => after.startsWith("/" + chain))) {
                     continue;
                 }
                 return root;
@@ -283,6 +313,12 @@ export default function (pi) {
         return;
     }
     const roots = (process.env.HISI_PLATFORM_PATHS || "")
+        .split(path.delimiter).map((s) => s.trim()).filter(Boolean).map((p) => path.resolve(p))
+        // 盘符根目录不是「平台自身的路径」。2026-12-21 真机：后端跑在 jar 里时，代码来源被解析成了 zip 文件系统里的根「/」，
+        // 换成 Windows 路径就是 C:\——整个 C 盘成了平台目录，项目自己反而读不了。后端那边已经修了取法，这里再挡一道
+        .filter((p) => path.parse(p).root !== p);
+    // 智能体自己的技能目录：技能正文（SKILL.md 和它带的其他文件）是靠 read 工具读的，不算平台自身的文件
+    const kits = (process.env.HISI_SKILL_PATHS || "")
         .split(path.delimiter).map((s) => s.trim()).filter(Boolean).map((p) => path.resolve(p));
 
     pi.registerCommand("hisi-guard", {
@@ -297,9 +333,12 @@ export default function (pi) {
             if (typeof target !== "string" || target === "") {
                 return undefined;
             }
-            const verdict = fileVerdict(target, cwd, mode, mode === "deny" ? forbiddenSubtrees(roots, cwd) : []);
+            const verdict = fileVerdict(target, cwd, mode, roots, kits, READ_FILE_TOOLS.has(event.toolName));
             if (verdict) {
-                console.error(`[hisi-guard] blocked ${event.toolName} (${verdict}): ${target}`);
+                // 带上命中的那一枝：真机上排查误拦时要看它（2026-12-21 整个 C 盘被当成平台目录，就是这样查出来的）
+                const resolved = resolveIn(target, cwd);
+                const tree = mode === "deny" ? forbiddenSubtrees(roots, cwd, kits).find((t) => isWithin(t, resolved)) : null;
+                console.error(`[hisi-guard] blocked ${event.toolName} (${verdict}): ${target}` + (tree ? ` [under ${tree}]` : ""));
                 return {
                     block: true,
                     reason: verdict === "outside" ? REASON_FILE_OUTSIDE(event.toolName, target) : REASON_FILE_PLATFORM(event.toolName, target),
@@ -308,9 +347,9 @@ export default function (pi) {
             return undefined;
         }
         if (event.toolName === "bash") {
-            const hit = bashVerdict(event.input?.command, forbiddenSubtrees(roots, cwd), roots, cwd);
+            const hit = bashVerdict(event.input?.command, forbiddenSubtrees(roots, cwd, kits), roots, cwd, kits);
             if (hit) {
-                console.error(`[hisi-guard] blocked bash (platform dir)`);
+                console.error(`[hisi-guard] blocked bash (platform dir) [${hit}]`);
                 return { block: true, reason: REASON_BASH };
             }
         }
