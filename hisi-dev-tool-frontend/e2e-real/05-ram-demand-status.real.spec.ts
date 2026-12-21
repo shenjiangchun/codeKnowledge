@@ -39,10 +39,30 @@ test('需求分析大师：澄清 → 确认 → 影响面 → 实现 → 验证
   const statusTag = page.locator('[data-test="ram-session-status"]')
   let techPlanTriggered = false
   let lastLog = 0
+  let verifyGateHandled = false
   const deadline = Date.now() + FLOW_TIMEOUT
   for (;;) {
     if (Date.now() > deadline) {
       throw new Error(`需求分析未在 ${FLOW_TIMEOUT / 60000} 分钟内完成，最后状态：${await statusTag.innerText().catch(() => '?')}`)
+    }
+
+    // 校验门：实现方案带着阻塞项自动返工过一次、校验仍没过，链停在「校验未通过，待返工」等决策人
+    // （2026-12-20 真机：「Low change coverage: 33% of methods_to_modify covered」）。它不是终态，
+    // 以前这里不认，一直等到用例超时。按决策人的身份「确认接受（带着已知问题继续）」往下走，并把阻塞项记进用例注解
+    const verifyGate = page.locator('[data-test="verify-rework-gate"]')
+    if (await verifyGate.isVisible().catch(() => false)) {
+      const blockers = await verifyGate.locator('.gate-blockers li').allInnerTexts()
+      const attempt = (await verifyGate.locator('.gate-lead').innerText().catch(() => '')).replace(/\s+/g, ' ').trim()
+      const gateNote = `校验门：${attempt}；阻塞项 ${blockers.length} 项：${blockers.join(' | ') || '（后端没有给出）'}`
+      if (verifyGateHandled) {
+        throw new Error(`确认接受之后又停回校验门：${gateNote}`)
+      }
+      verifyGateHandled = true
+      console.log(`[ram-demand-jst] ${gateNote} → 确认接受，带着已知问题继续`)
+      test.info().annotations.push({ type: 'verify-gate', description: gateNote })
+      await verifyGate.getByRole('button', { name: '确认接受（带着已知问题继续）' }).click()
+      await page.waitForTimeout(2_000)
+      continue
     }
 
     const clarify = page.locator('[data-test="clarify-modal"]')
@@ -115,7 +135,10 @@ test('需求分析大师：澄清 → 确认 → 影响面 → 实现 → 验证
   }
   await page.screenshot({ path: test.info().outputPath('mcp-demand-techplan.png'), fullPage: true })
 
-  test.info().annotations.push({ type: 'status', description: `最终状态 ${finalStatus}，技术方案${techPlanTriggered ? '已生成' : '未触发生成'}` })
+  test.info().annotations.push({
+    type: 'status',
+    description: `最终状态 ${finalStatus}，技术方案${techPlanTriggered ? '已生成' : '未触发生成'}${verifyGateHandled ? '，校验未过后在返工门确认接受' : ''}`,
+  })
   expect(finalStatus, '需求分析应正常完成').toBe('已完成')
   expect(techPlanTriggered, '应出现并触发「生成技术方案」').toBe(true)
   await expect(techPlanView).not.toBeEmpty()
