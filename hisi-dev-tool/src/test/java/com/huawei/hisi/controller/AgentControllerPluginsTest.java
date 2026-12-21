@@ -45,7 +45,8 @@ class AgentControllerPluginsTest {
             jdbc.execute(ddl);
         }
         agentRepository = new AgentRepository(jdbc);
-        controller = new AgentController(agentRepository, new UserRepository(jdbc), new ObjectMapper());
+        controller = new AgentController(agentRepository, new UserRepository(jdbc), new ObjectMapper(),
+                new com.huawei.hisi.repository.RuntimeRepository(jdbc));
     }
 
     private MockHttpServletRequest request(String username, boolean admin) {

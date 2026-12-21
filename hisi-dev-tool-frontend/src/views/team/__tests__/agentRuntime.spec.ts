@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { PlatformCapabilities } from '@/api/team-ops'
-import { platformCapabilityCopy, runtimeCell } from '../agentRuntime'
+import { agentRemovedCopy, platformCapabilityCopy, runtimeCell } from '../agentRuntime'
 
 function cap(over: Partial<PlatformCapabilities> = {}): PlatformCapabilities {
   return {
@@ -50,5 +50,17 @@ describe('runtimeCell：列表里的执行位置', () => {
 
   it('绑了成员自己的运行时：显示运行时的名字', () => {
     expect(runtimeCell('3', '张磊的笔记本', cap())).toMatchObject({ text: '张磊的笔记本', note: '' })
+  })
+})
+
+describe('agentRemovedCopy：删除智能体之后的提示', () => {
+  it('它名下有排队中的任务：说出取消了几条', () => {
+    expect(agentRemovedCopy(3)).toBe('已删除，并取消了它名下 3 个排队中的任务')
+  })
+
+  it('没有排队中的任务（或后端没说）：只说已删除', () => {
+    expect(agentRemovedCopy(0)).toBe('已删除')
+    expect(agentRemovedCopy(undefined)).toBe('已删除')
+    expect(agentRemovedCopy(null)).toBe('已删除')
   })
 })

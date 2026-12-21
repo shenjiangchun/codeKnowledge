@@ -240,6 +240,29 @@ public class RuntimeRepository {
         jdbc.update("UPDATE team_task SET cancel_requested = 1 WHERE id = ?", taskId);
     }
 
+    /** 智能体已不存在、排队任务被自动取消时写进任务的原因（删除智能体时、启动兜底时都写它）。 */
+    public static final String ORPHAN_TASK_REASON = "智能体已删除，这个任务不会开始，已自动取消";
+
+    /** 这个智能体还在排队的任务直接取消（智能体被删除时调）：没有人会来认领它们了。返回取消的条数。 */
+    public int cancelQueuedOfAgent(Long agentId, String reason) {
+        return jdbc.update("""
+                UPDATE team_task SET status = 'cancelled', failure_reason = ?, updated_at = strftime('%s','now')
+                WHERE agent_id = ? AND status = 'queued'
+                """, reason, agentId);
+    }
+
+    /**
+     * 还在排队、但智能体已经不存在的任务直接取消（启动时兜底：智能体是在「删除时一并取消」上线之前删掉的）。
+     * 只动排队中的；已被认领或在跑的有人管，不碰。返回取消的条数。
+     */
+    public int cancelQueuedWhoseAgentIsMissing(String reason) {
+        return jdbc.update("""
+                UPDATE team_task SET status = 'cancelled', failure_reason = ?, updated_at = strftime('%s','now')
+                WHERE status = 'queued' AND agent_id IS NOT NULL
+                  AND NOT EXISTS (SELECT 1 FROM team_agent a WHERE a.id = team_task.agent_id)
+                """, reason);
+    }
+
     /** 租约到期重投：dispatched 且租约过期 → queued（清 runtime/时间戳）。 */
     public int redeliverExpiredLeases(long now) {
         return jdbc.update("""

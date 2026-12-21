@@ -57,7 +57,8 @@ export const agentApi = {
     return request.get(`/team/agents/${id}/plugins`)
   },
 
-  remove(id: number | string): Promise<void> {
+  /** 删除智能体。它名下排队中的任务由后端一并取消（没有人会来认领），响应里带取消的条数。 */
+  remove(id: number | string): Promise<{ cancelledTasks?: number }> {
     return request.delete(`/team/agents/${id}`)
   }
 }

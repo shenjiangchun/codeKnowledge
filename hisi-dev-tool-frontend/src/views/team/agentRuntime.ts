@@ -61,3 +61,12 @@ export function runtimeCell(
     : cap?.canDeliverCode === true ? (cap.simulated ? '模拟执行' : '可交付代码') : ''
   return { text: '平台内置', note, tag: copy.tag, title: [copy.deliverText, copy.capability].filter(Boolean).join('；') }
 }
+
+/**
+ * 删除智能体之后的提示（2026-12-21）：它名下排队中的任务由后端一并取消——没有人会来认领它们了。
+ * 以前只删智能体，任务一直挂着等人来点「取消」（研究环境里 3 条排了 4 天）。取消了几条要在这里说一声。
+ */
+export function agentRemovedCopy(cancelledTasks: number | null | undefined): string {
+  if (!cancelledTasks || cancelledTasks <= 0) return '已删除'
+  return `已删除，并取消了它名下 ${cancelledTasks} 个排队中的任务`
+}

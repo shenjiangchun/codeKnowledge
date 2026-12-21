@@ -140,7 +140,7 @@ import { useAuthStore } from '@/stores/auth'
 import { useTeamStore } from '@/stores/team'
 import { collapseSelect } from '@/utils/select'
 import { useCreateHandoff } from '@/composables/useShell'
-import { platformCapabilityCopy, runtimeCell } from '@/views/team/agentRuntime'
+import { agentRemovedCopy, platformCapabilityCopy, runtimeCell } from '@/views/team/agentRuntime'
 import TeamPageHeader from '@/components/team/TeamPageHeader.vue'
 
 /**
@@ -308,13 +308,14 @@ async function handleSave() {
 
 async function handleDelete(agent: AgentItem) {
   try {
-    await ElMessageBox.confirm(`删除 agent「${agent.name}」？`, '提示', { type: 'warning' })
+    await ElMessageBox.confirm(
+      `删除 agent「${agent.name}」？它名下还在排队的任务会一并取消（没有人会来认领它们了）。`, '提示', { type: 'warning' })
   } catch {
     return
   }
   try {
-    await agentApi.remove(agent.id)
-    ElMessage.success('已删除')
+    const removed = await agentApi.remove(agent.id)
+    ElMessage.success(agentRemovedCopy(removed?.cancelledTasks))
     await load()
   } catch (err: unknown) {
     ElMessage.error(err instanceof Error ? err.message : '删除失败')

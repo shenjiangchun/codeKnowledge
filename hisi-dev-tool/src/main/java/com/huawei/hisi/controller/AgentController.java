@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.huawei.hisi.config.SecurityContext;
 import com.huawei.hisi.model.ApiResponse;
 import com.huawei.hisi.repository.AgentRepository;
+import com.huawei.hisi.repository.RuntimeRepository;
 import com.huawei.hisi.repository.UserRepository;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.RequiredArgsConstructor;
@@ -27,6 +28,7 @@ public class AgentController {
     private final AgentRepository agentRepository;
     private final UserRepository userRepository;
     private final ObjectMapper objectMapper;
+    private final RuntimeRepository runtimeRepository;
 
     private String usernameOf(HttpServletRequest request) {
         SecurityContext ctx = (SecurityContext) request.getAttribute(SecurityContext.ATTR_NAME);
@@ -120,18 +122,26 @@ public class AgentController {
         return ApiResponse.success(agentRepository.findById(id).orElseThrow());
     }
 
+    /** 删除 agent：它名下还在排队的任务一并取消——没有人会来认领它们了。已被认领或在跑的不碰。返回取消的条数。 */
     @DeleteMapping("/{id}")
-    public ApiResponse<Void> delete(HttpServletRequest request, @PathVariable Long id) {
+    public ApiResponse<Map<String, Object>> delete(HttpServletRequest request, @PathVariable Long id) {
         String username = usernameOf(request);
         AgentRepository.Agent existing = agentRepository.findById(id).orElse(null);
         if (existing == null) {
-            return ApiResponse.<Void>builder().code(404).message("agent 不存在").build();
+            return ApiResponse.<Map<String, Object>>builder().code(404).message("agent 不存在").build();
         }
         if (!isAdmin(request) && !existing.owner().equals(username)) {
-            return ApiResponse.<Void>builder().code(403).message("仅 agent 所有者可删除").build();
+            return ApiResponse.<Map<String, Object>>builder().code(403).message("仅 agent 所有者可删除").build();
         }
         agentRepository.delete(id);
-        return ApiResponse.success(null);
+        // 2026-12-21：以前只删 agent，它名下排队中的任务一直挂着——研究环境里 3 条任务排了 4 天，
+        // 卡片上写着「智能体已不存在…可以取消」等人来点（docs/23 §8.6）。现在删除时直接取消，启动时再兜一次底
+        // （在这之前删掉智能体留下的，见 OrphanTaskJanitor）
+        int cancelledTasks = runtimeRepository.cancelQueuedOfAgent(id, RuntimeRepository.ORPHAN_TASK_REASON);
+        if (cancelledTasks > 0) {
+            log.info("[TeamAgent] agent {}（{}）已删除，名下排队中的任务取消 {} 条", id, existing.name(), cancelledTasks);
+        }
+        return ApiResponse.success(Map.of("cancelledTasks", cancelledTasks));
     }
 
     /** 插件绑定（v7.0 M5.5）：agent 所有者/管理员绑定插件名单（运行时按启用状态加载）。 */
