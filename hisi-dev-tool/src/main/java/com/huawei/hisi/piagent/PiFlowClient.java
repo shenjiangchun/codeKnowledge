@@ -470,8 +470,13 @@ public class PiFlowClient {
                 lastStopReason.set(stopReasonOf(event));
                 recordUsage(event);
                 // 模型调用出错（鉴权失败、限流…）时 pi 照常「结束」：把原因记下来，别让调用方只看到空结果
-                if (modelErrorOf(event) != null) {
-                    modelError.set(modelErrorOf(event));
+                String error = modelErrorOf(event);
+                if (error != null) {
+                    modelError.set(error);
+                } else {
+                    // 网关卡顿一类的中途出错，pi 会把出错的那条从上下文里拿掉自己重试；后面的助手消息正常收尾，
+                    // 说明已经翻篇，只认最后一条——否则整轮其实拿到了完整结论，日志和页面却还挂着那次出错（2026-12-21 真实栈）
+                    modelError.set(null);
                 }
             } else if ("tool_execution_start".equals(type) || "tool_execution_end".equals(type)) {
                 toolCalls.add(event);
