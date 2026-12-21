@@ -47,10 +47,14 @@ public class MultiQueryHybridSearchService {
                                           Integer limit, Integer graphDepth) {
         int effectiveLimit = limit != null ? limit : DEFAULT_LIMIT;
 
-        // 分词：如果 decomposer 不可用，直接单次搜索
+        // 原查询那一路不依赖分词结果，先发出去；分词（要调模型，几秒）和它并行
+        long decomposeStart = System.currentTimeMillis();
+        java.util.concurrent.Future<SearchResult> primarySearch = SearchChannelPool.submit(() ->
+                hybridSearchService.hybridSearch(query, projectPath, projectPaths, language, effectiveLimit, 0));
         List<SubQuery> subQueries = decomposeQuery(query);
         if (subQueries.size() <= 1) {
             log.debug("Single query path (decomposer unavailable or single sub-query): {}", query);
+            primarySearch.cancel(true);
             SearchResult result = hybridSearchService.hybridSearch(
                     query, projectPath, projectPaths, language, effectiveLimit, graphDepth);
             result.setSubQueries(List.of(query));
@@ -67,21 +71,32 @@ public class MultiQueryHybridSearchService {
         // 展开低置信度双通道冗余
         channels.addAll(expandDualChannels(subQueries));
 
-        // 多路召回：每个子查询只做纯向量+关键词检索（graphDepth=0），不做图扩展
+        // 多路召回：每个子查询只做纯向量+关键词检索（graphDepth=0），不做图扩展。
+        // 2026-12-21：几路并行发出去（以前是串行，9 路要 6 秒），哪一路失败照旧跳过；融合仍按通道原来的顺序。
+        // 同一条检索词只发一次：低置信度子查询的专用通道和 GENERAL 兜底通道发的是同一个请求、拿回同一份结果，
+        // 以前串行发两遍，融合时两路各算各的权重——现在两路共用这一份，权重照旧各算各的
         long totalStart = System.currentTimeMillis();
+        Map<String, java.util.concurrent.Future<SearchResult>> byQuery = new LinkedHashMap<>();
+        byQuery.put(query, primarySearch);
+        for (Channel channel : channels.subList(1, channels.size())) {
+            byQuery.computeIfAbsent(channel.subQuery().query(), q -> SearchChannelPool.submit(() ->
+                    hybridSearchService.hybridSearch(q, projectPath, projectPaths, language, effectiveLimit, 0)));
+        }
         List<SearchResult> allResults = new ArrayList<>();
         List<Channel> effectiveChannels = new ArrayList<>();
-
         for (Channel channel : channels) {
             try {
-                SearchResult sr = hybridSearchService.hybridSearch(
-                        channel.subQuery().query(), projectPath, projectPaths, language, effectiveLimit, 0);
-                allResults.add(sr);
+                allResults.add(byQuery.get(channel.subQuery().query()).get());
                 effectiveChannels.add(channel);
-            } catch (Exception e) {
-                log.warn("Sub-query '{}' failed: {}", channel.subQuery().query(), e.getMessage());
+            } catch (java.util.concurrent.ExecutionException e) {
+                log.warn("Sub-query '{}' failed: {}", channel.subQuery().query(),
+                        e.getCause() != null ? e.getCause().getMessage() : e.getMessage());
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                log.warn("Sub-query '{}' interrupted", channel.subQuery().query());
             }
         }
+        long recallCostMs = System.currentTimeMillis() - totalStart;
 
         if (allResults.isEmpty()) {
             log.warn("All sub-queries failed, falling back to single query");
@@ -236,13 +251,13 @@ public class MultiQueryHybridSearchService {
                 .collect(Collectors.toList());
 
         log.info("[Intent-Aware-RRF] original query + {} sub-queries ({} fallback channels) → {} unique nodes, "
-                        + "{} expanded-only, top-3 scores: {}, cost={}ms",
+                + "{} expanded-only, top-3 scores: {}, decompose={}ms, recall={}ms, total={}ms",
                 subQueries.size(), channels.stream().filter(Channel::fallback).count(), fusedResults.size(),
                 fusedItems.stream().filter(i -> Boolean.TRUE.equals(i.getExpandedOnly())).count(),
                 sorted.stream().limit(3)
                         .map(e -> String.format("%.4f", e.getValue()))
                         .collect(Collectors.joining(", ")),
-                totalCostMs);
+                totalStart - decomposeStart, recallCostMs, totalCostMs);
 
         return SearchResult.builder()
                 .query(query)

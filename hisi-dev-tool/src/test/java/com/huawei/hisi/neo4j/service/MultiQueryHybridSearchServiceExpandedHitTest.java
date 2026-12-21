@@ -20,7 +20,6 @@ import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -123,12 +122,13 @@ class MultiQueryHybridSearchServiceExpandedHitTest {
 
         when(hybridSearchService.hybridSearch(eq("同步订单到网关，失败可取消"), any(), any(), any(), any(), eq(0)))
                 .thenReturn(result("n-original", "n-other"));
-        AtomicInteger gatewayCalls = new AtomicInteger();
-        when(hybridSearchService.hybridSearch(eq("同步订单到网关"), any(), any(), any(), any(), eq(0))).thenAnswer(inv -> {
-            // 同一条查询串发两次：第 1 次是专用通道，第 2 次是兜底通道；兜底通道多放进一个结果
-            boolean dedicated = gatewayCalls.getAndIncrement() == 0;
-            return dedicated ? result("n-original") : result("n-fallback", "n-original");
-        });
+        // 专用通道和 GENERAL 兜底通道发的是同一个请求、拿回同一份结果（2026-12-21 起只发一次）；
+        // 两路的差别在后面的必选词过滤：专用通道（HTTP 意图）只留匹配必选词的，兜底通道不过滤
+        when(hybridSearchService.hybridSearch(eq("同步订单到网关"), any(), any(), any(), any(), eq(0)))
+                .thenReturn(result("n-fallback", "n-original"));
+        when(hybridSearchService.extractCoreNouns("同步订单到网关")).thenReturn(List.of("sync"));
+        when(hybridSearchService.matchesAnyRequiredWord(any(), eq(List.of("sync")))).thenAnswer(inv ->
+                "n-original".equals(((MethodNode) inv.getArgument(0)).getNodeId()));
         when(hybridSearchService.hybridSearch(eq("取消订单"), any(), any(), any(), any(), eq(0)))
                 .thenReturn(result("n-other"));
 

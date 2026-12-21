@@ -50,11 +50,34 @@ public class FrontendNodeSearchService {
         List<Double> embedding = toEmbeddingList(embeddingService.generateEmbedding(query));
         int topK = limit * TOPK_MULTIPLIER;
 
+        // 三类节点的向量检索互不依赖，并行发出去（2026-12-21）；合并仍按组件、路由、接口客户端原来的顺序
+        java.util.concurrent.Future<List<SearchResultItem>> components =
+                SearchChannelPool.submit(() -> searchComponents(projectPaths, embedding, topK));
+        java.util.concurrent.Future<List<SearchResultItem>> routes =
+                SearchChannelPool.submit(() -> searchRoutes(projectPaths, embedding, topK));
+        java.util.concurrent.Future<List<SearchResultItem>> apiClients =
+                SearchChannelPool.submit(() -> searchApiClients(projectPaths, embedding, topK));
+
         List<SearchResultItem> items = new ArrayList<>();
-        items.addAll(searchComponents(projectPaths, embedding, topK));
-        items.addAll(searchRoutes(projectPaths, embedding, topK));
-        items.addAll(searchApiClients(projectPaths, embedding, topK));
+        items.addAll(join(components));
+        items.addAll(join(routes));
+        items.addAll(join(apiClients));
         return items;
+    }
+
+    /** 取一路并行检索的结果：被中断或出了别的错按「没有命中」算（检索自己的失败在它里面已经这样处理了）。 */
+    private static List<SearchResultItem> join(java.util.concurrent.Future<List<SearchResultItem>> future) {
+        try {
+            List<SearchResultItem> result = future.get();
+            return result != null ? result : List.of();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return List.of();
+        } catch (Exception e) {
+            log.debug("[FrontendNodeSearch] 一路检索失败: {}",
+                    e.getCause() != null ? e.getCause().getMessage() : e.getMessage());
+            return List.of();
+        }
     }
 
     private List<SearchResultItem> searchComponents(List<String> projectPaths, List<Double> embedding, int topK) {

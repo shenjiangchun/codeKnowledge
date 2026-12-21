@@ -552,35 +552,29 @@ public class HybridSearchService {
 
         log.debug("[MULTI-VECTOR] token routes: {}", tokenRoutes);
 
-        // 2. 各分词按路由走对应向量检索
+        // 2. 各分词按路由走对应向量检索。每一路 = 一次向量接口调用 + 一次索引查询，互不依赖：
+        //    2026-12-21 起并行发出去（以前串行，4 个分词要 1 秒），结果仍按分词原来的顺序收
         Map<String, List<MethodWithScore>> tokenResults = new HashMap<>();
-
+        List<java.util.concurrent.Future<List<MethodWithScore>>> futures = new ArrayList<>(tokenRoutes.size());
         for (TokenRouter.TokenRoute tr : tokenRoutes) {
-            float[] embedding = getOrGenerateEmbedding(tr.token());
-            List<Double> embeddingList = toEmbeddingList(embedding);
-
+            futures.add(SearchChannelPool.submit(() -> searchTokenRoute(tr, projectPaths, limit)));
+        }
+        for (int i = 0; i < tokenRoutes.size(); i++) {
+            TokenRouter.TokenRoute tr = tokenRoutes.get(i);
             List<MethodWithScore> hits;
-            double weight;
-            if (tr.route() == TokenRouter.RouteType.DESCRIPTION) {
-                hits = methodNodeRepository.findByDescriptionVectorIndexWithScoreByProjectPaths(
-                        projectPaths, embeddingList, SIMILARITY_THRESHOLD, limit * VECTOR_INDEX_TOPK_MULTIPLIER);
-                weight = 1.0;
-            } else {
-                hits = methodNodeRepository.findByCodeVectorIndexWithScoreByProjectPaths(
-                        projectPaths, embeddingList, SIMILARITY_THRESHOLD, limit * VECTOR_INDEX_TOPK_MULTIPLIER);
-                weight = 0.7; // 代码向量权重调低
+            try {
+                hits = futures.get(i).get();
+            } catch (java.util.concurrent.ExecutionException e) {
+                // 和串行时一样往外抛：向量服务不可用是 SearchException，其余由调用方按「检索失败」兜住
+                Throwable cause = e.getCause() != null ? e.getCause() : e;
+                if (cause instanceof RuntimeException runtime) {
+                    throw runtime;
+                }
+                throw new IllegalStateException(cause);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException("分词向量检索被中断", e);
             }
-
-            // 应用权重
-            hits = hits.stream()
-                .map(h -> new MethodWithScore(
-                    h.nodeId(), h.className(), h.methodName(), h.signature(),
-                    h.filePath(), h.startLine(), h.endLine(), h.complexity(),
-                    h.thrownExceptions(), h.caughtExceptions(), h.methodBody(),
-                    h.projectPath(), h.serviceName(), h.comment(), h.description(),
-                    h.score() != null ? h.score() * weight : null))
-                .collect(Collectors.toList());
-
             tokenResults.put(tr.token(), hits);
             log.debug("[MULTI-VECTOR] token '{}' route={} hits={}", tr.token(), tr.route(), hits.size());
         }
@@ -628,6 +622,37 @@ public class HybridSearchService {
                 finalScores.isEmpty() ? 0 : finalScores.values().iterator().next());
 
         return new VectorSearchResult<>(sorted, finalScores);
+    }
+
+    /**
+     * 一个分词按路由走一路向量检索（描述向量权重 1.0，代码向量权重调低到 0.7），结果已应用权重。
+     */
+    private List<MethodWithScore> searchTokenRoute(TokenRouter.TokenRoute tr, List<String> projectPaths, int limit) {
+        float[] embedding = getOrGenerateEmbedding(tr.token());
+        List<Double> embeddingList = toEmbeddingList(embedding);
+
+        List<MethodWithScore> hits;
+        double weight;
+        if (tr.route() == TokenRouter.RouteType.DESCRIPTION) {
+            hits = methodNodeRepository.findByDescriptionVectorIndexWithScoreByProjectPaths(
+                    projectPaths, embeddingList, SIMILARITY_THRESHOLD, limit * VECTOR_INDEX_TOPK_MULTIPLIER);
+            weight = 1.0;
+        } else {
+            hits = methodNodeRepository.findByCodeVectorIndexWithScoreByProjectPaths(
+                    projectPaths, embeddingList, SIMILARITY_THRESHOLD, limit * VECTOR_INDEX_TOPK_MULTIPLIER);
+            weight = 0.7; // 代码向量权重调低
+        }
+
+        // 应用权重
+        double w = weight;
+        return hits.stream()
+                .map(h -> new MethodWithScore(
+                    h.nodeId(), h.className(), h.methodName(), h.signature(),
+                    h.filePath(), h.startLine(), h.endLine(), h.complexity(),
+                    h.thrownExceptions(), h.caughtExceptions(), h.methodBody(),
+                    h.projectPath(), h.serviceName(), h.comment(), h.description(),
+                    h.score() != null ? h.score() * w : null))
+                .collect(Collectors.toList());
     }
 
     /**
@@ -1407,22 +1432,38 @@ public class HybridSearchService {
 
         Set<MethodNode> expandedNodes = new LinkedHashSet<>(seeds);
 
+        // 每个种子的上游、下游两次遍历互不依赖，并行发出去（2026-12-21）；合并仍按种子原来的顺序：
+        // 上游没查成的种子不再看下游，和串行时一致
+        List<java.util.concurrent.Future<List<MethodNode>>> callersFutures = new ArrayList<>(seeds.size());
+        List<java.util.concurrent.Future<List<MethodNode>>> calleesFutures = new ArrayList<>(seeds.size());
         for (MethodNode seed : seeds) {
             if (seed.getNodeId() == null) {
+                callersFutures.add(null);
+                calleesFutures.add(null);
                 continue;
             }
-
+            callersFutures.add(SearchChannelPool.submit(() ->
+                    methodNodeRepository.findCallersUpToDepth(seed.getNodeId(), depth)));
+            calleesFutures.add(SearchChannelPool.submit(() ->
+                    methodNodeRepository.findCalleesUpToDepth(seed.getNodeId(), depth)));
+        }
+        for (int i = 0; i < seeds.size(); i++) {
+            java.util.concurrent.Future<List<MethodNode>> callersFuture = callersFutures.get(i);
+            if (callersFuture == null) {
+                continue;
+            }
+            String seedId = seeds.get(i).getNodeId();
             try {
-                List<MethodNode> callers = methodNodeRepository
-                        .findCallersUpToDepth(seed.getNodeId(), depth);
-                expandedNodes.addAll(callers);
-
-                List<MethodNode> callees = methodNodeRepository
-                        .findCalleesUpToDepth(seed.getNodeId(), depth);
-                expandedNodes.addAll(callees);
-
+                // 上游先并入：下游查不成时上游照样留着；上游查不成就不看下游——都和串行时一致
+                expandedNodes.addAll(callersFuture.get());
+                expandedNodes.addAll(calleesFutures.get(i).get());
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                log.warn("图遍历扩展被中断，节点ID: {}", seedId);
+                break;
             } catch (Exception e) {
-                log.warn("图遍历扩展失败，节点ID: {}, 错误: {}", seed.getNodeId(), e.getMessage());
+                log.warn("图遍历扩展失败，节点ID: {}, 错误: {}", seedId,
+                        e.getCause() != null ? e.getCause().getMessage() : e.getMessage());
             }
         }
 
@@ -1491,18 +1532,23 @@ public class HybridSearchService {
             return Collections.emptyList();
         }
 
-        // 1. 批量获取调用者摘要
-        Map<String, List<SearchResultItem.CallerSummary>> callersMap = batchGetCallerSummaries(nodeIds);
-
-        // 2. 批量获取被调用者摘要
-        Map<String, List<SearchResultItem.CalleeSummary>> calleesMap = batchGetCalleeSummaries(nodeIds);
-
+        // 四个批量查询互不依赖，并行发出去（2026-12-21；以前串行）；哪一个失败了照旧按「没有这类上下文」算
+        java.util.concurrent.Future<Map<String, List<SearchResultItem.CallerSummary>>> callers =
+                SearchChannelPool.submit(() -> batchGetCallerSummaries(nodeIds));
+        java.util.concurrent.Future<Map<String, List<SearchResultItem.CalleeSummary>>> callees =
+                SearchChannelPool.submit(() -> batchGetCalleeSummaries(nodeIds));
         // 3. 批量获取入口点摘要
         String firstPath = projectPaths.isEmpty() ? "" : projectPaths.get(0);
-        Map<String, List<SearchResultItem.EntryPointSummary>> entryPointsMap = batchGetEntryPointSummaries(firstPath, nodeIds);
-
+        java.util.concurrent.Future<Map<String, List<SearchResultItem.EntryPointSummary>>> entryPoints =
+                SearchChannelPool.submit(() -> batchGetEntryPointSummaries(firstPath, nodeIds));
         // 4. 批量获取SQL摘要
-        Map<String, List<SearchResultItem.SqlSummary>> sqlNodesMap = batchGetSqlSummaries(nodeIds);
+        java.util.concurrent.Future<Map<String, List<SearchResultItem.SqlSummary>>> sqlNodes =
+                SearchChannelPool.submit(() -> batchGetSqlSummaries(nodeIds));
+
+        Map<String, List<SearchResultItem.CallerSummary>> callersMap = joinMap(callers);
+        Map<String, List<SearchResultItem.CalleeSummary>> calleesMap = joinMap(callees);
+        Map<String, List<SearchResultItem.EntryPointSummary>> entryPointsMap = joinMap(entryPoints);
+        Map<String, List<SearchResultItem.SqlSummary>> sqlNodesMap = joinMap(sqlNodes);
 
         // 5. 组装结果
         List<SearchResultItem> items = new ArrayList<>();
@@ -1529,6 +1575,20 @@ public class HybridSearchService {
             items.add(item);
         }
         return items;
+    }
+
+    /** 取一个并行批量查询的结果：被中断或出了别的错都按「没有这类上下文」算（查询自己的失败在它里面已经这样处理了）。 */
+    private static <K, V> Map<K, V> joinMap(java.util.concurrent.Future<Map<K, V>> future) {
+        try {
+            Map<K, V> result = future.get();
+            return result != null ? result : Collections.emptyMap();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return Collections.emptyMap();
+        } catch (Exception e) {
+            log.debug("批量上下文查询失败: {}", e.getCause() != null ? e.getCause().getMessage() : e.getMessage());
+            return Collections.emptyMap();
+        }
     }
 
     /**

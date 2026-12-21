@@ -162,6 +162,13 @@ public class VectorSearchController {
             int limit = request.getLimit() != null && request.getLimit() > 0 ? request.getLimit() : 10;
             int fetchLimit = includeTests ? limit : Math.min(limit * 2, 200);
 
+            // 前端节点语义检索和后端的多路召回互不依赖：一起发出去（2026-12-21；以前排在后面串行跑）
+            java.util.concurrent.Future<List<SearchResultItem>> frontendSearch = java.util.concurrent.CompletableFuture.completedFuture(List.of());
+            if (expandedPaths != null && !expandedPaths.isEmpty()) {
+                frontendSearch = com.huawei.hisi.neo4j.service.SearchChannelPool.submit(() -> frontendNodeSearchService.search(
+                        request.getQuery(), expandedPaths, request.getLimit() != null ? request.getLimit() : 10));
+            }
+
             SearchResult result = multiQueryHybridSearchService.multiQuerySearch(
                     request.getQuery(),
                     normalizedProjectPath,
@@ -169,7 +176,7 @@ public class VectorSearchController {
                     request.getLanguage(),
                     fetchLimit,
                     request.getGraphDepth()
-            );
+                );
             if (result == null) {
                 // 服务层没给出结果（异常被它自己吞了）：按「没有命中」返回，不让页面拿到 500
                 result = SearchResult.builder().query(request.getQuery()).results(List.of()).items(List.of())
@@ -178,10 +185,17 @@ public class VectorSearchController {
             result = withoutTestMethods(result, includeTests, limit);
 
             // 前端节点语义检索：合并前端节点命中（nodeType 区分）
-            List<SearchResultItem> frontendItems = frontendNodeSearchService.search(
-                    request.getQuery(),
-                    expandedPaths,
-                    request.getLimit() != null ? request.getLimit() : 10);
+            List<SearchResultItem> frontendItems;
+            try {
+                frontendItems = frontendSearch.get();
+            } catch (java.util.concurrent.ExecutionException e) {
+                // 和以前一样：前端检索自己抛出来的错照旧往外抛，由下面的分支转成错误响应
+                Throwable cause = e.getCause() != null ? e.getCause() : e;
+                if (cause instanceof RuntimeException runtime) {
+                    throw runtime;
+                }
+                throw new IllegalStateException(cause);
+            }
             if (!frontendItems.isEmpty()) {
                 List<SearchResultItem> merged = new ArrayList<>(result.getItems());
                 merged.addAll(frontendItems);
