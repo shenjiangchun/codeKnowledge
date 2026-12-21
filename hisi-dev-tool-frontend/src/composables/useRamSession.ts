@@ -466,12 +466,20 @@ export function useRamSession(): UseRamSessionReturn {
 
         // Derive clarify/hitl status from historical events
         // Process in reverse to find the latest state
+        // 只认还没回答的请求：倒着扫先碰到回答（CLARIFY_RES / HITL_RES），它前面那条请求就是处理过的，不再挂着。
+        // RAM 的收尾事件不落库（流上临场补发），校验门「确认接受」之后点「生成技术方案」会重进会话，
+        // 不这样的话会扫回那条已经答过的 HITL_REQ，「校验未通过，需要返工」在技术方案生成时再弹一次（2026-12-21 真实栈）
+        let clarifyAnswered = false
+        let hitlAnswered = false
         for (let i = allEvents.length - 1; i >= 0; i--) {
           const ev = allEvents[i]
           if (!ev || typeof ev.type !== 'string') continue
           const payload = (ev.payload ?? {}) as Record<string, unknown>
 
-          if ((ev.type === 'CLARIFY_REQUIRED' || ev.type === 'CLARIFY_REQ') && !clarifyQuestions.value) {
+          if (ev.type === 'CLARIFY_RES') clarifyAnswered = true
+          if (ev.type === 'HITL_RES') hitlAnswered = true
+
+          if ((ev.type === 'CLARIFY_REQUIRED' || ev.type === 'CLARIFY_REQ') && !clarifyQuestions.value && !clarifyAnswered) {
             const questions = Array.isArray(payload['questions'])
               ? (payload['questions'] as unknown[]).map((q) => String(q))
               : []
@@ -480,7 +488,7 @@ export function useRamSession(): UseRamSessionReturn {
               questions
             }
           }
-          if ((ev.type === 'HITL_REQUIRED' || ev.type === 'HITL_REQ') && !hitlSchema.value) {
+          if ((ev.type === 'HITL_REQUIRED' || ev.type === 'HITL_REQ') && !hitlSchema.value && !hitlAnswered) {
             hitlSchema.value = {
               nodeName: typeof payload['nodeName'] === 'string' ? (payload['nodeName'] as string) : '',
               output: (payload['output'] ?? {}) as Record<string, unknown>
