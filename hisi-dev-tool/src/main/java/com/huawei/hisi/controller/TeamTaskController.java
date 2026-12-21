@@ -141,6 +141,12 @@ public class TeamTaskController {
         if (task.agentId() == null) {
             return ApiResponse.<Map<String, Object>>builder().code(409).message("这个任务没有绑定智能体，无法重试").build();
         }
+        // 2026-12-21：智能体已经删了的，重新排队只会多出一条永远没人认领的任务（卡片上又是「智能体已不存在…」）——
+        // 智能体被删除时它的排队任务已经自动取消，这里的「重试」按钮还在，要拦住并说清怎么办
+        if (agentRepository.findById(task.agentId()).isEmpty()) {
+            return ApiResponse.<Map<String, Object>>builder().code(409)
+                    .message("这个任务的智能体已被删除，无法重试；要再跑，请在 issue 上重新派给一个智能体").build();
+        }
         boolean busy = runtimeRepository.listAllTasks().stream().anyMatch(t ->
                 task.agentId().equals(t.agentId()) && task.issueId() != null && task.issueId().equals(t.issueId())
                         && (RuntimeRepository.STATUS_QUEUED.equals(t.status())

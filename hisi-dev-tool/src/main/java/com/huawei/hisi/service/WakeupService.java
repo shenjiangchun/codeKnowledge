@@ -80,6 +80,14 @@ public class WakeupService {
     /** 触发一条规则：为绑定 agent 创建任务；一次性规则立即关闭。 */
     private void fire(WakeupRepository.Wakeup rule, String trigger) {
         try {
+            // 2026-12-21：绑定的智能体已经被删了——建出来的任务永远没人认领，不如不建；规则停掉，免得每次评估都再试
+            // （没绑智能体的规则不归这里管：界面上叫「默认智能体」）
+            if (runtimeRepository.agentWasDeleted(rule.agentId())) {
+                wakeupRepository.deactivate(rule.id());
+                log.warn("[Wakeup] 规则 {} 已停用：绑定的智能体 {} 已被删除（issue={}）", rule.id(), rule.agentId(),
+                        rule.issueId());
+                return;
+            }
             runtimeRepository.createTask(rule.agentId(), rule.issueId(), null);
             wakeupRepository.markFired(rule.id());
             if (KIND_TIME_ONCE.equals(rule.kind())) {

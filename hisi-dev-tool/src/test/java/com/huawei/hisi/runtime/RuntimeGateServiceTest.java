@@ -53,9 +53,24 @@ class RuntimeGateServiceTest {
                     last_heartbeat_at INTEGER, grace_deadline_at INTEGER,
                     cancel_requested INTEGER DEFAULT 0, failure_reason TEXT, prior_task_id INTEGER,
                     created_at INTEGER DEFAULT (strftime('%s','now')), updated_at INTEGER DEFAULT (strftime('%s','now')))
+                """,
+                """
+                CREATE TABLE team_task_message (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, task_id INTEGER NOT NULL, seq INTEGER NOT NULL,
+                    type TEXT NOT NULL, content TEXT, output_truncated INTEGER DEFAULT 0, content_full TEXT,
+                    created_at INTEGER DEFAULT (strftime('%s','now')), UNIQUE (task_id, seq))
+                """,
+                // 人工门回复要给续接任务找智能体：链绑定的智能体还在不在
+                """
+                CREATE TABLE team_agent (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, owner TEXT NOT NULL, name TEXT NOT NULL,
+                    instructions TEXT, model TEXT, skills TEXT, access TEXT NOT NULL DEFAULT 'OWNER',
+                    runtime_id INTEGER, max_concurrent INTEGER DEFAULT 1,
+                    created_at INTEGER DEFAULT (strftime('%s','now')), updated_at INTEGER DEFAULT (strftime('%s','now')))
                 """)) {
             jdbc.execute(ddl);
         }
+        jdbc.update("INSERT INTO team_agent (id, owner, name, access) VALUES (9, 'root', '链智能体', 'TEAM')");
         chainStateRepository = new ChainStateRepository(jdbc);
         runtimeRepository = new RuntimeRepository(jdbc);
         issueRepository = mock(IssueRepository.class);
@@ -88,6 +103,25 @@ class RuntimeGateServiceTest {
         assertEquals(HiSiChainEngine.STAGE_ANSWER, asked.stage());
         assertTrue(asked.stateJson().contains("窗口多长"));
         assertEquals(3, runtimeRepository.listQueued().size());
+    }
+
+    @Test
+    @DisplayName("链绑定的智能体已被删除：回复不建续接任务，等决策的任务按失败收尾，现场清掉，issue 上留评论说怎么办")
+    void replyIsNotExecutedWhenTheAgentWasDeleted() {
+        atGate(1L, "{\"plan\":\"方案\"}");
+        Long waiting = runtimeRepository.createTask(9L, 1L, null).id();
+        runtimeRepository.setStatus(waiting, RuntimeRepository.STATUS_WAITING_DECISION, null);
+        jdbc.update("DELETE FROM team_agent WHERE id = 9");
+
+        service.onGateReply(1L, "确认 A");
+
+        assertTrue(chainStateRepository.findByIssue(1L).isEmpty(), "现场清掉：不再每周提醒一个没有人能接着跑的门");
+        assertEquals(0, runtimeRepository.listQueued().size(), "不建续接任务");
+        RuntimeRepository.TaskRow closed = runtimeRepository.findTaskById(waiting).orElseThrow();
+        assertEquals(RuntimeRepository.STATUS_FAILED, closed.status(), "等决策的那个任务不再干等");
+        assertTrue(String.valueOf(closed.failureReason()).contains("智能体已被删除"), String.valueOf(closed.failureReason()));
+        verify(issueRepository, times(1)).addComment(eq(1L), eq("runtime"),
+                org.mockito.ArgumentMatchers.contains("重新派给一个智能体"));
     }
 
     @Test

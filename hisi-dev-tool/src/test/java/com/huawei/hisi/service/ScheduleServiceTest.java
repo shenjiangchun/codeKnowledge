@@ -54,9 +54,18 @@ class ScheduleServiceTest {
                     last_heartbeat_at INTEGER, grace_deadline_at INTEGER,
                     cancel_requested INTEGER DEFAULT 0, failure_reason TEXT, prior_task_id INTEGER,
                     created_at INTEGER DEFAULT (strftime('%s','now')), updated_at INTEGER DEFAULT (strftime('%s','now')))
+                """,
+                // 触发前要看绑定的智能体还在不在
+                """
+                CREATE TABLE team_agent (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, owner TEXT NOT NULL, name TEXT NOT NULL,
+                    instructions TEXT, model TEXT, skills TEXT, access TEXT NOT NULL DEFAULT 'OWNER',
+                    runtime_id INTEGER, max_concurrent INTEGER DEFAULT 1,
+                    created_at INTEGER DEFAULT (strftime('%s','now')), updated_at INTEGER DEFAULT (strftime('%s','now')))
                 """)) {
             jdbc.execute(ddl);
         }
+        jdbc.update("INSERT INTO team_agent (id, owner, name, access) VALUES (7, 'root', '定时任务的智能体', 'TEAM')");
         repository = new ScheduleRepository(jdbc);
         runtimeRepository = new RuntimeRepository(jdbc);
         service = new ScheduleService(repository, runtimeRepository, new ObjectMapper());
@@ -110,6 +119,25 @@ class ScheduleServiceTest {
         service.sweep();
         assertEquals(1, runtimeRepository.listQueued().size(), "间隔内不重复触发");
         assertEquals(1, repository.listRuns(periodic.id()).size());
+    }
+
+    @Test
+    @DisplayName("绑定的智能体已被删除：到点不建任务，记一条执行记录，规则停掉（否则一次性规则每到点都再试一次）")
+    void fireIsSkippedWhenTheAgentWasDeleted() {
+        long now = System.currentTimeMillis() / 1000;
+        ScheduleRepository.Schedule due = once("智能体没了", now - 1);
+        ScheduleRepository.Schedule periodic = service.create("周期也没了", "kg_build",
+                ScheduleService.TRIGGER_PERIODIC, "{\"intervalSeconds\":60}", 7L, null);
+        jdbc.update("DELETE FROM team_agent WHERE id = 7");
+
+        service.sweep();
+
+        assertEquals(0, runtimeRepository.listQueued().size(), "不建任务");
+        assertFalse(repository.findById(due.id()).orElseThrow().active(), "一次性规则停掉");
+        assertFalse(repository.findById(periodic.id()).orElseThrow().active(), "周期规则停掉");
+        ScheduleRepository.ScheduleRun run = repository.listRuns(due.id()).get(0);
+        assertEquals("failed", run.status());
+        assertTrue(String.valueOf(run.note()).contains("智能体已被删除"), String.valueOf(run.note()));
     }
 
     @Test

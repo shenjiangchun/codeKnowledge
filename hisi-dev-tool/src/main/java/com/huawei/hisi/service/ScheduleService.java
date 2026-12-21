@@ -87,6 +87,15 @@ public class ScheduleService {
     /** 触发：为绑定 agent 创建平台任务 + 记录执行；一次性触发即暂停。 */
     public void fire(ScheduleRepository.Schedule schedule) {
         try {
+            // 2026-12-21：绑定的智能体已经被删了——建出来的任务永远没人认领，不如不建：记一条执行记录、把规则停掉
+            // （不停的话一次性规则每到点都会再试一次）。没绑智能体的规则不归这里管（界面上叫「默认智能体」）
+            if (runtimeRepository.agentWasDeleted(schedule.agentId())) {
+                scheduleRepository.recordRun(schedule.id(), null, "failed", "绑定的智能体已被删除，规则已停用");
+                scheduleRepository.setActive(schedule.id(), false);
+                log.warn("[Schedule] 定时任务 {}「{}」已停用：绑定的智能体 {} 已被删除", schedule.id(), schedule.name(),
+                        schedule.agentId());
+                return;
+            }
             RuntimeRepository.TaskRow task = runtimeRepository.createTask(
                     schedule.agentId(), schedule.issueId(), null);
             scheduleRepository.recordRun(schedule.id(), task.id(), "fired", null);

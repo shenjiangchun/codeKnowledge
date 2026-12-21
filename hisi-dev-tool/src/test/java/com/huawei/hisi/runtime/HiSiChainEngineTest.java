@@ -138,6 +138,8 @@ class HiSiChainEngineTest {
             jdbc.execute(ddl);
         }
         runtimeRepository = new RuntimeRepository(jdbc);
+        // 这条链跑在 9 号智能体名下（见 claimAndRun）：人工门回复要先看智能体还在不在，所以它得真存在
+        jdbc.update("INSERT INTO team_agent (id, owner, name, access) VALUES (9, 'root', '链智能体', 'TEAM')");
         chainStateRepository = new ChainStateRepository(jdbc);
         WakeupService wakeupService = new WakeupService(new WakeupRepository(jdbc), runtimeRepository,
                 new AgentRepository(jdbc), new ObjectMapper());
@@ -637,11 +639,11 @@ class HiSiChainEngineTest {
     @DisplayName("技能绑定生效（v7.0 M4.1）：agent 绑定技能后方案产物带技能标记")
     void boundSkillsSurface() {
         new SkillRepository(jdbc).create("code-review", "评审规范", "审查要点内容", "root");
-        new AgentRepository(jdbc).create("root", "skilled", null, null, "[\"code-review\"]",
+        AgentRepository.Agent skilled = new AgentRepository(jdbc).create("root", "skilled", null, null, "[\"code-review\"]",
                 AgentRepository.ACCESS_TEAM, null, 1);
-        // 任务 agentId=1（上面创建的 agent）
+        // 任务挂在这个智能体名下（不写死 id：setUp 里已经有 9 号智能体，自增号不从 1 开始）
         when(issueRepository.findById(6L)).thenReturn(Optional.of(issue(6L, "技能验证")));
-        RuntimeRepository.TaskRow task = runtimeRepository.createTask(1L, 6L, null);
+        RuntimeRepository.TaskRow task = runtimeRepository.createTask(skilled.id(), 6L, null);
         runTask(task.id());
 
         ChainStateRepository.ChainState state = chainStateRepository.findByIssue(6L).orElseThrow();

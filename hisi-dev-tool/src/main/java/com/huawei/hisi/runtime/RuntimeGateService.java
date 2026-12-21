@@ -73,6 +73,17 @@ public class RuntimeGateService {
         } else {
             return;
         }
+        // 2026-12-21：这条链绑定的智能体已经被删了——续接任务没有人会认领，决策人的回复不能就这么没了：
+        // 不建任务，把停在人工门上的那个任务按失败收尾并写明原因、现场清掉（不再每周提醒），再在 issue 上留一条评论说怎么办
+        if (runtimeRepository.agentWasDeleted(state.agentId())) {
+            failWaiting(issueId, "智能体已被删除，这条回复没有被执行");
+            chainStateRepository.delete(issueId);   // 现场清掉：不再每周提醒一个没有人能接着跑的门
+            issueRepository.addComment(issueId, "runtime",
+                    "收到「" + trimmed + "」，但这条修复链绑定的智能体已被删除，没有人会接着跑，这条回复没有被执行。"
+                            + "要继续，请在 issue 上重新派给一个智能体。");
+            log.warn("[HiSiRuntime] 人工门回复没有被执行 issue={}：智能体 {} 已删除", issueId, state.agentId());
+            return;
+        }
         chainStateRepository.upsert(issueId, state.agentId(), nextStage, write(ctx));
         // 新 run：同一 issue 的续接任务（运行时恢复后宽限内认领，离线等待语义由队列+租约承担）
         RuntimeRepository.TaskRow follow = runtimeRepository.createTask(state.agentId(), issueId, null);
@@ -94,13 +105,22 @@ public class RuntimeGateService {
 
     /** 停在这个 issue 人工门上的任务：补一条决策说明、按成功收尾（它这一轮的工作完成了，结论是决策人给的）。 */
     private void resolveWaiting(Long issueId, String decision) {
+        finishWaiting(issueId, decision, RuntimeRepository.STATUS_SUCCEEDED, null);
+    }
+
+    /** 同上，但按失败收尾并写明原因（决策人的回复没能被执行时用）。 */
+    private void failWaiting(Long issueId, String note) {
+        finishWaiting(issueId, note, RuntimeRepository.STATUS_FAILED, note);
+    }
+
+    private void finishWaiting(Long issueId, String decision, String status, String failureReason) {
         for (RuntimeRepository.TaskRow task : runtimeRepository.listAllTasks()) {
             if (!issueId.equals(task.issueId()) || !RuntimeRepository.STATUS_WAITING_DECISION.equals(task.status())) {
                 continue;
             }
             runtimeRepository.appendMessage(task.id(), runtimeRepository.listMessages(task.id()).size() + 1,
                     RuntimeRepository.MESSAGE_DECISION, decision, false, null);
-            runtimeRepository.setStatus(task.id(), RuntimeRepository.STATUS_SUCCEEDED, null);
+            runtimeRepository.setStatus(task.id(), status, failureReason);
         }
     }
 

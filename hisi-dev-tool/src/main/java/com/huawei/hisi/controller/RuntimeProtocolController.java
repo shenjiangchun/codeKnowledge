@@ -235,8 +235,13 @@ public class RuntimeProtocolController {
         if (ctx == null || !ctx.isAdmin()) {
             return error(403, "仅管理员可建任务");
         }
+        Long agentId = body.get("agentId") == null ? null : Long.parseLong(String.valueOf(body.get("agentId")));
+        // 2026-12-21：智能体已经删了的，建出来的任务永远没人认领（平台运行时只认领有智能体的任务）——和定时任务建规则时一样拦住
+        if (repository.agentWasDeleted(agentId)) {
+            return error(400, "agent 不存在");
+        }
         RuntimeRepository.TaskRow task = protocolService.createTask(
-                body.get("agentId") == null ? null : Long.parseLong(String.valueOf(body.get("agentId"))),
+                agentId,
                 body.get("issueId") == null ? null : Long.parseLong(String.valueOf(body.get("issueId"))),
                 body.get("priorTaskId") == null ? null : Long.parseLong(String.valueOf(body.get("priorTaskId"))));
         return ok(Map.of("taskId", String.valueOf(task.id()), "status", task.status()));

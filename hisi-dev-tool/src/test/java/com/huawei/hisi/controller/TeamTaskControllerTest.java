@@ -254,6 +254,7 @@ class TeamTaskControllerTest {
         assertEquals(409, controller.cancel(request("root", true), queued.id()).getCode(), "已取消的不能再取消");
         assertEquals(409, controller.retry(request("root", true), running.id()).getCode(), "运行中的不能重试");
 
+        when(agentRepository.findById(1L)).thenReturn(Optional.of(liveAgent(1L)));
         ApiResponse<?> retried = controller.retry(request("root", true), queued.id());
         assertEquals(200, retried.getCode());
         assertEquals(RuntimeRepository.STATUS_QUEUED, ((java.util.Map<?, ?>) retried.getData()).get("status"));
@@ -265,6 +266,7 @@ class TeamTaskControllerTest {
     @Test
     @DisplayName("同一个智能体在这个 issue 上已经有排队或运行中的任务时不重复排")
     void retryIsRefusedWhileAnotherTaskIsBusy() {
+        when(agentRepository.findById(1L)).thenReturn(Optional.of(liveAgent(1L)));   // taskWithIssue 建的任务都挂在 1 号智能体名下
         RuntimeRepository.TaskRow first = taskWithIssue(20L);
         jdbc.update("UPDATE team_task SET status = 'failed' WHERE id = ?", first.id());
         assertEquals(200, controller.retry(request("root", true), first.id()).getCode(), "第一次重试：排上");
@@ -272,6 +274,27 @@ class TeamTaskControllerTest {
         jdbc.update("UPDATE team_task SET status = 'cancelled' WHERE id = ?", second.id());
         ApiResponse<?> refused = controller.retry(request("root", true), second.id());
         assertEquals(409, refused.getCode(), "同一个智能体在这个 issue 上已经有排队中的任务");
+    }
+
+    @Test
+    @DisplayName("智能体已被删除的任务不能重新排队（否则又多一条永远没人认领的任务），提示里说怎么办；智能体还在的照常")
+    void retryRefusedWhenTheAgentWasDeleted() {
+        RuntimeRepository.TaskRow cancelled = taskWithIssue(null);
+        jdbc.update("UPDATE team_task SET status = 'cancelled' WHERE id = ?", cancelled.id());
+
+        ApiResponse<?> refused = controller.retry(request("root", true), cancelled.id());
+        assertEquals(409, refused.getCode());
+        assertTrue(String.valueOf(refused.getMessage()).contains("智能体已被删除"), String.valueOf(refused.getMessage()));
+        assertTrue(String.valueOf(refused.getMessage()).contains("重新派给一个智能体"));
+        assertEquals(1, runtimeRepository.listAllTasks().size(), "没有新建任务");
+
+        when(agentRepository.findById(1L)).thenReturn(Optional.of(liveAgent(1L)));
+        assertEquals(200, controller.retry(request("root", true), cancelled.id()).getCode(), "智能体还在：照常重新排队");
+        assertEquals(2, runtimeRepository.listAllTasks().size());
+    }
+
+    private static AgentRepository.Agent liveAgent(long id) {
+        return new AgentRepository.Agent(id, "root", "智能体" + id, null, null, null, "TEAM", null, 1, 1L, 1L);
     }
 
     @Test

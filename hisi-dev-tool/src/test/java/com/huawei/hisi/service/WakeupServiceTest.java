@@ -173,6 +173,21 @@ class WakeupServiceTest {
     }
 
     @Test
+    @DisplayName("绑定的智能体已被删除：到点不建任务，规则自动停用（否则每次到点都白试一遍）；规则本身还在")
+    void ruleWhoseAgentWasDeletedIsDeactivatedWithoutCreatingATask() {
+        AgentRepository.Agent agent = newAgent("gone");
+        WakeupRepository.Wakeup periodic = service.create(1L, WakeupService.KIND_TIME_PERIODIC,
+                "{\"intervalSeconds\":60}", null, agent.id());
+        jdbc.update("DELETE FROM team_agent WHERE id = ?", agent.id());
+
+        service.sweep();
+
+        assertEquals(0, queuedTaskCount(), "不建任务");
+        assertEquals(0, wakeupRepository.countActiveByIssue(1L), "规则停用");
+        assertTrue(wakeupRepository.listByIssue(1L).stream().anyMatch(w -> w.id().equals(periodic.id())), "规则本身还在");
+    }
+
+    @Test
     @DisplayName("删除与关闭：delete 需归属 issue；raw_event/mr_ci 不走扫描")
     void deleteAndInertKinds() {
         AgentRepository.Agent agent = newAgent("lead");

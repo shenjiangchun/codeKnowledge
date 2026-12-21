@@ -251,16 +251,36 @@ public class RuntimeRepository {
                 """, reason, agentId);
     }
 
+    /** 从头就没绑智能体、排队任务被自动取消时写进任务的原因（启动兜底）。 */
+    public static final String NO_AGENT_TASK_REASON = "这个任务没有绑定智能体，不会开始，已自动取消";
+
+    /** 这个智能体曾经建过、现在已经被删除了（null = 从来没绑，不算「被删除」）。 */
+    public boolean agentWasDeleted(Long agentId) {
+        if (agentId == null) {
+            return false;
+        }
+        Integer count = jdbc.queryForObject("SELECT COUNT(*) FROM team_agent WHERE id = ?", Integer.class, agentId);
+        return count == null || count == 0;
+    }
+
     /**
-     * 还在排队、但智能体已经不存在的任务直接取消（启动时兜底：智能体是在「删除时一并取消」上线之前删掉的）。
+     * 还在排队、但没有智能体会来认领的任务直接取消（启动时兜底）。两种：
+     * - 智能体已经不存在：智能体是在「删除时一并取消」上线之前删掉的；
+     * - 从头就没绑智能体：平台运行时只认领有智能体的任务（HiSiPlatformWorker.tick 直接跳过），也没有哪里会事后补上——
+     *   研究环境里 3 条这样的任务排了 5 天，卡片上写着「智能体已不存在…可以取消」等人来点（docs/23 §8.6）。
      * 只动排队中的；已被认领或在跑的有人管，不碰。返回取消的条数。
      */
-    public int cancelQueuedWhoseAgentIsMissing(String reason) {
-        return jdbc.update("""
+    public int cancelQueuedNoAgentWillRun(String deletedAgentReason, String noAgentReason) {
+        int deleted = jdbc.update("""
                 UPDATE team_task SET status = 'cancelled', failure_reason = ?, updated_at = strftime('%s','now')
                 WHERE status = 'queued' AND agent_id IS NOT NULL
                   AND NOT EXISTS (SELECT 1 FROM team_agent a WHERE a.id = team_task.agent_id)
-                """, reason);
+                """, deletedAgentReason);
+        int unbound = jdbc.update("""
+                UPDATE team_task SET status = 'cancelled', failure_reason = ?, updated_at = strftime('%s','now')
+                WHERE status = 'queued' AND agent_id IS NULL
+                """, noAgentReason);
+        return deleted + unbound;
     }
 
     /** 租约到期重投：dispatched 且租约过期 → queued（清 runtime/时间戳）。 */
