@@ -8,9 +8,12 @@ import com.huawei.hisi.workbench.service.exec.CommandRunner;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 
+import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -307,6 +310,7 @@ public class DevelopStage implements StageHandler {
      */
     public static List<String> changesIn(Path worktree) {
         List<String> out = new ArrayList<>();
+        Map<String, Boolean> moduleRoots = new HashMap<>();
         for (String line : git(worktree, "-c", "core.quotepath=false", "status", "--porcelain", "--untracked-files=all").split("\\R")) {
             if (line.length() < 4) {
                 continue;
@@ -320,7 +324,7 @@ public class DevelopStage implements StageHandler {
             if (path.startsWith("\"") && path.endsWith("\"")) {
                 path = path.substring(1, path.length() - 1);
             }
-            if (isBuildOutput(path) || out.contains(path)) {
+            if (isBuildOutput(path, worktree, moduleRoots) || out.contains(path)) {
                 continue;
             }
             out.add(path);
@@ -335,6 +339,7 @@ public class DevelopStage implements StageHandler {
      */
     public static List<String> modifiedExistingFiles(Path worktree) {
         List<String> out = new ArrayList<>();
+        Map<String, Boolean> moduleRoots = new HashMap<>();
         for (String line : git(worktree, "-c", "core.quotepath=false", "status", "--porcelain", "--untracked-files=all").split("\\R")) {
             // porcelain v1：前两列是索引 / 工作区状态，未跟踪是「??」——那不是现有文件
             if (line.length() < 4 || line.startsWith("??")) {
@@ -349,29 +354,110 @@ public class DevelopStage implements StageHandler {
             if (path.startsWith("\"") && path.endsWith("\"")) {
                 path = path.substring(1, path.length() - 1);
             }
-            if (!isBuildOutput(path) && !out.contains(path)) {
+            if (!isBuildOutput(path, worktree, moduleRoots) && !out.contains(path)) {
                 out.add(path);
             }
         }
         return out;
     }
 
+    /** 名字本身就说明是依赖或工具缓存的目录，出现在哪一级都算（团队链路的回归会往 worktree 里装依赖）。 */
+    private static final java.util.Set<String> OUTPUT_DIRS_ANYWHERE =
+            java.util.Set.of("node_modules", ".venv", "__pycache__", ".gradle");
+
+    /** 只在模块根目录下才算的产物目录 → 认定模块根目录的描述符：这一级目录里有其中之一才算（{@code .iml} 按后缀看）。 */
+    private static final Map<String, List<String>> MODULE_OUTPUT_DIRS = Map.of(
+            "target", List.of("pom.xml"),
+            "build", List.of("build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts"),
+            "out", List.of("pom.xml", "build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts", ".iml"));
+
     /**
-     * 构建产物和依赖不算改动：仓库根或带 pom 的那个子模块下的 target/、node_modules/，
-     * 以及 Python 的 .venv/、__pycache__/（团队链路的回归会往 worktree 里装依赖）。
+     * 只看路径的判定，沿用原口径：仓库根和一级模块目录下的 target，以及任何位置的 node_modules / .venv / __pycache__ / .gradle。
+     * 带工作目录的调用方（{@link #changesIn}、交付、回归）走 {@link #isBuildOutput(String, Path, Map)}，多认得出更深模块的
+     * target 和 Gradle、IDEA 的产物目录。
      */
     public static boolean isBuildOutput(String path) {
+        return isBuildOutput(path, null, new HashMap<>());
+    }
+
+    /**
+     * 构建产物和依赖不算改动（2026-12-21 扩范围，docs/23 §8.6）：
+     * <ul>
+     *   <li>{@code node_modules}、{@code .venv}、{@code __pycache__}、{@code .gradle}：哪一级都算；</li>
+     *   <li>仓库根上的 {@code target}：一直算（原口径）；</li>
+     *   <li>其余位置的 {@code target}（Maven）、{@code build}（Gradle）、{@code out}（IDEA）只在模块根目录下才算：
+     *       带着工作目录时查上一级目录里有没有对应的构建描述符。没有 pom.xml 的目录下叫 target 的、没有 Gradle 描述符的目录下
+     *       叫 build 的（不少仓库的 build/ 里放的是脚本）、源码包里叫 target / build / out 的，都是源码，照常进交付——
+     *       只看名字会把它们悄悄丢掉。</li>
+     * </ul>
+     * moduleRoots 是一次改动清单里的缓存（目录 → 是不是模块根），同一个模块只查一次文件系统。
+     */
+    static boolean isBuildOutput(String path, Path worktree, Map<String, Boolean> moduleRoots) {
         String[] segments = path.split("/");
-        for (int i = 0; i < Math.min(2, segments.length); i++) {
-            if (BUILD_OUTPUT_DIRS.contains(segments[i])) {
+        for (int i = 0; i < segments.length; i++) {
+            String segment = segments[i];
+            if (OUTPUT_DIRS_ANYWHERE.contains(segment)) {
+                return true;
+            }
+            List<String> descriptors = MODULE_OUTPUT_DIRS.get(segment);
+            if (descriptors == null) {
+                continue;
+            }
+            if (i == 0 && "target".equals(segment)) {
+                return true;
+            }
+            if (worktree == null) {
+                if (i == 1 && "target".equals(segment)) {
+                    return true;
+                }
+                continue;
+            }
+            if (isModuleRoot(worktree, segments, i, descriptors, moduleRoots)) {
                 return true;
             }
         }
         return false;
     }
 
-    private static final java.util.Set<String> BUILD_OUTPUT_DIRS =
-            java.util.Set.of("target", "node_modules", ".venv", "__pycache__");
+    /** segments[0..i-1] 这一级目录里有没有 descriptors 里的任何一个。 */
+    private static boolean isModuleRoot(Path worktree, String[] segments, int i, List<String> descriptors,
+                                        Map<String, Boolean> moduleRoots) {
+        Path dir = worktree;
+        StringBuilder key = new StringBuilder();
+        for (int k = 0; k < i; k++) {
+            dir = dir.resolve(segments[k]);
+            key.append(segments[k]).append('/');
+        }
+        key.append(':').append(String.join(",", descriptors));
+        Boolean cached = moduleRoots.get(key.toString());
+        if (cached != null) {
+            return cached;
+        }
+        boolean found = false;
+        for (String descriptor : descriptors) {
+            if (".iml".equals(descriptor)) {
+                found = hasFileWithSuffix(dir, ".iml");
+            } else {
+                found = Files.isRegularFile(dir.resolve(descriptor));
+            }
+            if (found) {
+                break;
+            }
+        }
+        moduleRoots.put(key.toString(), found);
+        return found;
+    }
+
+    private static boolean hasFileWithSuffix(Path dir, String suffix) {
+        if (!Files.isDirectory(dir)) {
+            return false;
+        }
+        try (var list = Files.list(dir)) {
+            return list.anyMatch(p -> p.getFileName().toString().endsWith(suffix));
+        } catch (IOException e) {
+            return false;
+        }
+    }
 
     static String git(Path worktree, String... args) {
         List<String> command = new ArrayList<>();

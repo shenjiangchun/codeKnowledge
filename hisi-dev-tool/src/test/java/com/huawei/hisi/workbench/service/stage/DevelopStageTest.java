@@ -88,6 +88,50 @@ class DevelopStageTest {
     }
 
     @Test
+    @DisplayName("构建产物只在模块根目录下才算：更深模块的 target、Gradle 的 build / .gradle、IDEA 的 out 认得出，源码里同名的目录不丢")
+    void buildOutputCountsOnlyUnderAModuleRoot() throws Exception {
+        write("pom.xml", "<project/>\n");
+        // Maven：根、一级模块、两级深的模块
+        write("target/classes/demo/A.class", "class\n");
+        write("module-b/pom.xml", "<project/>\n");
+        write("module-b/target/module-b-1.0.jar", "jar\n");
+        write("services/api/pom.xml", "<project/>\n");
+        write("services/api/target/classes/api/Api.class", "class\n");
+        write("services/api/src/main/java/api/Api.java", "class Api {}\n");
+        // Gradle：build/ 是产物，.gradle/ 在哪一级都是，构建脚本是源码
+        write("webapp/build.gradle.kts", "plugins { kotlin(\"jvm\") }\n");
+        write("webapp/build/libs/webapp.jar", "jar\n");
+        write("webapp/.gradle/fileHashes.bin", "bin\n");
+        write("webapp/src/main/kotlin/App.kt", "fun main() {}\n");
+        // IDEA：模块目录里有 .iml 时的 out/
+        write("console/console.iml", "<module/>\n");
+        write("console/out/production/console/Main.class", "class\n");
+        write("console/src/Main.java", "class Main {}\n");
+        // 名字一样、但不是模块根目录下的产物目录：是源码，不能悄悄丢掉
+        write("src/target/Keep.java", "class Keep {}\n");
+        write("docs/build/ci.sh", "echo ci\n");
+        write("model/out/Out.java", "class Out {}\n");
+        write("src/main/java/com/acme/target/T.java", "package com.acme.target;\n");
+        // 没有 pom 的目录下叫 target 的：同理
+        write("specs/target/requirements.md", "# 需求\n");
+
+        assertThat(DevelopStage.changesIn(repo)).containsExactlyInAnyOrder(
+                "pom.xml",
+                "module-b/pom.xml",
+                "services/api/pom.xml", "services/api/src/main/java/api/Api.java",
+                "webapp/build.gradle.kts", "webapp/src/main/kotlin/App.kt",
+                "console/console.iml", "console/src/Main.java",
+                "src/target/Keep.java", "docs/build/ci.sh", "model/out/Out.java",
+                "src/main/java/com/acme/target/T.java", "specs/target/requirements.md");
+    }
+
+    private void write(String relative, String content) throws Exception {
+        Path file = repo.resolve(relative);
+        Files.createDirectories(file.getParent());
+        Files.writeString(file, content);
+    }
+
+    @Test
     @DisplayName("创建 worktree 时把基线分支记进运行：E2E 阶段的合入分析用它做 diff 目标")
     void recordsTheBaseBranchWhenCreatingTheWorktree() throws Exception {
         WorktreeService worktreeService = mock(WorktreeService.class);

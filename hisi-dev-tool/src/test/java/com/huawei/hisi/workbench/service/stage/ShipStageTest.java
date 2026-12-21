@@ -63,7 +63,12 @@ class ShipStageTest {
         // 平台在工作区里编译、起被测服务留下的，和团队链路的回归会装的依赖
         write("target/classes/demo/A.class", "class\n");
         write("target/devTools-7.0.0.jar", "jar\n");
+        // 子模块的产物：子模块有自己的 pom 才算模块（见 DevelopStage.isBuildOutput）
+        write("module-b/pom.xml", "<project/>\n");
         write("module-b/target/module-b-1.0.jar", "jar\n");
+        write("webapp/build.gradle", "plugins { id 'java' }\n");
+        write("webapp/build/libs/webapp.jar", "jar\n");
+        write("webapp/.gradle/8.10/fileHashes.bin", "bin\n");
         write("node_modules/.package-lock.json", "{}\n");
         write(".venv/lib/python3.12/site-packages/x.py", "\n");
         // 平台自己落的文件
@@ -75,8 +80,13 @@ class ShipStageTest {
         assertThat(outcome.kind()).isEqualTo(StageOutcome.DONE);
         assertThat(String.valueOf(outcome.output().get("commit"))).hasSize(40);
         assertThat(committed()).containsExactlyInAnyOrder(
-                "src/main/java/demo/A.java", "src/main/java/demo/B.java", "src/test/java/demo/ATest.java");
-        assertThat(outcome.output().get("files")).isEqualTo(committed());
+                "src/main/java/demo/A.java", "src/main/java/demo/B.java", "src/test/java/demo/ATest.java",
+                "module-b/pom.xml", "webapp/build.gradle");
+        @SuppressWarnings("unchecked")
+        List<String> files = (List<String>) outcome.output().get("files");
+        assertThat(files).containsExactlyInAnyOrderElementsOf(committed());
+        // 构建描述符本身不是产物：模块的 pom、Gradle 的构建脚本进交付
+        assertThat(committed()).contains("module-b/pom.xml", "webapp/build.gradle");
         // 没提交的原样留在工作区
         assertThat(git("status", "--porcelain", "--untracked-files=all").split("\\R"))
                 .containsExactlyInAnyOrder(
@@ -86,7 +96,9 @@ class ShipStageTest {
                         "?? module-b/target/module-b-1.0.jar",
                         "?? node_modules/.package-lock.json",
                         "?? target/classes/demo/A.class",
-                        "?? target/devTools-7.0.0.jar");
+                        "?? target/devTools-7.0.0.jar",
+                        "?? webapp/.gradle/8.10/fileHashes.bin",
+                        "?? webapp/build/libs/webapp.jar");
     }
 
     @Test

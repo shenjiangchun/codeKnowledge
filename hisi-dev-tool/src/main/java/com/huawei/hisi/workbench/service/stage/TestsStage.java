@@ -10,6 +10,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -244,9 +245,10 @@ public class TestsStage implements StageHandler {
         if (root == null || !Files.isDirectory(root)) {
             return 0;
         }
+        Map<String, Boolean> moduleRoots = new HashMap<>();
         try (var walk = Files.walk(root, 12)) {
             return (int) walk.filter(Files::isRegularFile)
-                    .filter(p -> !DevelopStage.isBuildOutput(root.relativize(p).toString().replace('\\', '/')))
+                    .filter(p -> !DevelopStage.isBuildOutput(root.relativize(p).toString().replace('\\', '/'), root, moduleRoots))
                     .filter(p -> isTestSource("/" + root.relativize(p).toString().replace('\\', '/')))
                     .count();
         } catch (IOException e) {

@@ -345,14 +345,17 @@ class TooledPiChainExecutorTest {
     }
 
     @Test
-    @DisplayName("构建产物与依赖目录不算改动：target/、node_modules/、.venv/、__pycache__/（含子模块下的）")
+    @DisplayName("构建产物与依赖目录不算改动：target/、node_modules/、.venv/、__pycache__/、.gradle（含子模块下、任意深度的依赖目录）")
     void buildOutputIsNotAChange() {
         for (String path : List.of("target/classes/A.class", "hisi-dev-tool/target/classes/A.class",
-                "node_modules/x/index.js", "api/node_modules/x/index.js", ".venv/lib/x.py", "app/__pycache__/x.pyc")) {
+                "node_modules/x/index.js", "api/node_modules/x/index.js", ".venv/lib/x.py", "app/__pycache__/x.pyc",
+                "services/api/node_modules/x/index.js", "webapp/.gradle/fileHashes.bin")) {
             assertThat(com.huawei.hisi.workbench.service.stage.DevelopStage.isBuildOutput(path)).as(path).isTrue();
         }
         for (String path : List.of("src/main/java/A.java", "hisi-dev-tool/src/main/java/A.java", "qa/merge.test.js",
-                "docs/target-notes.md", "api/src/main/resources/target/x.txt", "targets/x.txt")) {
+                "docs/target-notes.md", "api/src/main/resources/target/x.txt", "targets/x.txt",
+                // 只看路径时没法确认是不是模块根目录下的产物目录：build / out 不按名字算（带工作目录的调用才认）
+                "webapp/build/libs/app.jar", "console/out/production/x.class")) {
             assertThat(com.huawei.hisi.workbench.service.stage.DevelopStage.isBuildOutput(path)).as(path).isFalse();
         }
     }
