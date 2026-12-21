@@ -378,8 +378,20 @@ public class CommandRunner {
         }
     }
 
-    /** 把测试类全名转成相对项目根的源码路径，找不到时返回 null。 */
+    /**
+     * 像 Java 类名：各级都只由标识符字符组成（内部类用 . 或 $ 分隔）。Spec 偶尔会把接口式的用例（「POST /users」）写进
+     * unit 用例的 target，那种不是类名，不能拿去拼源码路径（2026-12-21 真机：带着空格拼路径，Windows 上直接抛 InvalidPathException）。
+     */
+    public static boolean looksLikeClassName(String className) {
+        return className != null && className.matches(
+                "\\p{javaJavaIdentifierStart}\\p{javaJavaIdentifierPart}*(?:[.$]\\p{javaJavaIdentifierStart}\\p{javaJavaIdentifierPart}*)*");
+    }
+
+    /** 把测试类全名转成相对项目根的源码路径，找不到（或不是类名）时返回 null。 */
     public static Path resolveTestSource(Path projectRoot, String className) {
+        if (!looksLikeClassName(className)) {
+            return null;
+        }
         String relative = className.replace('.', '/') + ".java";
         List<String> roots = List.of("src/test/java", "src/test/kotlin", "src/test/groovy");
         for (String root : roots) {

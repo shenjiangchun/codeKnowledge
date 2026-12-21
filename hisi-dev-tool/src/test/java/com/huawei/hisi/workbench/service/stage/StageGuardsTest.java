@@ -95,6 +95,23 @@ class StageGuardsTest {
     }
 
     @Test
+    void regressionDoesNotTreatAnApiStyleTargetAsATestClass() {
+        Map<Boolean, List<String>> targets = TestsStage.classTargets(List.of(
+                testCase("unit", "创建用户", "POST /users", "返回 201"),
+                testCase("unit", "空邮箱被拒绝", "com.a.UserServiceTest", "断言抛空指针"),
+                testCase("unit", "创建用户", "POST /users", "返回 201")));
+
+        assertEquals(List.of("com.a.UserServiceTest"), targets.get(true));
+        assertEquals(List.of("POST .users"), targets.get(false), "接口式的 target 不是测试类名（斜杠换成点以后更不是）");
+        // 不像类名的不拿去拼源码路径：以前带着空格拼，Windows 上直接抛 InvalidPathException（2026-12-21 真机）
+        assertNull(CommandRunner.resolveTestSource(temp, targets.get(false).get(0)));
+        assertTrue(CommandRunner.looksLikeClassName("com.a.UserServiceTest"));
+        assertTrue(CommandRunner.looksLikeClassName("com.a.UserServiceTest$Nested"));
+        assertFalse(CommandRunner.looksLikeClassName("POST /users"));
+        assertFalse(CommandRunner.looksLikeClassName(""));
+    }
+
+    @Test
     void regressionFailsWhenThereIsNoSpecAtAll() {
         StageHandler.StageOutcome outcome = new TestsStage().execute(contextWith(Map.of()));
 

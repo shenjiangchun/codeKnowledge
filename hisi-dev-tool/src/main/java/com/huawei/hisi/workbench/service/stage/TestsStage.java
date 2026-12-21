@@ -72,12 +72,11 @@ public class TestsStage implements StageHandler {
         Path mavenBuildRoot = mavenProject ? CommandRunner.mavenBuildRoot(worktree)
                 : CommandRunner.mavenBuildRootFor(worktree, DevelopStage.changesIn(worktree));
         if (mavenProject || mavenBuildRoot != null) {
-            List<String> classes = cases.stream()
-                    .map(c -> String.valueOf(c.getOrDefault("target", "")))
-                    .map(TestsStage::classNameOf)
-                    .filter(t -> t.contains("."))
-                    .distinct()
-                    .toList();
+            Map<Boolean, List<String>> targets = classTargets(cases);
+            List<String> classes = targets.get(true);
+            if (!targets.get(false).isEmpty()) {
+                ctx.log("Spec 用例的 target 不是测试类名，不按测试类定位：" + String.join("、", targets.get(false)));
+            }
             List<Path> testFiles = new ArrayList<>();
             List<String> missingClasses = new ArrayList<>();
             for (String className : classes) {
@@ -213,6 +212,20 @@ public class TestsStage implements StageHandler {
     }
 
     /** 用例落点 {@code com.example.FooTest#method} 取类名部分；只有名字没有包的写法不当成类。 */
+    /**
+     * Spec 的 repro / unit 用例的 target 里，像测试类名的和不像的分开。
+     * 2026-12-21 真机：Spec 把接口式的用例（「POST /users」）写进了 unit 用例的 target——它不是测试类名，以前会带着空格去拼
+     * 源码路径，Windows 上整个阶段抛 InvalidPathException。不像类名的只记一笔、不拿去定位（定位不全时会走全量）。
+     */
+    static Map<Boolean, List<String>> classTargets(List<Map<String, Object>> cases) {
+        return cases.stream()
+                .map(c -> String.valueOf(c.getOrDefault("target", "")))
+                .map(TestsStage::classNameOf)
+                .filter(t -> t.contains("."))
+                .distinct()
+                .collect(java.util.stream.Collectors.partitioningBy(CommandRunner::looksLikeClassName));
+    }
+
     static String classNameOf(String target) {
         String text = target.trim();
         int method = text.indexOf('#');
