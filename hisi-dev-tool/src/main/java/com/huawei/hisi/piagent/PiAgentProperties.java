@@ -19,16 +19,20 @@ public class PiAgentProperties {
     private boolean enabled = true;
 
     /**
-     * 安装目录（后端首次启动时 npm install 到这里）。默认在后端项目目录内（lib/pi，gitignore），
-     * 与用户主目录解耦：每台拉取分支的机器各有自己的一份，远端无需共享路径。
+     * 安装目录。默认在后端项目目录内（lib/pi，gitignore），与用户主目录解耦：
+     * 每台拉取分支的机器各有自己的一份，远端无需共享路径。
+     * 首次启动优先从 classpath 离线包解压（内网零拉取），离线包不可用才 npm install 到这里。
      */
     private String installDir = "lib/pi";
 
-    /** pi 包的锁定版本。 */
-    private String packageVersion = "1.6.0";
+    /** pi 包的锁定版本（离线包内容与此一致，升级 pi 时一并更换离线包并更新此值）。 */
+    private String packageVersion = "1.10.0";
 
-    /** npm 源。 */
+    /** npm 源（离线包不可用时的兜底安装通道）。 */
     private String registry = "https://registry.npmmirror.com";
+
+    /** 是否用 classpath 里的离线包安装 pi（piagent.offline-enabled）。关掉后每次全新安装都走 npm。 */
+    private boolean offlineEnabled = true;
 
     /** 配置目录（models.json / mcp.json / settings.json / skills），默认同样在项目内（lib/pi-agent）。 */
     private String agentDir = "lib/pi-agent";

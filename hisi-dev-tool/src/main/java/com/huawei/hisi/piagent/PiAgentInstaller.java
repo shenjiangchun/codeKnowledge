@@ -8,27 +8,35 @@ import org.springframework.stereotype.Component;
 
 import jakarta.annotation.PostConstruct;
 import java.io.BufferedReader;
+import java.io.IOException;
+import java.io.InputStream;
 import java.io.InputStreamReader;
+import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipInputStream;
 
 /**
  * pi 的安装与配置准备。
  *
  * <p>{@link #ensure()}：总开关开启时检查 node（要求 ≥ 22.19，pi 的 engines 约束）与已安装的 pi 版本，
- * 缺失则 npm install 到 {@code piagent.install-dir}（锁定版本）；随后生成：
+ * 缺失时先从 classpath 里的离线包解压（{@code pi-offline/pi-node_modules.zip}，SHA-256 校验，内网零拉取），
+ * 离线包不可用才回退 npm install（锁定版本）；随后生成：
  * <ul>
  *   <li>{@code <agent-dir>/models.json}：网关 provider，apiKey 用 {@code $HISI_LLM_KEY} 环境插值——
  *       真实密钥由进程启动时注入环境变量，不落盘；</li>
  *   <li>{@code <agent-dir>/mcp.json}：进程内 MCP 服务端（Spring 原生，streamable HTTP，{@code /mcp}）的连接配置，
- *       工具由后端自己的 {@code @McpTool} 方法提供（35 个只读 + 5 个 act_* 接口写工具，每个流按清单取子集）；
- *       普通目录与 act 目录（{@code <agent-dir>-act}）各一份，后者多一个令牌请求头的环境变量引用；</li>
+ *       工具由后端自己的 {@code @McpTool} 方法提供（40 个，每个流按清单取子集）；</li>
  *   <li>{@code <agent-dir>/settings.json}：pi 自带会话压缩的触发阈值与保留量（上下文管理的第二层）；</li>
  *   <li>{@code <agent-dir>/extensions/hisi-workspace-guard.js}：工作区护栏（pi 扩展），每个带文件工具的流启动 pi 时
  *       用 {@code --extension} 显式加载——文件类工具只能落在本次任务的工作目录里（写流）或不许碰平台自身的目录（只读流），
@@ -41,6 +49,13 @@ public class PiAgentInstaller {
 
     private static final String REQUIRED_NODE_MAJOR = "22.19.0";
     private static final String PACKAGE = "@earendil-works/pi-coding-agent";
+    /**
+     * 离线安装包（classpath 资源）：pi 全量 node_modules 打成的 zip，条目以 {@code node_modules/} 开头。
+     * 与 {@link #OFFLINE_SHA256} 配套提交进 git，内网机器首次启动零拉取（2026-12-21，Piora 内核借鉴批次 P0）。
+     */
+    static final String OFFLINE_PACKAGE = "pi-offline/pi-node_modules.zip";
+    /** 离线包的 SHA-256（整个 zip 文件），内容就是一行十六进制摘要。 */
+    static final String OFFLINE_SHA256 = "pi-offline/pi-node_modules.zip.sha256";
 
     private final PiAgentProperties properties;
     private final Environment environment;
@@ -83,8 +98,8 @@ public class PiAgentInstaller {
     }
 
     /**
-     * 启动自检。已经装好就同步把配置写完（很快）；需要跑 npm 时（pi 没装）
-     * 转后台线程——远端慢网络上 npm 可能跑好几分钟，不能让启动卡在这里。
+     * 启动自检。已经装好就同步把配置写完（很快）；需要安装时（pi 没装：离线包解压或 npm）
+     * 转后台线程——解压 1.6 万个文件、慢网络上的 npm 都可能跑几分钟，不能让启动卡在这里。
      */
     @PostConstruct
     void init() {
@@ -150,7 +165,7 @@ public class PiAgentInstaller {
         return false;
     }
 
-    /** 需要跑 npm 的情况只有一种：pi 没装好（或上次没装完）。 */
+    /** 需要安装的情况只有一种：pi 没装好（或上次没装完）。 */
     private boolean needsNpm() {
         return !piInstalled();
     }
@@ -198,7 +213,16 @@ public class PiAgentInstaller {
         if (Files.exists(packageDir)) {
             deleteRecursively(packageDir);
         }
-        log.info("[PiAgent] 安装 {}@{} 到 {}", PACKAGE, properties.getPackageVersion(), installDir);
+        // 离线包优先（内网零拉取）：解压 + SHA-256 校验都过了就不用 npm。
+        if (properties.isOfflineEnabled() && extractOfflinePackage()) {
+            log.info("[PiAgent] 离线安装完成 {}@{}（classpath 离线包，无需网络）", PACKAGE, properties.getPackageVersion());
+            return;
+        }
+        if (!properties.isOfflineEnabled()) {
+            log.info("[PiAgent] 离线安装已关闭（piagent.offline-enabled=false），走 npm");
+        } else {
+            log.warn("[PiAgent] 离线包不可用或校验失败，回退 npm install（需要网络）");
+        }
         // Windows 上 npm 是 npm.cmd，ProcessBuilder 不能直接执行，需带扩展名
         boolean windows = System.getProperty("os.name", "").toLowerCase().contains("win");
         String npm = windows ? "npm.cmd" : "npm";
@@ -213,6 +237,105 @@ public class PiAgentInstaller {
         if (!Files.exists(cliEntry())) {
             throw new IllegalStateException("npm install 已结束但 pi 入口不存在：" + cliEntry());
         }
+    }
+
+    /**
+     * 从 classpath 里的离线包安装 pi：流式落到临时文件（同时算 SHA-256），
+     * 与提交进 git 的摘要一致才解压；任何一步失败都清掉临时物与解了一半的目录，返回 false 让调用方回退 npm。
+     */
+    private boolean extractOfflinePackage() throws Exception {
+        Path temp = installDir.resolve(".pi-offline-" + System.nanoTime() + ".zip");
+        try {
+            ClassLoader loader = getClass().getClassLoader();
+            if (loader.getResource(OFFLINE_PACKAGE) == null || loader.getResource(OFFLINE_SHA256) == null) {
+                log.warn("[PiAgent] classpath 里没有离线包（{} / {}），按未随包发布处理", OFFLINE_PACKAGE, OFFLINE_SHA256);
+                return false;
+            }
+            String expectedSha = new String(loader.getResourceAsStream(OFFLINE_SHA256).readAllBytes(), StandardCharsets.UTF_8)
+                    .trim().toLowerCase(java.util.Locale.ROOT);
+            String actualSha;
+            long bytes;
+            try (InputStream in = loader.getResourceAsStream(OFFLINE_PACKAGE);
+                 OutputStream out = Files.newOutputStream(temp)) {
+                MessageDigest digest = MessageDigest.getInstance("SHA-256");
+                byte[] buf = new byte[1 << 16];
+                long total = 0;
+                int n;
+                while ((n = in.read(buf)) > 0) {
+                    digest.update(buf, 0, n);
+                    out.write(buf, 0, n);
+                    total += n;
+                }
+                actualSha = HexFormat.of().formatHex(digest.digest());
+                bytes = total;
+            }
+            if (!expectedSha.equals(actualSha)) {
+                log.warn("[PiAgent] 离线包 SHA-256 不符（期望 {} 实际 {}），不用它", expectedSha, actualSha);
+                return false;
+            }
+            int files = unzipTo(temp, installDir);
+            if (!piInstalled()) {
+                log.warn("[PiAgent] 离线包解压完但版本/入口不对（锁定 {}），不用它", properties.getPackageVersion());
+                return false;
+            }
+            log.info("[PiAgent] 离线包校验通过：{} 个文件 / {} MB，已解压到 {}", files,
+                    String.format(java.util.Locale.ROOT, "%.1f", bytes / 1024.0 / 1024.0), installDir);
+            return true;
+        } catch (Exception e) {
+            log.warn("[PiAgent] 离线包安装失败，回退 npm：{}", e.getMessage());
+            return false;
+        } finally {
+            try {
+                Files.deleteIfExists(temp);
+            } catch (IOException ignored) {
+                // 临时文件删不掉不影响下次安装（名字带 nanoTime 不冲突）
+            }
+        }
+    }
+
+    /** 解压条目必须落在 node_modules/ 下：拒绝绝对路径、盘符路径与含 .. 的条目（zip-slip 防护）。 */
+    static boolean safeOfflineEntry(String entryName) {
+        if (entryName == null) {
+            return false;
+        }
+        // 先统一分隔符再判：zip 里正反斜杠都有可能出现（Windows 工具打的包是反斜杠）
+        String normalized = entryName.replace('\\', '/');
+        if (!normalized.startsWith("node_modules/")) {
+            return false;
+        }
+        // -1：保留末尾空段（"node_modules/" 这种尾巴要拒掉）
+        for (String part : normalized.split("/", -1)) {
+            if (part.equals("..") || part.isEmpty()) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** 把 zip 解压进目标目录（条目相对目标目录）；返回解压出的文件数。 */
+    static int unzipTo(Path zip, Path target) throws IOException {
+        int files = 0;
+        try (ZipInputStream zis = new ZipInputStream(Files.newInputStream(zip))) {
+            ZipEntry entry;
+            while ((entry = zis.getNextEntry()) != null) {
+                if (entry.isDirectory()) {
+                    continue;
+                }
+                if (!safeOfflineEntry(entry.getName())) {
+                    throw new IOException("离线包里有越界条目：" + entry.getName());
+                }
+                Path out = target.resolve(entry.getName().replace('/', java.io.File.separatorChar)).normalize();
+                if (!out.startsWith(target)) {
+                    throw new IOException("离线包条目逃逸出目标目录：" + entry.getName());
+                }
+                Files.createDirectories(out.getParent());
+                try (OutputStream o = Files.newOutputStream(out)) {
+                    zis.transferTo(o);
+                }
+                files++;
+            }
+        }
+        return files;
     }
 
     /** pi 本体是否装好：包版本与锁定版本一致，且 CLI 入口在。 */

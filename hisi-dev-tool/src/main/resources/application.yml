@@ -404,13 +404,14 @@ merge-analysis:
 piagent:
   enabled: true
   # pi 安装目录与配置目录：默认在后端项目内（lib/pi、lib/pi-agent，已 gitignore）。
-  # 首次启动自动 npm install（需要 node + npm）；每台拉取分支的机器各有自己的一份。
+  # 安装优先走 classpath 离线包（pi-offline/pi-node_modules.zip，SHA-256 校验，内网零拉取）；
+  # 离线包缺失或校验失败才回退 npm（piagent.offline-enabled=false 关掉离线包则完全走 npm）。
   install-dir: lib/pi
   # 配置目录按实例隔离到 user.home 下（2026-12-17 大项目复测）：多个后端实例共用工作目录里的
   # lib/pi-agent 会互相覆盖 models.json——里面写的是「本实例回环代理端口」，demo(8080) 一启动
   # 就把 study(8081) 的配置冲掉，study 的 pi 全量 ECONNREFUSED。
   agent-dir: ${user.home}/.hisi-devtool/pi-agent
-  package-version: 1.6.0
+  package-version: 1.10.0
   registry: https://registry.npmmirror.com
   # 模型网关（Anthropic 协议）
   model-base-url: http://1.95.145.190:8888

@@ -17,6 +17,7 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * 启动自检：pi 是否算“已安装”，以及没装上时会不会在流执行前补装。
@@ -25,7 +26,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 @DisplayName("PiAgentInstaller 启动自检与补装")
 class PiAgentInstallerTest {
 
-    private static final String VERSION = "1.6.0";
+    private static final String VERSION = "1.10.0";
 
     private final ObjectMapper mapper = new ObjectMapper();
 
@@ -166,6 +167,84 @@ class PiAgentInstallerTest {
         installer.ensureReady();
 
         verify(installer, never()).ensure();
+    }
+
+    @Test
+    @DisplayName("离线包条目白名单：只认 node_modules/ 前缀，绝对路径、盘符路径、.. 一律拒绝（zip-slip 防护）")
+    void offlineEntryWhitelistRejectsEscapes() {
+        assertThat(PiAgentInstaller.safeOfflineEntry("node_modules/@earendil-works/pi-ai/package.json")).isTrue();
+        // Windows 工具打的包可能是反斜杠分隔
+        assertThat(PiAgentInstaller.safeOfflineEntry("node_modules\\@earendil-works\\pi-ai\\package.json")).isTrue();
+        assertThat(PiAgentInstaller.safeOfflineEntry(null)).isFalse();
+        assertThat(PiAgentInstaller.safeOfflineEntry("package.json")).isFalse();
+        assertThat(PiAgentInstaller.safeOfflineEntry("/etc/passwd")).isFalse();
+        assertThat(PiAgentInstaller.safeOfflineEntry("C:/Windows/system32/config")).isFalse();
+        assertThat(PiAgentInstaller.safeOfflineEntry("node_modules/../../evil.txt")).isFalse();
+        assertThat(PiAgentInstaller.safeOfflineEntry("node_modules/../evil.txt")).isFalse();
+        assertThat(PiAgentInstaller.safeOfflineEntry("node_modules/")).isFalse();
+    }
+
+    @Test
+    @DisplayName("离线包解压：条目落进目标目录、目录条目跳过、越界条目让整次解压失败")
+    void offlineUnzipWritesFilesAndRejectsEscapes() throws Exception {
+        Path zip = dir.resolve("offline.zip");
+        try (java.util.zip.ZipOutputStream zos = new java.util.zip.ZipOutputStream(Files.newOutputStream(zip))) {
+            zos.putNextEntry(new java.util.zip.ZipEntry("node_modules/a/"));
+            zos.closeEntry();
+            zos.putNextEntry(new java.util.zip.ZipEntry("node_modules/a/b.txt"));
+            zos.write("b".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            zos.closeEntry();
+        }
+        Path target = dir.resolve("install");
+        assertThat(PiAgentInstaller.unzipTo(zip, target)).isEqualTo(1);
+        assertThat(target.resolve("node_modules").resolve("a").resolve("b.txt")).exists();
+
+        Path slip = dir.resolve("slip.zip");
+        try (java.util.zip.ZipOutputStream zos = new java.util.zip.ZipOutputStream(Files.newOutputStream(slip))) {
+            zos.putNextEntry(new java.util.zip.ZipEntry("node_modules/../../evil.txt"));
+            zos.write("e".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            zos.closeEntry();
+        }
+        Path target2 = dir.resolve("install2");
+        assertThatThrownBy(() -> PiAgentInstaller.unzipTo(slip, target2))
+                .isInstanceOf(java.io.IOException.class)
+                .hasMessageContaining("越界");
+        assertThat(dir.resolve("evil.txt")).doesNotExist();
+    }
+
+    @Test
+    @DisplayName("离线包随包发布且与摘要一致：改 zip 忘了更新 sha256 时这里立刻红")
+    void offlinePackageShipsWithMatchingChecksum() throws Exception {
+        try (var zip = getClass().getClassLoader().getResourceAsStream(PiAgentInstaller.OFFLINE_PACKAGE);
+             var sha = getClass().getClassLoader().getResourceAsStream(PiAgentInstaller.OFFLINE_SHA256)) {
+            assertThat(zip).as("离线包缺失时内网全新安装只能回退 npm").isNotNull();
+            assertThat(sha).isNotNull();
+            java.security.MessageDigest digest = java.security.MessageDigest.getInstance("SHA-256");
+            byte[] buf = new byte[1 << 16];
+            int n;
+            while ((n = zip.read(buf)) > 0) {
+                digest.update(buf, 0, n);
+            }
+            String expected = new String(sha.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8).trim().toLowerCase(java.util.Locale.ROOT);
+            assertThat(java.util.HexFormat.of().formatHex(digest.digest()))
+                    .as("离线包与 sha256 不配套：换了 zip 必须同步换 sha256 文件").isEqualTo(expected);
+        }
+        // 条目前缀锁死：解压后 CLI 入口必须落在 installDir/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js。
+        // 2026-12-21 真机：打包脚本把条目打成 node_modules/node_modules/… 双重前缀，解压完「版本/入口不对」，
+        // 单测全绿也拦不住——中央目录里有没有这条路径在这里锁死
+        try (var zip = new java.util.zip.ZipInputStream(
+                getClass().getClassLoader().getResourceAsStream(PiAgentInstaller.OFFLINE_PACKAGE))) {
+            boolean hasCliEntry = false;
+            java.util.zip.ZipEntry entry;
+            while ((entry = zip.getNextEntry()) != null) {
+                if (entry.getName().replace('\\', '/').equals(
+                        "node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js")) {
+                    hasCliEntry = true;
+                    break;
+                }
+            }
+            assertThat(hasCliEntry).as("离线包里没有正确前缀的 CLI 入口（检查打包脚本的条目前缀）").isTrue();
+        }
     }
 
     private Path packageJson() {
