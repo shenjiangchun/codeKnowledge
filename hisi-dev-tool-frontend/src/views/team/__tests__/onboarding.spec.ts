@@ -4,7 +4,7 @@ import { buildOnboardingSteps, onboardingRole, type OnboardingInput } from '../o
 function input(over: Partial<OnboardingInput> = {}): OnboardingInput {
   return {
     isAdmin: false, isLead: false, isMember: false, hasProject: false,
-    approvedMemberCount: 0, ownAgentCount: 0, usableAgentCount: 0, memberRuntimeCount: 0,
+    approvedMemberCount: 0, ownAgentCount: 0, usableAgentCount: 0, myDispatchedCount: 0, memberRuntimeCount: 0,
     issueCount: 0, myIssueCount: 0, myDocCount: 0, hasCodeLocation: false,
     ...over,
   }

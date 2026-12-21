@@ -7,7 +7,7 @@
  */
 export type AnalysisKind = 'ram-demand' | 'ram-status' | 'merge' | 'log'
 
-export function canCreateAnalysis(isAdmin: boolean): boolean {
+export function canCreateAnalysis(_isAdmin: boolean): boolean {
   // 拍板①：登录即可发起分析；保留参数签名以兼容既有调用与测试
   return true
 }
