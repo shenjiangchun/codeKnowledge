@@ -315,6 +315,18 @@ public class E2eStage implements StageHandler {
             }
         }
 
+        // 常规启动检查：这一步的服务是智能体自己启动的，它可以在启动时绕开项目本身的问题
+        // （2026-12-20 真机：交付改了 pom 让项目按常规方式起不来，智能体启动时手工换了 classpath 里的 slf4j）。
+        // 其余都通过了才查——没通过的本来就要回开发；确定性启动回落的那条路本身就是常规启动，不用再查。
+        if (allPassed && agentLaunched) {
+            String plainStartFailure = plainStartGuard(ctx, worktree, steps);
+            if (plainStartFailure != null) {
+                allPassed = false;
+                failure = plainStartFailure;
+                output.put("serviceOutputTail", plainStartFailure);
+            }
+        }
+
         output.put("steps", steps);
         output.put("passed", allPassed);
         if (!allPassed) {
@@ -360,11 +372,8 @@ public class E2eStage implements StageHandler {
         AtomicReference<TargetProcessInfo> infoRef = new AtomicReference<>();
         AtomicReference<String> statusRef = new AtomicReference<>("LAUNCHING");
         try {
-            baselineWt = Files.createTempDirectory(worktree.getParent(), "wb-baseline-");
-            CommandRunner.Result checkedOut = runner.run(baselineDir,
-                    List.of("git", "worktree", "add", "--detach", slash(baselineWt), baseBranch),
-                    ctx::log, 5, TimeUnit.MINUTES, null, null);
-            if (!checkedOut.ok()) {
+            baselineWt = checkoutBaseline(baselineDir, worktree, baseBranch, ctx);
+            if (baselineWt == null) {
                 steps.add("基线对照：没有做成（基线 " + baseBranch + " 检出失败），未通过用例照旧计入");
                 return 0;
             }
@@ -395,12 +404,121 @@ public class E2eStage implements StageHandler {
             return 0;
         } finally {
             processManager.shutdown(sessionId);
-            if (baselineWt != null) {
-                runner.run(baselineDir, List.of("git", "worktree", "remove", "--force", slash(baselineWt)),
-                        ctx::log, 2, TimeUnit.MINUTES, null, null);
-                runner.run(baselineDir, List.of("git", "worktree", "prune"),
-                        ctx::log, 2, TimeUnit.MINUTES, null, null);
+            dropWorktree(baselineDir, baselineWt, ctx);
+        }
+    }
+
+    /** 把基线分支检出到工作区旁的临时目录（不进主仓库目录），给基线对照和常规启动检查用；检不出返回 null。 */
+    private Path checkoutBaseline(Path baselineDir, Path worktree, String baseBranch, StageContext ctx) throws IOException {
+        Path baselineWt = Files.createTempDirectory(worktree.getParent(), "wb-baseline-");
+        CommandRunner.Result checkedOut = runner.run(baselineDir,
+                List.of("git", "worktree", "add", "--detach", slash(baselineWt), baseBranch),
+                ctx::log, 5, TimeUnit.MINUTES, null, null);
+        return checkedOut.ok() ? baselineWt : null;
+    }
+
+    private void dropWorktree(Path baselineDir, Path baselineWt, StageContext ctx) {
+        if (baselineWt == null) {
+            return;
+        }
+        runner.run(baselineDir, List.of("git", "worktree", "remove", "--force", slash(baselineWt)),
+                ctx::log, 2, TimeUnit.MINUTES, null, null);
+        runner.run(baselineDir, List.of("git", "worktree", "prune"),
+                ctx::log, 2, TimeUnit.MINUTES, null, null);
+    }
+
+    // ──────────────────────────── 常规启动检查 ────────────────────────────
+
+    /**
+     * 交付的代码必须还能按常规方式启动：不用智能体的启动方式，直接用「编译产物 + 依赖」起一次。
+     * 2026-12-20 真机（run #5）：交付改了 pom.xml，slf4j-api 解析成 1.7.36、和 logback 1.4.11 对不上，常规方式起不来；
+     * E2E 没拦住——这一步的服务是智能体自己启动的，它启动时手工换了 classpath 里的 slf4j。
+     * 只在基线能按常规方式启动时才下结论：基线自己都起不来（要特殊环境）的项目，修复后起不来不一定是修复的账；
+     * 基线没检查成（检出失败、构建失败）同样不下结论。
+     *
+     * @return null 表示通过或不下结论；否则是失败原因，回到开发时拿到的就是它
+     */
+    String plainStartGuard(StageContext ctx, Path worktree, List<String> steps) {
+        StringBuilder fixOutput = new StringBuilder();
+        String fixFailure = plainStart(worktree, "wb-e2e-" + ctx.run().getId() + "-fixplain", ctx, fixOutput);
+        if (fixFailure == null) {
+            steps.add("常规启动检查：通过（不靠智能体的启动方式，编译产物 + 依赖直接能起）");
+            ctx.log(steps.get(steps.size() - 1));
+            return null;
+        }
+        String baseBranch = ctx.run().getBaseBranch();
+        String baseline = ctx.item().getProjectPath();
+        Path baselineDir = isBlank(baseline) ? null : Path.of(baseline);
+        if (baselineDir == null || isBlank(baseBranch) || !Files.isDirectory(baselineDir)) {
+            steps.add("常规启动检查：修复后按常规方式起不来（" + firstLine(fixFailure) + "），但没有基线可比，不下结论");
+            ctx.log(steps.get(steps.size() - 1));
+            return null;
+        }
+        ctx.log("交付的代码按常规方式起不来（" + firstLine(fixFailure) + "），对照基线 " + baseBranch + " 能不能起");
+        Path baselineWt = null;
+        try {
+            baselineWt = checkoutBaseline(baselineDir, worktree, baseBranch, ctx);
+            if (baselineWt == null) {
+                steps.add("常规启动检查：没有做成（基线 " + baseBranch + " 检出失败），不下结论");
+                return null;
             }
+            if (!build(baselineWt, ctx).ok()) {
+                steps.add("常规启动检查：没有做成（基线构建失败），不下结论");
+                return null;
+            }
+            String baselineFailure = plainStart(baselineWt, "wb-e2e-" + ctx.run().getId() + "-baselineplain", ctx,
+                    new StringBuilder());
+            String verdict = plainStartVerdict(fixFailure, baselineFailure, baseBranch, fixOutput.toString());
+            steps.add(verdict != null
+                    ? "常规启动检查：没有通过——基线 " + baseBranch + " 能按常规方式启动，交付后起不来"
+                    : "常规启动检查：修复后按常规方式起不来，基线自己也起不来（" + firstLine(baselineFailure) + "），不下结论");
+            ctx.log(steps.get(steps.size() - 1));
+            return verdict;
+        } catch (Exception e) {
+            ctx.log("常规启动检查没有做成：" + e.getMessage());
+            steps.add("常规启动检查：没有做成（" + e.getMessage() + "），不下结论");
+            return null;
+        } finally {
+            processManager.shutdown("wb-e2e-" + ctx.run().getId() + "-baselineplain");
+            dropWorktree(baselineDir, baselineWt, ctx);
+        }
+    }
+
+    /**
+     * 常规启动检查的结论：修复后起不来、而基线能起，才算这次修复的账，原因里带上修复后启动时的输出
+     * （模型回到开发时要据此判断是构建配置、依赖版本还是启动类被改坏了）。修复后能起、基线也起不来，都返回 null。
+     */
+    static String plainStartVerdict(String fixFailure, String baselineFailure, String baseBranch, String fixOutput) {
+        if (fixFailure == null || baselineFailure != null) {
+            return null;
+        }
+        String output = fixOutput == null ? "" : fixOutput.strip();
+        return "交付的代码按常规方式起不来：不用智能体的启动方式，直接用「编译产物 + 依赖」启动时失败，而基线 "
+                + baseBranch + " 用同样的方式能起。多半是这次改动动了构建配置、依赖版本或启动类，请改回常规方式能起。"
+                + "修复后启动时的输出：\n" + (output.isBlank() ? fixFailure : head(output, 3000));
+    }
+
+    private static String firstLine(String text) {
+        if (text == null) {
+            return "";
+        }
+        int lineBreak = text.indexOf('\n');
+        return (lineBreak < 0 ? text : text.substring(0, lineBreak)).strip();
+    }
+
+    /**
+     * 按常规方式启动一次（和基线对照走的是同一条路），起没起成都随即停掉。
+     *
+     * @return null 表示起来了；否则是失败原因（带服务输出尾部）
+     */
+    String plainStart(Path dir, String sessionId, StageContext ctx, StringBuilder output) {
+        AtomicReference<TargetProcessInfo> infoRef = new AtomicReference<>();
+        AtomicReference<String> statusRef = new AtomicReference<>("LAUNCHING");
+        try {
+            return startService(dir, sessionId, infoRef, statusRef, ctx);
+        } finally {
+            output.append(String.join("\n", processManager.getOutputLines(sessionId, 400)));
+            processManager.shutdown(sessionId);
         }
     }
 
