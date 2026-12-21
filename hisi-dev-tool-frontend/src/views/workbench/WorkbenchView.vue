@@ -229,8 +229,17 @@ async function handlePendingHandoff() {
   if (handlingHandoff) return
   const qItemId = Number(route.query.itemId)
   if (Number.isFinite(qItemId) && qItemId > 0) {
-    store.setPendingHandoff(qItemId, route.query.autofix === '1')
-    await router.replace({ path: '/workbench' })
+    // 转存会立刻触发下面盯着 pendingHandoff 的 watch；真的路由替换是异步的，watch 跑的时候 query 还在，
+    // 再进来走的还是这个分支——一层套一层，页面报 Maximum recursive updates exceeded
+    // （2026-12-21 深链打开监视器时复现）。所以转存、替换路由期间一直占着，替换完由这里接着消费
+    handlingHandoff = true
+    try {
+      store.setPendingHandoff(qItemId, route.query.autofix === '1')
+      await router.replace({ path: '/workbench' })
+    } finally {
+      handlingHandoff = false
+    }
+    await handlePendingHandoff()
     return
   }
   const handoff = store.consumePendingHandoff()

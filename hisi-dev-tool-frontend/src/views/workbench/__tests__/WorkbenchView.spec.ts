@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { defineComponent, h, nextTick } from 'vue'
 import { flushPromises, mount, RouterLinkStub, type VueWrapper } from '@vue/test-utils'
 // 静态导入：vi.mock 会被提升到它前面，替身 store 在组件第一次被导入时造好
@@ -10,10 +10,12 @@ const { mocks } = vi.hoisted(() => ({
     autofix: vi.fn(), autofixBatch: vi.fn(), replace: vi.fn(),
     /** 替身 store 的状态（ref），用例里直接改 */
     state: null as any,
+    /** 替身路由：深链用例在挂载前往 query 里放 itemId，replace 时清掉（和真的路由一样） */
+    route: { query: {} as Record<string, string>, path: '/workbench' },
   },
 }))
 vi.mock('vue-router', () => ({
-  useRoute: () => ({ query: {}, path: '/workbench' }),
+  useRoute: () => mocks.route,
   useRouter: () => ({ replace: mocks.replace }),
 }))
 vi.mock('@/api/workbench', () => ({
@@ -27,11 +29,16 @@ vi.mock('@/stores/workbench', async () => {
     summary: ref({ total: '1', open: '0', done: '1', failed: '0', ignored: '0', vanished: '0' }),
     items: ref<any[]>([]),
     runs: ref<any[]>([]),
-    pendingHandoff: null,
+    pendingHandoff: null as { itemId: number; autofix: boolean } | null,
     load: mocks.load,
     applyRun: mocks.applyRun,
-    consumePendingHandoff: () => null,
-    setPendingHandoff: vi.fn(),
+    // 和真的 store 一样：转存每次换一个新对象（组件里有 watch 盯着它），消费时取走并清空
+    setPendingHandoff: vi.fn((itemId: number, autofix = false) => { state.pendingHandoff = { itemId, autofix } }),
+    consumePendingHandoff: () => {
+      const handoff = state.pendingHandoff
+      state.pendingHandoff = null
+      return handoff
+    },
   })
   mocks.state = state
   return { useWorkbenchStore: () => state }
@@ -115,5 +122,39 @@ describe('工作台：从待办详情打开运行监视器', () => {
     await nextTick()
     expect(wrapper.findComponent({ name: 'RunMonitor' }).exists()).toBe(false)
     expect(wrapper.find('.drawer-stub').exists()).toBe(false)
+  })
+})
+
+describe('工作台：带 ?itemId 的深链进入', () => {
+  let wrapper: VueWrapper | undefined
+  beforeEach(() => {
+    mocks.route.query = { itemId: String(DONE_ITEM.id) }
+    mocks.state.pendingHandoff = null
+    // 真的路由替换是异步的：调用之后要过几拍 query 才清掉。替身也延后清，否则复现不了「watch 先于路由看到旧 query」
+    mocks.replace.mockReset().mockImplementation(() => new Promise<void>(resolve => {
+      setTimeout(() => { mocks.route.query = {}; resolve() }, 0)
+    }))
+  })
+  afterEach(() => {
+    wrapper?.unmount()
+    mocks.route.query = {}
+    mocks.state.pendingHandoff = null
+  })
+
+  it('转存衔接动作、替换路由，然后消费一次：不递归，直接打开这条待办的监视器', async () => {
+    // 2026-12-21 真机：深链打开时转存会立刻触发盯着 pendingHandoff 的 watch，那一刻路由还没替换完，
+    // watch 再进来走的还是转存分支——一层套一层，页面报 Maximum recursive updates exceeded
+    wrapper = await mountView()
+    // 等路由替换落地（替身延后清 query），组件再接着消费
+    await new Promise(resolve => setTimeout(resolve, 20))
+    await flushPromises()
+
+    expect(mocks.state.setPendingHandoff).toHaveBeenCalledTimes(1)
+    expect(mocks.state.setPendingHandoff).toHaveBeenCalledWith(DONE_ITEM.id, false)
+    expect(mocks.replace).toHaveBeenCalledTimes(1)
+    expect(mocks.replace).toHaveBeenCalledWith({ path: '/workbench' })
+    expect(mocks.state.pendingHandoff).toBeNull()
+    expect(wrapper.find('.drawer-stub').exists()).toBe(false)
+    expect(wrapper.findComponent({ name: 'RunMonitor' }).props('runId')).toBe(25)
   })
 })
