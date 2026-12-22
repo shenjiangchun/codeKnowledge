@@ -238,6 +238,16 @@ const routes: RouteRecordRaw[] = [
     }
   },
   {
+    // 工具审批（Piora 内核借鉴 P4）：ask/review 门禁拦下的写/执行类工具调用，管理员批准/驳回
+    path: '/admin/tool-approvals',
+    name: 'ToolApprovals',
+    component: () => import('@/views/admin/ToolApprovalsView.vue'),
+    meta: {
+      title: '工具审批',
+      requiresAdmin: true
+    }
+  },
+  {
     // 团队项目注册表：全员可达（按可见性过滤），成员管理由后端按角色裁决
     path: '/admin/projects',
     name: 'TeamProjects',

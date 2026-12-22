@@ -37,7 +37,9 @@
             :title="'回归结果：' + regressionLines.join('；')" />
           <div v-for="m in messages" :key="m.seq" class="tl-item" :class="m.type">
               <div class="tl-meta">
-                <el-tag size="small" type="info">{{ m.type }}</el-tag>
+                <el-tag size="small" :type="m.type === 'system' ? 'info' : 'primary'" effect="plain">
+                  {{ m.type === 'system' ? '系统' : m.type }}
+                </el-tag>
                 <span class="muted">#{{ m.seq }} {{ formatTime(m.createdAt) }}</span>
                 <span v-if="m.outputTruncated" class="muted">（过长已截断）</span>
               </div>
