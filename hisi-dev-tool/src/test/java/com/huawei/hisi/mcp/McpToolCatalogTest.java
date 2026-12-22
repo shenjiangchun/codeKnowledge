@@ -108,6 +108,14 @@ class McpToolCatalogTest {
         out.put("browser_screenshot", params());
         out.put("browser_close", params());
         out.put("browser_wait_for_user", params("purpose", p(true, "string")));
+        // 2026-12-22（Piora 内核借鉴 E1/E2）新增：计划工具
+        out.put("plan_submit", params("markdown", p(true, "string")));
+        out.put("plan_update_steps", params("steps", p(true, "string")));
+        out.put("plan_update_goal", params("goal", p(true, "string")));
+        // 2026-12-22（Piora 内核借鉴 F6）新增：SSH 工具
+        out.put("ssh_exec", params("host", p(true, "string"), "command", p(true, "string")));
+        out.put("ssh_read", params("host", p(true, "string"), "path", p(true, "string")));
+        out.put("ssh_write", params("host", p(true, "string"), "path", p(true, "string"), "content", p(true, "string")));
         return Map.copyOf(out);
     }
 

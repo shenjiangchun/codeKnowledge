@@ -73,6 +73,19 @@ class ToolAuditServiceTest {
     }
 
     @Test
+    @DisplayName("独立审阅按指纹自动批准：有 pending 改状态，没有直接插 approved")
+    void approveByFingerprintFlipsOrInserts() {
+        service.handlePendingApproval(Map.of("s", "s1", "tool", "bash", "fp", "f9"), "s1");
+        service.approveByFingerprint("s1", "bash", "f9");
+        service.approveByFingerprint("s1", "bash", "f-new");
+
+        List<Map<String, Object>> approved = jdbc.queryForList(
+                "SELECT tool, fingerprint FROM agent_tool_approval WHERE status='approved'");
+        assertThat(approved).hasSize(2);
+        assertThat(service.pendingApprovals(10)).isEmpty();
+    }
+
+    @Test
     @DisplayName("审计事件逐条落库：调用/结果阶段与出错标志都分开")
     void auditEventsLandAsRows() {
         service.handleAuditEvent("tool_audit", Map.of("s", "s1", "tool", "write", "fp", "f1"), "workbench-dev", "s1");

@@ -51,6 +51,25 @@ public class PiAgentProperties {
     private int deadlineMinutes = 60;
 
     /**
+     * SSH 工具（2026-12-22，Piora 内核借鉴 F6）：智能体操作远程主机的执行与文件工具。
+     * 主机清单来自每实例的配置目录（默认 ~/.hisi-devtool/ssh.json），主机指纹 TOFU（首次信任、变化拒绝）。
+     */
+    private Ssh ssh = new Ssh();
+
+    @Data
+    public static class Ssh {
+
+        /** 总开关（piagent.ssh.enabled）。 */
+        private boolean enabled = true;
+
+        /** 主机清单文件（piagent.ssh.config-file）；空 = ~/.hisi-devtool/ssh.json。 */
+        private String configFile = "";
+
+        /** 单条命令/传输时限秒（piagent.ssh.timeout-seconds）。 */
+        private int timeoutSeconds = 30;
+    }
+
+    /**
      * 浏览器工具（2026-12-22，Piora 内核借鉴 P2）：agent-browser CLI（原生 Rust，零 Playwright/Puppeteer），
      * 浏览器内核走 CDP——executable-path 空着就用系统 Edge/Chrome（Windows 自带，零捆绑）。
      */
@@ -84,6 +103,12 @@ public class PiAgentProperties {
 
         /** 工具调用审计开关（piagent.tool-permission.audit）。 */
         private boolean audit = true;
+
+        /** review 模式的独立审阅模型（piagent.tool-permission.review-model-id）；空 = 用主模型。 */
+        private String reviewModelId = "";
+
+        /** 审阅调用的时限秒（piagent.tool-permission.review-timeout-seconds）。 */
+        private int reviewTimeoutSeconds = 120;
     }
 
     /**

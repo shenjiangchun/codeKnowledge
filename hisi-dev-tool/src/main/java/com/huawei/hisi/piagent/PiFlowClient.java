@@ -47,6 +47,8 @@ public class PiFlowClient {
     private final PromptBudget promptBudget;
     /** 工具门禁账本：审计落库、审批单、批准文件（2026-12-22，Piora 内核借鉴 P1）。 */
     private final ToolAuditService toolAuditService;
+    /** review 模式的独立审阅模型（2026-12-22，Piora 内核借鉴 D4）；空 = review 行为同 ask。 */
+    private final ToolReviewer toolReviewer;
 
     private final Set<PiProcess> live = ConcurrentHashMap.newKeySet();
     /** 会话 → 工作目录（子代理继承父会话的工作目录用；会话结束时清掉）。 */
@@ -57,7 +59,8 @@ public class PiFlowClient {
                         @Value("${anthropic.api-key:}") String anthropicApiKey,
                         com.huawei.hisi.llmgateway.LlmGatewayProperties gatewayProperties,
                         com.huawei.hisi.llmgateway.LlmProxyController llmProxyController,
-                        ToolAuditService toolAuditService) {
+                        ToolAuditService toolAuditService,
+                        @org.springframework.context.annotation.Lazy ToolReviewer toolReviewer) {
         this.properties = properties;
         this.installer = installer;
         this.anthropicApiKey = anthropicApiKey;
@@ -67,6 +70,7 @@ public class PiFlowClient {
         this.concurrency = new Semaphore(properties.getMaxConcurrentProcesses());
         this.deadlineMinutes = properties.getDeadlineMinutes();
         this.toolAuditService = toolAuditService;
+        this.toolReviewer = toolReviewer;
     }
 
     /**
@@ -412,6 +416,20 @@ public class PiFlowClient {
             Map<String, Object> payload = raw instanceof Map<?, ?> m ? (Map<String, Object>) m : Map.of();
             try {
                 if ("tool_approval_pending".equals(type)) {
+                    // review 模式：先交给独立审阅模型——判「允许」就按指纹自动批准（下一次同参数调用放行），
+                    // 判「拒绝」或审阅失败落人工队列（宁缺毋滥）
+                    String mode = properties.getToolPermission() == null ? "auto" : properties.getToolPermission().getMode();
+                    if ("review".equals(mode) && toolReviewer != null) {
+                        String decision = toolReviewer.review(sessionId,
+                                payload.get("tool") == null ? null : String.valueOf(payload.get("tool")),
+                                payload.get("args") == null ? null : String.valueOf(payload.get("args")));
+                        if ("approve".equals(decision)
+                                && payload.get("fp") != null) {
+                            toolAuditService.approveByFingerprint(sessionId,
+                                    String.valueOf(payload.get("tool")), String.valueOf(payload.get("fp")));
+                            return;
+                        }
+                    }
                     toolAuditService.handlePendingApproval(payload, sessionId);
                 } else {
                     toolAuditService.handleAuditEvent(type, payload, flow, sessionId);

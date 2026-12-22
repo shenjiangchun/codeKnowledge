@@ -397,6 +397,29 @@ const REASON_FILE_PLATFORM = (tool, target) =>
     + "查不到就把缺什么写进结论里。";
 const REASON_BASH = "bash 被拒绝：命令指向了平台自身的目录（工作区之外）。只能在当前工作目录里操作；"
     + "缺什么资料请用图谱工具查，或把缺的内容写进结论，不要去翻平台自己的文件。";
+const REASON_BASH_RISK = (pattern) =>
+    `bash 被拒绝：命令命中高危模式（${pattern}）。开发任务不需要这类破坏性/系统级命令；`
+    + "确有必要请写进交付说明由人执行。";
+
+// ── bash 高危模式（2026-12-22，Piora 内核借鉴 F3：shell-guard 的风险策略）──
+// 平台路径拦截挡「碰哪」，这里挡「干什么」：递归强删、格式化、关停系统、提权、挖矿/外联下载执行这类
+// 开发任务用不到、出错了不可逆的命令。词面粗筛（假阳性宁可信其有——模型换个写法就能绕，这是兜底不是硬墙）。
+const RISK_PATTERNS = [
+    // rm 带 r 或 f 旗标（-rf / -fr / -r 都算；词面兜底，宁严勿松）
+    { id: "递归强删", re: /\brm\s+-[a-zA-Z]*[rf][a-zA-Z]*\b/i },
+    { id: "Windows 递归强删", re: /\b(rd|rmdir)\s+\/s/i },
+    { id: "del 全盘", re: /\bdel\s+\/[sq]\b/i },
+    { id: "格式化磁盘", re: /\bformat\s+[a-z]:/i },
+    { id: "关停系统", re: /\b(shutdown|reboot|poweroff|halt)\b/i },
+    { id: "提权执行", re: /\b(sudo|su\s+-|runas)\b/i },
+    { id: "改写注册表", re: /\breg\s+(add|delete)\b/i },
+    { id: "外联下载即执行", re: /(curl|wget|Invoke-WebRequest)[^\n|;&]*(\|\s*(sh|bash|cmd|powershell)|-o\s+\S+\.(exe|msi|dll)\s*&&)/i },
+];
+
+function bashRisk(command) {
+    const hit = RISK_PATTERNS.find((p) => p.re.test(String(command ?? "")));
+    return hit ? hit.id : null;
+}
 
 export default function (pi) {
     const mode = process.env.HISI_GUARD_MODE || "off";
@@ -455,7 +478,13 @@ export default function (pi) {
             return undefined;
         }
         if (event.toolName === "bash") {
-            const hit = bashVerdict(event.input?.command, forbiddenSubtrees(roots, cwd, kits), roots, cwd, kits);
+            const command = event.input?.command;
+            const risk = bashRisk(command);
+            if (risk) {
+                console.error(`[hisi-guard] blocked bash (risk:${risk})`);
+                return { block: true, reason: REASON_BASH_RISK(risk) };
+            }
+            const hit = bashVerdict(command, forbiddenSubtrees(roots, cwd, kits), roots, cwd, kits);
             if (hit) {
                 console.error(`[hisi-guard] blocked bash (platform dir) [${hit}]`);
                 return { block: true, reason: REASON_BASH };

@@ -248,6 +248,16 @@ const routes: RouteRecordRaw[] = [
     }
   },
   {
+    // 计划审批（Piora 内核借鉴 E1/E2）：智能体提交的可审实施方案，管理员批准/驳回
+    path: '/admin/plans',
+    name: 'Plans',
+    component: () => import('@/views/admin/PlansView.vue'),
+    meta: {
+      title: '计划审批',
+      requiresAdmin: true
+    }
+  },
+  {
     // 团队项目注册表：全员可达（按可见性过滤），成员管理由后端按角色裁决
     path: '/admin/projects',
     name: 'TeamProjects',

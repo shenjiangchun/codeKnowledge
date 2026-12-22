@@ -572,6 +572,21 @@ public class SQLiteSchemaInitializer {
                 created_at INTEGER DEFAULT (strftime('%s','now'))
             )
             """);
+        // 2026-12-22（Piora 内核借鉴 E1/E2）：计划账——模型提交的计划落版本化文档 + 审批单，验收标准带证据字段
+        jdbcTemplate.execute("""
+            CREATE TABLE IF NOT EXISTS agent_plan (
+                id            INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id    TEXT NOT NULL,
+                flow          TEXT,
+                version       INTEGER NOT NULL,
+                plan_md       TEXT,
+                steps_json    TEXT,
+                goal_json     TEXT,
+                status        TEXT NOT NULL DEFAULT 'pending',
+                reject_reason TEXT,
+                created_at    INTEGER DEFAULT (strftime('%s','now'))
+            )
+            """);
         // 2026-12-15：成员申请建团队项目（普通成员没有建项目的权限，申请后由管理员审批；
         // 通过时管理员照着申请去建项目，建完把 projectId 回填，申请人自动成为项目成员）
         jdbcTemplate.execute("""

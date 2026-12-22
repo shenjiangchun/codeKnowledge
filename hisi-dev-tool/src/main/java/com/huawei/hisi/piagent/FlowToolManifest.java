@@ -80,6 +80,12 @@ public final class FlowToolManifest {
     static final List<String> BROWSER_MCP = List.of("browser_open", "browser_snapshot", "browser_click",
             "browser_type", "browser_screenshot", "browser_close", "browser_wait_for_user");
 
+    /** 计划工具（Piora 内核借鉴 E1/E2）：只在写流（开发）给——模型把方案提交成可审的版本化计划文档。 */
+    static final List<String> PLAN_MCP = List.of("plan_submit", "plan_update_steps", "plan_update_goal");
+
+    /** SSH 工具（Piora 内核借鉴 F6）：远程主机执行/文件——只给开发流（部署与远程验证用）。 */
+    static final List<String> SSH_MCP = List.of("ssh_exec", "ssh_read", "ssh_write");
+
     /**
      * 通用对话的只读工具：图谱 + 日志 + APM。APM 只取查询类——发起会话、执行请求、停止会话会动被测应用，
      * 不属于只读清单。
@@ -137,7 +143,7 @@ public final class FlowToolManifest {
             case "workbench-read" -> new FlowToolManifest(flow, READ_BUILTIN, RAM_MCP, Level.READ, true, null);
             case WORKBENCH_DEV -> new FlowToolManifest(flow,
                     new ArrayList<>(java.util.stream.Stream.concat(READ_BUILTIN.stream(), WRITE_BUILTIN.stream()).toList()),
-                    join(RAM_MCP, MA_MCP, SUBAGENT_MCP, BROWSER_MCP), Level.EXEC, true, null);
+                    join(RAM_MCP, MA_MCP, SUBAGENT_MCP, BROWSER_MCP, PLAN_MCP, SSH_MCP), Level.EXEC, true, null);
             // 子代理清单（Piora 内核借鉴 P2）：开发流的全部工具（读写+执行+图谱+合入分析索引），
             // 但不带子代理/计划工具——子代理不能再拆子代理（嵌套委托禁掉）
             case SUBAGENT_DEV -> new FlowToolManifest(flow,
@@ -171,6 +177,19 @@ public final class FlowToolManifest {
     private static List<String> join(List<String> a, List<String> b, List<String> c, List<String> d) {
         List<String> out = join(a, b, c);
         out.addAll(d);
+        return out;
+    }
+
+    private static List<String> join(List<String> a, List<String> b, List<String> c, List<String> d, List<String> e) {
+        List<String> out = join(a, b, c, d);
+        out.addAll(e);
+        return out;
+    }
+
+    private static List<String> join(List<String> a, List<String> b, List<String> c, List<String> d, List<String> e,
+                                     List<String> f) {
+        List<String> out = join(a, b, c, d, e);
+        out.addAll(f);
         return out;
     }
 

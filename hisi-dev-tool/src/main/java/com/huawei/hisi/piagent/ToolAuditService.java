@@ -145,6 +145,20 @@ public class ToolAuditService {
                 approve ? "approved" : "denied", id) > 0;
     }
 
+    /** 按（会话, 工具, 指纹）直接批准（独立审阅模型判「允许」时用）：已有 pending 就改状态，没有就插 approved。 */
+    public void approveByFingerprint(String sessionId, String tool, String fingerprint) {
+        try {
+            int updated = jdbc.update("UPDATE agent_tool_approval SET status='approved' WHERE session_id=? AND tool=? AND fingerprint=?",
+                    sessionId, tool, fingerprint);
+            if (updated == 0) {
+                jdbc.update("INSERT INTO agent_tool_approval (session_id, tool, fingerprint, status) VALUES (?,?,?,'approved')",
+                        sessionId, tool, fingerprint);
+            }
+        } catch (Exception e) {
+            log.warn("[ToolAudit] 自动批准落库失败: {}", e.getMessage());
+        }
+    }
+
     private static String str(Object value) {
         return value == null ? null : String.valueOf(value);
     }
