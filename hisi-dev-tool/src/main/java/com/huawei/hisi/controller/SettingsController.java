@@ -2,6 +2,7 @@ package com.huawei.hisi.controller;
 
 import com.huawei.hisi.config.ProxyConfig;
 import com.huawei.hisi.model.ApiResponse;
+import com.huawei.hisi.piagent.PiAgentProperties;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.core.io.ClassPathResource;
@@ -34,10 +35,13 @@ public class SettingsController {
 
     private final ProxyConfig proxyConfig;
     private final org.springframework.core.env.Environment environment;
+    private final PiAgentProperties piAgentProperties;
 
-    public SettingsController(ProxyConfig proxyConfig, org.springframework.core.env.Environment environment) {
+    public SettingsController(ProxyConfig proxyConfig, org.springframework.core.env.Environment environment,
+                              PiAgentProperties piAgentProperties) {
         this.proxyConfig = proxyConfig;
         this.environment = environment;
+        this.piAgentProperties = piAgentProperties;
     }
 
     /**
@@ -191,6 +195,29 @@ public class SettingsController {
     }
 
     // ==================== 代理配置（运行时热修改） ====================
+
+    /**
+     * P8 修复（2026-12-22）：工具门禁模式与 SSH 主机清单此前在 UI 无处可看（体验轮 P0-2）。
+     * 只读展示 + 指引：门禁模式改 application.yml（piagent.tool-permission.mode），SSH 主机清单是文件配置。
+     */
+    @GetMapping("/agent-safety")
+    public ApiResponse<Map<String, Object>> agentSafety() {
+        PiAgentProperties.ToolPermission tp = piAgentProperties.getToolPermission();
+        PiAgentProperties.Ssh ssh = piAgentProperties.getSsh();
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("toolPermissionMode", tp == null ? "auto" : tp.getMode());
+        out.put("toolPermissionAudit", tp != null && tp.isAudit());
+        String sshFile = ssh == null ? "" : ssh.getConfigFile();
+        out.put("sshEnabled", ssh != null && ssh.isEnabled());
+        out.put("sshConfigFile", (sshFile == null || sshFile.isBlank())
+                ? Paths.get(System.getProperty("user.home"), ".hisi-devtool", "ssh.json").toString()
+                : sshFile);
+        out.put("sshConfigExists", Files.isRegularFile(Path.of(
+                (sshFile == null || sshFile.isBlank())
+                        ? Paths.get(System.getProperty("user.home"), ".hisi-devtool", "ssh.json").toString()
+                        : sshFile)));
+        return ApiResponse.success(out);
+    }
 
     /**
      * 获取当前代理配置（代理密码用占位代替原值）

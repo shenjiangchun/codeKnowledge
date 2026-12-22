@@ -45,3 +45,21 @@ export function getProxySettings(): Promise<ProxySettings> {
 export function saveProxySettings(proxy: ProxySettings): Promise<void> {
   return request.post('/settings/proxy', proxy)
 }
+
+/** P8（2026-12-22）：工具门禁模式与 SSH 主机清单的只读快照（仅管理员；设置页展示用）。 */
+export interface AgentSafety {
+  toolPermissionMode: string
+  toolPermissionAudit: boolean
+  sshEnabled: boolean
+  sshConfigFile: string
+  sshConfigExists: boolean
+}
+
+export function getAgentSafety(): Promise<AgentSafety> {
+  return request.get<AgentSafety & { data?: AgentSafety }>('/settings/agent-safety').then(resp => unwrap(resp))
+}
+
+/** P8（2026-12-22）：全量数据导出（zip，含 SHA-256 清单）；blob 下载。 */
+export function downloadDataExport(): Promise<Blob> {
+  return request.get<Blob>('/settings/export-data', { responseType: 'blob' })
+}

@@ -324,6 +324,11 @@ public class DevelopStage implements StageHandler {
             if (path.startsWith("\"") && path.endsWith("\"")) {
                 path = path.substring(1, path.length() - 1);
             }
+            // P8 修复（2026-12-22）：工具自己的产物（E2E 启动日志、合入分析缓存等写在 worktree/.hisi-devtool/）
+            // 混进过交付清单与提交（m2 体验轮实测 run #22 清单里出现 .hisi-devtool/e2e-start.log）。
+            if (path.startsWith(".hisi-devtool/")) {
+                continue;
+            }
             if (isBuildOutput(path, worktree, moduleRoots) || out.contains(path)) {
                 continue;
             }

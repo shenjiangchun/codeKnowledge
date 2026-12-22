@@ -22,11 +22,9 @@ import { ElMessage } from 'element-plus'
 import { Plus, Close } from '@element-plus/icons-vue'
 import { useAppStore } from '@/stores/app'
 import { startRamSession, type ImageContent } from '@/api/ram'
-import { emptyProjectCandidatesHint, projectApi } from '@/api/project'
-import { listRemoteProjects } from '@/api/remote-project'
+import { emptyProjectCandidatesHint } from '@/api/project'
+import { loadMergedProjectOptions } from '@/components/layout/projectScanCache'
 import { projectGroupApi, type ProjectGroup } from '@/api/projectGroup'
-import type { GitRepositoryInfo } from '@/types/callchain'
-import type { RemoteProject } from '@/types/remote-project'
 import type { UploadFile } from 'element-plus'
 
 const router = useRouter()
@@ -34,7 +32,7 @@ const appStore = useAppStore()
 
 const rawInput = ref<string>('')
 const manualInput = ref<string>('')
-const projects = ref<GitRepositoryInfo[]>([])
+const projects = ref<Array<{ name: string; path: string }>>([])
 const loadingProjects = ref<boolean>(false)
 const submitting = ref<boolean>(false)
 const showAdvanced = ref<boolean>(false)  // R-14: Toggle for advanced project selection options
@@ -147,32 +145,9 @@ function addManualPath(): void {
 async function loadProjects(): Promise<void> {
   loadingProjects.value = true
   try {
-    // 并行加载本地项目 + 已克隆远端项目
-    const [localList, remoteList] = await Promise.allSettled([
-      projectApi.scanGitRepos() as Promise<unknown>,
-      listRemoteProjects() as Promise<unknown>
-    ])
-
-    const local = localList.status === 'fulfilled' && Array.isArray(localList.value)
-      ? localList.value as GitRepositoryInfo[]
-      : []
-    const cloned = remoteList.status === 'fulfilled' && Array.isArray(remoteList.value)
-      ? (remoteList.value as RemoteProject[])
-          .filter(r => r.cloneStatus === 'CLONED')
-          .map(r => ({
-            name: r.name,
-            // Use fullPath if available, otherwise fallback to localPath for backward compatibility
-            path: r.fullPath || r.localPath,
-            branch: r.branch || 'main',
-            clean: true,
-            source: 'cloned' as const
-          }))
-      : []
-
-    // Dedup by project name (not path), prioritizing remote projects (correct KG path)
-    const clonedNames = new Set(cloned.map(p => p.name))
-    const dedupedLocal = local.filter(p => !clonedNames.has(p.name))
-    projects.value = [...cloned, ...dedupedLocal]
+    // P8 修复（2026-12-22）：候选 = 本地扫描 + 已克隆远端 + 已建图/团队登记的代码目录（与「在看项目」抽屉同源）。
+    // 以前只取前两个源，管理员没配 PROJECT_DIR 时下拉为空、成员被挡在门外（m1 体验轮最痛点）。
+    projects.value = await loadMergedProjectOptions()
   } catch (error) {
     const msg = error instanceof Error ? error.message : '扫描项目失败'
     ElMessage.warning(`未能加载项目列表：${msg}`)
@@ -326,8 +301,9 @@ async function onSubmit(): Promise<void> {
             <el-icon :size="14"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="14" height="14"><path fill="currentColor" d="M512 64a448 448 0 1 1 0 896 448 448 0 0 1 0-896m-55.808 536.384-99.52-99.584a38.4 38.4 0 1 0-54.336 54.336l126.72 126.72a38.272 38.272 0 0 0 54.336 0l262.4-262.464a38.4 38.4 0 1 0-54.336-54.336z"/></svg></el-icon>
             <span>已选 {{ projectPaths.length }} 个项目</span>
           </div>
-          <!-- 候选为空：说清楚原因、该找谁（以前只写「未扫描到 Git 仓库」，普通成员不知道要找管理员配项目目录） -->
-          <div v-if="projects.length === 0 && groups.length === 0 && !loadingProjects" class="empty-hint" data-testid="project-candidates-empty">
+          <!-- 候选为空：说清楚原因、该找谁（以前只写「未扫描到 Git 仓库」，普通成员不知道要找管理员配项目目录）。
+               P8 修复：已有已选项目时不再提示——否则和上面「已选 N 个项目」自相矛盾 -->
+          <div v-if="projects.length === 0 && groups.length === 0 && projectPaths.length === 0 && !loadingProjects" class="empty-hint" data-testid="project-candidates-empty">
             {{ emptyProjectCandidatesHint({ canManualPath: true }) }}
           </div>
 

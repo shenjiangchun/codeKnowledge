@@ -27,6 +27,27 @@
       </div>
     </div>
 
+    <!-- P8 修复（2026-12-22）：入口详情原来只有类型/标识，方法级信息要再点一次「查看调用链」才看得到（m1 体验轮）。
+         这里打开就拉 kg 方法详情：所属类、签名、位置、复杂度、异常，一步到位。 -->
+    <div class="method-detail" v-if="methodDetail" v-loading="methodLoading">
+      <el-descriptions :column="2" border size="small">
+        <el-descriptions-item label="所属类">{{ methodDetail.className }}</el-descriptions-item>
+        <el-descriptions-item label="方法">{{ methodDetail.methodName }}</el-descriptions-item>
+        <el-descriptions-item label="签名" :span="2">
+          <span class="mono">{{ methodDetail.signature }}</span>
+        </el-descriptions-item>
+        <el-descriptions-item label="位置" :span="2">
+          <span class="mono">{{ methodDetail.filePath }}:{{ methodDetail.startLine }}-{{ methodDetail.endLine }}</span>
+        </el-descriptions-item>
+        <el-descriptions-item label="圈复杂度">
+          <el-tag :type="methodDetail.complexity > 15 ? 'danger' : methodDetail.complexity > 8 ? 'warning' : 'success'" size="small">
+            {{ methodDetail.complexity }}
+          </el-tag>
+        </el-descriptions-item>
+        <el-descriptions-item label="声明异常">{{ methodDetail.thrownExceptions?.length ? methodDetail.thrownExceptions.join('、') : '无' }}</el-descriptions-item>
+      </el-descriptions>
+    </div>
+
     <!-- 调用链统计 -->
     <div class="chain-stats" v-if="chainData">
       <el-descriptions :column="5" border size="small">
@@ -81,7 +102,7 @@
 <script setup lang="ts">
 import { ref, computed, watch } from 'vue'
 import { ElMessage } from 'element-plus'
-import { knowledgeGraphApi, type EntryPoint, type CallChainView, type CallChainNode, type CallChainGraphData } from '@/api/knowledgeGraph'
+import { knowledgeGraphApi, type EntryPoint, type CallChainView, type CallChainNode, type CallChainGraphData, type MethodNode } from '@/api/knowledgeGraph'
 import { getEntryTagType, getEntryIcon, getEntryLabel } from '../utils/entryTypeUtils'
 import ChainChart from '@/views/call-chain/components/ChainChart.vue'
 import ContextMenu from '@/views/call-chain/components/ContextMenu.vue'
@@ -96,6 +117,26 @@ const loading = ref(false)
 const chainData = ref<CallChainView | null>(null)
 const graphData = ref<CallChainGraphData | null>(null)
 const cycleCount = ref(0)
+
+// P8 修复（2026-12-22）：打开入口详情就拉方法级信息（方法详情页的能力，这里一步到位）
+const methodDetail = ref<MethodNode | null>(null)
+const methodLoading = ref(false)
+
+async function loadMethodDetail() {
+  const nodeId = props.entry.methodNodeId
+  if (!nodeId) {
+    methodDetail.value = null
+    return
+  }
+  methodLoading.value = true
+  try {
+    methodDetail.value = await knowledgeGraphApi.getMethodDetail(nodeId, props.projectPaths ?? [])
+  } catch {
+    methodDetail.value = null // 拿不到方法详情不影响查看调用链
+  } finally {
+    methodLoading.value = false
+  }
+}
 
 // 右键菜单状态
 const contextMenuVisible = ref(false)
@@ -313,6 +354,7 @@ watch(() => props.entry, () => {
   chainData.value = null
   graphData.value = null
   cycleCount.value = 0
+  loadMethodDetail()
 }, { immediate: true })
 </script>
 
@@ -370,6 +412,16 @@ watch(() => props.entry, () => {
 .entry-actions {
   display: flex;
   gap: 8px;
+}
+
+/* P8：方法级信息块 */
+.method-detail {
+  padding: 0 12px 12px;
+}
+
+.method-detail .mono {
+  font-family: monospace;
+  font-size: 12px;
 }
 
 .chain-stats {

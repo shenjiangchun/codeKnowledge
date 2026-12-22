@@ -180,7 +180,9 @@ function toNumber(value: number | string | null | undefined): number | null {
 export function taskActivity(task: ActivityLike): TaskActivity {
   const key = normalize(task.status)
   if (key === 'waiting_decision') {
-    return { level: 'ok', text: '等你拍板：在评论里回复「确认」或写驳回意见，这条任务才会往下走' }
+    // P8 修复（2026-12-22）：决策协议与智能体评论一致（「确认 A / 驳回：原因 / 追问：问题」），
+    // 以前这里只说「回复『确认』」，和智能体要求的「确认 A」对不上（m2 体验轮：文案不一致）
+    return { level: 'ok', text: '等你拍板：在评论里回复「确认 A」继续；「驳回：原因」重出方案；「追问：问题」补充说明' }
   }
   const idle = toNumber(task.idleSeconds)
   const lastAt = toNumber(task.lastActivityAt)

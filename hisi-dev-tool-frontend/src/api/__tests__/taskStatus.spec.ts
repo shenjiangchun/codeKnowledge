@@ -156,7 +156,7 @@ describe('taskStatus：智能体任务的状态口径', () => {
   it('最终轮 #9：等待决策的任务，活动那一行说的是等人拍板', () => {
     expect(taskActivity({ status: 'waiting_decision', idleSeconds: 3600, stuck: true })).toEqual({
       level: 'ok',
-      text: '等你拍板：在评论里回复「确认」或写驳回意见，这条任务才会往下走',
+      text: '等你拍板：在评论里回复「确认 A」继续；「驳回：原因」重出方案；「追问：问题」补充说明',
     })
   })
 })

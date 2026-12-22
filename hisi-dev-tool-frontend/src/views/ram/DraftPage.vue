@@ -390,6 +390,21 @@ async function loadClarifyRounds(): Promise<void> {
   }
 }
 
+/**
+ * P8 修复（2026-12-22）：「继续澄清」点击后弹窗是空的——重进页面时 SSE 不再回放 CLARIFY_REQ，
+ * clarifyQuestions 是 null，弹窗一个字段都没有（m1 体验轮「点击后无反应」）。这里从澄清轮次接口兜底合成 schema。
+ */
+async function openClarifyWithSchema(): Promise<void> {
+  if (!session.clarifyQuestions.value) {
+    await loadClarifyRounds()
+    const latest = clarifyRounds.value[clarifyRounds.value.length - 1]
+    if (latest && Array.isArray(latest.questions) && latest.questions.length > 0) {
+      session.clarifyQuestions.value = { questions: [...latest.questions] }
+    }
+  }
+  showClarify.value = true
+}
+
 async function onRerunFromRound(roundNo: number): Promise<void> {
   const toClear: DagNodeKey[] = ['impact', 'implement', 'verify', 'tech_plan']
   const toClearLabels = toClear.map(k => dagNodeLabels[k]).join('、')
@@ -581,19 +596,25 @@ onBeforeUnmount(() => {
         {{ statusMeta.label }}
       </span>
       <div class="topbar-spacer" />
+      <!-- P8 修复（2026-12-22）：这两个按钮以前对成员也显示，但弹窗是 v-if=isAdmin——成员点了毫无反应（m1 体验轮）。
+           现在：成员看到说明而不是假按钮；管理员点「继续澄清」时若 schema 为空（重进页面 SSE 不回放）先补拉澄清轮次。 -->
+      <span v-if="!authStore.isAdmin && (session.status.value === 'clarify' || session.status.value === 'confirm')" class="member-gate-hint">
+        等待管理员提交{{ session.status.value === 'clarify' ? '澄清回答' : '节点确认' }}——你当前是普通成员，操作按钮仅管理员可见
+      </span>
       <el-button
        
-        v-if="canReopenClarify"
+        v-if="canReopenClarify && authStore.isAdmin"
         type="warning"
         size="small"
         plain
-        @click="showClarify = true"
+        :loading="clarifyRoundsLoading"
+        @click="openClarifyWithSchema"
       >
         继续澄清
       </el-button>
       <el-button
        
-        v-if="canReopenConfirm"
+        v-if="canReopenConfirm && authStore.isAdmin"
         type="warning"
         size="small"
         plain
@@ -875,6 +896,12 @@ onBeforeUnmount(() => {
 }
 .topbar-spacer {
   flex: 1;
+}
+/* P8：成员停在人工门时看到的说明（按钮仅管理员可见） */
+.member-gate-hint {
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
+  margin-right: 8px;
 }
 .topbar-divider {
   width: 1px;

@@ -48,8 +48,10 @@ const status = computed(() => {
 })
 
 const isRunning = computed(() => loading.value || status.value === 'RUNNING')
-const isSuccess = computed(() => status.value === 'DONE' && report.value?.['success'] !== false)
-const isFailed = computed(() => status.value === 'FAILED' || (report.value?.['success'] === false && status.value !== 'RUNNING'))
+// P8 修复（2026-12-22）：初次拉取还没结束（loading）时状态可能已经读到 DONE，
+// 页头「已完成」与正文「正在分析…」并存（m1 体验轮）。loading 期间一律算运行中。
+const isSuccess = computed(() => !loading.value && status.value === 'DONE' && report.value?.['success'] !== false)
+const isFailed = computed(() => !loading.value && (status.value === 'FAILED' || (report.value?.['success'] === false && status.value !== 'RUNNING')))
 
 const markdownReport = computed(() => {
   const md = report.value?.['markdown_report']

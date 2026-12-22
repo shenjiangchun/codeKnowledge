@@ -30,6 +30,12 @@ const busy = ref(false)
 
 const checkpoints = computed<Record<string, any>>(() => run.value?.checkpoints ?? {})
 const logTail = computed(() => run.value?.logTail ?? [])
+/** P8 修复（2026-12-22）：「只看里程碑」过滤掉工具级转录与框架堆栈，只看阶段性结论行（m2 体验轮：日志刷屏） */
+const milestoneOnly = ref(false)
+const MILESTONE_HINT = /完成|通过|失败|错误|开始|回到|提交|交付|启动|跳过|未通过|不成立/
+const shownLog = computed(() => (milestoneOnly.value
+  ? logTail.value.filter(line => MILESTONE_HINT.test(line))
+  : logTail.value))
 const currentStageIndex = computed(() => run.value?.stageIndex ?? 0)
 const waiting = computed(() => run.value?.status === 'WAITING_CONFIRM')
 const queued = computed(() => run.value?.status === 'QUEUED')
@@ -220,15 +226,22 @@ watch(() => props.runId, () => {
 
         <div v-if="waiting && selectedStage === 1" class="confirm-box">
           <div class="confirm-title">确认方案</div>
+          <!-- P8 修复（2026-12-22）：每个方案补一行摘要 + 量化信息，推荐项打标——以前只有 id+标题，
+               差异要读大段文字才分得清（m2 体验轮）；未选方案时「确认并继续」置灰（以前点了只弹一个 toast） -->
           <div class="confirm-options">
             <label v-for="p in ((checkpoints.proposal ?? {}) as any).options ?? []" :key="p.id" class="confirm-option" :class="{ picked: chosenOption === p.id }">
               <input v-model="chosenOption" type="radio" :value="p.id" />
-              <span>{{ p.id }} · {{ p.title }}</span>
+              <span class="opt-head">
+                {{ p.id }} · {{ p.title }}
+                <el-tag v-if="p.id === ((checkpoints.proposal ?? {}) as any).recommendation" size="small" type="success" effect="plain">推荐</el-tag>
+              </span>
+              <span v-if="p.summary" class="opt-summary">{{ p.summary }}</span>
+              <span class="opt-meta">风险 {{ p.risk ?? '?' }} · 预计 {{ p.effort ?? '?' }} · 触及 {{ p.touchedFiles ?? '?' }} 个文件</span>
             </label>
           </div>
           <label class="push-choice"><input v-model="pushChoice" type="checkbox" />验证通过后推送到 origin 同名分支（不合并主干）</label>
           <div class="confirm-actions">
-            <el-button v-write type="primary" size="small" :loading="busy" @click="confirm">确认并继续</el-button>
+            <el-button v-write type="primary" size="small" :loading="busy" :disabled="!chosenOption" @click="confirm">确认并继续</el-button>
             <el-input v-model="feedback" size="small" placeholder="驳回原因（重新生成方案）" style="width: 240px" />
             <el-button v-write size="small" :loading="busy" @click="reject">驳回重出</el-button>
           </div>
@@ -236,8 +249,10 @@ watch(() => props.runId, () => {
       </section>
 
       <section class="mo-console">
-        <div class="log-head">实时日志<span v-if="run.worktreePath">{{ run.worktreePath }}</span></div>
-        <pre class="log-body"><code v-for="(line, i) in logTail" :key="i">{{ line }}
+        <div class="log-head">实时日志<span v-if="run.worktreePath">{{ run.worktreePath }}</span>
+          <label class="milestone-toggle"><input v-model="milestoneOnly" type="checkbox" />只看里程碑</label>
+        </div>
+        <pre class="log-body"><code v-for="(line, i) in shownLog" :key="i">{{ line }}
 </code></pre>
       </section>
     </div>
@@ -289,11 +304,17 @@ watch(() => props.runId, () => {
 .confirm-box { margin-top: 16px; padding: 12px; border: 1px solid #fde68a; background: var(--el-color-warning-light-9); border-radius: 8px; }
 .confirm-title { font-weight: 600; margin-bottom: 8px; }
 .confirm-options { display: grid; gap: 6px; }
-.confirm-option { display: flex; gap: 8px; align-items: flex-start; font-size: 13px; }
+.confirm-option { display: flex; flex-direction: column; gap: 3px; align-items: flex-start; font-size: 13px; padding: 8px; border: 1px solid transparent; border-radius: 6px; cursor: pointer; }
+.confirm-option.picked { border-color: var(--el-color-primary); background: var(--el-color-primary-light-9); }
 .confirm-option input { margin-top: 3px; accent-color: var(--el-color-primary); }
+.opt-head { display: inline-flex; gap: 6px; align-items: center; font-weight: 600; }
+.opt-head input { margin-right: 4px; }
+.opt-summary { font-size: 12px; color: var(--el-text-color-regular); white-space: pre-wrap; }
+.opt-meta { font-size: 12px; color: var(--el-text-color-secondary); }
 .push-choice { display: flex; gap: 6px; align-items: center; margin-top: 10px; font-size: 12px; color: var(--el-text-color-regular); }
 .confirm-actions { display: flex; gap: 8px; align-items: center; margin-top: 10px; flex-wrap: wrap; }
 .mo-console { display: flex; flex-direction: column; min-height: 0; background: #0f172a; border-radius: 8px; overflow: hidden; }
 .log-head { display: flex; justify-content: space-between; gap: 12px; padding: 8px 12px; font-size: 11px; color: var(--el-text-color-secondary); border-bottom: 1px solid #1e293b; }
+.milestone-toggle { display: inline-flex; gap: 4px; align-items: center; cursor: pointer; user-select: none; }
 .log-body { flex: 1; margin: 0; padding: 8px 12px; overflow-y: auto; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; line-height: 1.7; color: var(--el-border-color); white-space: pre-wrap; word-break: break-all; }
 </style>

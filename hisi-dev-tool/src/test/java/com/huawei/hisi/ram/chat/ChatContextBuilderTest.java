@@ -4,6 +4,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
+import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -29,5 +30,15 @@ class ChatContextBuilderTest {
         String prompt = builder.buildSystemPrompt(List.of());
 
         assertThat(prompt).containsIgnoringCase("markdown");
+    }
+
+    @Test
+    @DisplayName("P8：清单里有 MCP 工具时才提示经 codemode 调用；无 MCP 工具时不出现 mcp__ 字样")
+    void mcpToolsGetCodemodeHintOnlyWhenBound() {
+        String withMcp = builder.buildSystemPrompt(List.of(), Set.of("read", "mcp__hisi_mcp_inproc__kg_entry_points"));
+        assertThat(withMcp).contains("codemode").contains("mcp__");
+
+        String withoutMcp = builder.buildSystemPrompt(List.of(), Set.of("read", "grep"));
+        assertThat(withoutMcp).doesNotContain("mcp__");
     }
 }

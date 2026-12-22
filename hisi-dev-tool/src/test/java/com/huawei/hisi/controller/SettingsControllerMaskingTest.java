@@ -2,6 +2,7 @@ package com.huawei.hisi.controller;
 
 import com.huawei.hisi.config.ProxyConfig;
 import com.huawei.hisi.model.ApiResponse;
+import com.huawei.hisi.piagent.PiAgentProperties;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.mock.env.MockEnvironment;
@@ -119,7 +120,7 @@ class SettingsControllerMaskingTest {
         ProxyConfig proxyConfig = new ProxyConfig();
         proxyConfig.setPassword("proxy-secret");
         proxyConfig.setHost("proxy.example");
-        SettingsController controller = new SettingsController(proxyConfig, new MockEnvironment());
+        SettingsController controller = new SettingsController(proxyConfig, new MockEnvironment(), new PiAgentProperties());
 
         ApiResponse<ProxyConfig.ProxySettings> settings = controller.getProxySettings();
 

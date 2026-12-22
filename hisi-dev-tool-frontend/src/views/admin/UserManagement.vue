@@ -5,7 +5,21 @@
       <el-button type="primary" @click="openCreateDialog">新建用户</el-button>
     </TeamPageHeader>
 
-    <el-table :data="users" v-loading="loading" border stripe empty-text="还没有成员账号">
+    <!-- P8 修复（2026-12-22）：账号多了以后只能靠滚动翻找（admin 体验轮，91 个用户），加搜索与角色/状态筛选 -->
+    <div class="user-filters">
+      <el-input v-model="userQuery" placeholder="搜索用户名 / 姓名" clearable style="width: 220px" data-test="user-search" />
+      <el-select v-model="roleFilter" placeholder="全部角色" clearable style="width: 130px">
+        <el-option label="管理员" value="ADMIN" />
+        <el-option label="成员" value="MEMBER" />
+      </el-select>
+      <el-select v-model="statusFilter" placeholder="全部状态" clearable style="width: 130px">
+        <el-option label="正常" value="ACTIVE" />
+        <el-option label="已禁用" value="DISABLED" />
+      </el-select>
+      <span class="filter-count">共 {{ filteredUsers.length }} / {{ users.length }} 个账号</span>
+    </div>
+
+    <el-table :data="filteredUsers" v-loading="loading" border stripe empty-text="还没有成员账号">
       <el-table-column prop="id" label="ID" width="80" />
       <el-table-column prop="username" label="用户名" width="180" />
       <el-table-column label="姓名" min-width="160">
@@ -134,7 +148,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, onMounted } from 'vue'
+import { ref, reactive, computed, onMounted } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { userApi, type CreateUserResult, DISPLAY_NAME_MAX } from '@/api/user'
 import { teamApi, type TeamProject } from '@/api/team'
@@ -158,6 +172,20 @@ useCreateHandoff('/admin/users', openCreateDialog)
 
 const users = ref<UserInfo[]>([])
 const loading = ref(false)
+
+// P8 修复（2026-12-22）：用户名/姓名搜索 + 角色/状态筛选（admin 体验轮：91 个账号靠滚动翻找）
+const userQuery = ref('')
+const roleFilter = ref('')
+const statusFilter = ref('')
+const filteredUsers = computed(() => {
+  const q = userQuery.value.trim().toLowerCase()
+  return users.value.filter(u => {
+    if (roleFilter.value && u.role !== roleFilter.value) return false
+    if (statusFilter.value && u.status !== statusFilter.value) return false
+    if (!q) return true
+    return u.username.toLowerCase().includes(q) || (u.displayName ?? '').toLowerCase().includes(q)
+  })
+})
 
 const createVisible = ref(false)
 const creating = ref(false)
@@ -404,6 +432,20 @@ onMounted(() => {
 </script>
 
 <style scoped>
+/* P8：搜索/筛选条 */
+.user-filters {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin-bottom: 12px;
+  flex-wrap: wrap;
+}
+
+.filter-count {
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
+}
+
 .muted {
   color: var(--el-text-color-secondary);
   font-size: 12px;

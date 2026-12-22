@@ -459,6 +459,9 @@
               </el-select>
               <span v-else class="muted">{{ WAKEUP_KINDS.find(k => k.value === wakeupEdit.kind)?.hint }}</span>
             </div>
+            <!-- P8 修复（2026-12-22）：这个框是「唤醒规则的任务说明」，不是评论——m2 体验轮把方案决策
+                 「确认 A」填进这里发出空评论。说清楚它是什么，决策回复请用上面的评论框。 -->
+            <p class="wakeup-edit-hint">这是唤醒规则给智能体的任务说明（不是评论）。回复方案决策（确认 A / 驳回 / 追问）请写在上面的评论框里。</p>
             <el-input v-model="wakeupEdit.instruction" type="textarea" :rows="2"
               placeholder="唤醒后让智能体做什么（建议写清楚，例如：检查依赖的 issue 是否已完成，完成了就开始开发）" />
             <template #footer>
@@ -1996,6 +1999,13 @@ onMounted(async () => {
   padding: 12px;
   border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
+}
+
+/* P8：唤醒规则编辑对话框里的说明行 */
+.wakeup-edit-hint {
+  margin: 0;
+  font-size: 12px;
+  color: var(--color-text-secondary);
 }
 
 .wakeup-line {

@@ -288,6 +288,16 @@ export const projectScanCache = createScanCache({
   getGroups: () => projectNameGroupApi.getGroups(),
 })
 
+/**
+ * RAM 表单共用（P8 修复 2026-12-22）：拉一次合并候选——本地扫描 + 已克隆远端 + 已建图/团队登记的
+ * 代码目录。以前新建 RAM 会话/需求分析/现状分析的选择器只取前两个源，管理员没配 PROJECT_DIR 时
+ * 下拉为空、成员被挡在门外（m1 体验轮最痛点）。走全站同一份缓存：够新就不重扫。
+ */
+export async function loadMergedProjectOptions(): Promise<Proj[]> {
+  await projectScanCache.open()
+  return projectScanCache.projects.value
+}
+
 // 管理员在设置页保存了配置（项目目录是其中一项）：缓存作废，下次打开抽屉重新扫描。
 // 保存走 POST /settings/config，由请求层通知成功——api/settings.ts 和设置页都不用动
 onServerConfigSaved(() => projectScanCache.invalidate())

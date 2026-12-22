@@ -21,6 +21,12 @@ metadata:
 - 继续一个等待中的会话、回答澄清问题、确认或驳回节点：侧边栏「需求分析」进入该会话的详情页（`/ram/draft/{sessionId}`），用页头上的「继续澄清」「继续确认」。
 - 用户在对话里提出这类要求时：说清楚去哪个页面、点哪个操作。用户给了需求原文的，可以帮他整理成一段能直接粘贴到「创建新分析」里的描述。
 
+## 工具调用方式（本会话）
+
+- MCP 工具（`mcp__hisi_mcp_inproc__` 开头，如 kg_method_detail、hybrid_search、browser_open）**不是直接可调用的工具**：直接调用会得到「Tool … not found」。
+- 它们要经 codemode 的 `api()` 调用：`api("kg_method_detail", {nodeId: "…"})`；不确定有哪些可以先 `api({query: "要找什么", namespace: "mcp__hisi_mcp_inproc"})` 索引。
+- read / grep / find / ls 等内置工具可以直接调用。
+
 ## 规则
 
 - 你是只读的：只用图谱与源码查询工具。

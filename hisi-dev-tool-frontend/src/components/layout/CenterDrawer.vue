@@ -29,6 +29,8 @@ const KIND_LABEL: Record<string, string> = {
   'log-report': '日志报告',
   'team-task': '智能体任务',
   gate: '修复方案',
+  'tool-approval': '工具审批',
+  plan: '计划审批',
 }
 
 /** 状态原文翻译（P4 轮：修复运行的 WAITING_CONFIRM 直接英文裸奔）。 */

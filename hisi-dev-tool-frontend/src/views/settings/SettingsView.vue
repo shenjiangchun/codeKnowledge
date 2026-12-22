@@ -207,6 +207,34 @@
             应用代理（立即生效）
           </el-button>
         </el-form-item>
+
+        <!-- P8 修复（2026-12-22）：门禁模式、SSH 主机清单、数据导出此前在 UI 无处可看（体验轮 P0-2），这里只读展示 + 指引 -->
+        <el-divider content-position="left">数据与安全</el-divider>
+        <el-form-item label="工具门禁">
+          <span v-if="agentSafety">
+            {{ agentSafety.toolPermissionMode }}（{{ agentSafety.toolPermissionAudit ? '审计已开启' : '审计已关闭' }}）
+          </span>
+          <span v-else class="hint">读取中…</span>
+          <span class="hint">
+            ask/review 模式拦下的调用在「管理后台 → 工具审批」处理；模式改 application.yml 的 piagent.tool-permission.mode，重启后端生效
+          </span>
+        </el-form-item>
+        <el-form-item label="SSH 主机">
+          <span v-if="agentSafety">
+            总开关{{ agentSafety.sshEnabled ? '开' : '关' }} · 清单文件 {{ agentSafety.sshConfigFile }}
+            （{{ agentSafety.sshConfigExists ? '已存在' : '尚未创建' }}）
+          </span>
+          <span v-else class="hint">读取中…</span>
+          <span class="hint">
+            主机清单是文件配置（piagent.ssh.config-file），无 UI 编辑入口；新增主机请直接编辑该 JSON 文件，首次连接按 TOFU 记录指纹
+          </span>
+        </el-form-item>
+        <el-form-item label="数据导出">
+          <el-button :loading="exporting" @click="exportData">导出数据（zip）</el-button>
+          <span class="hint">
+            包含整个 devtool.db（全部账号、令牌、会话）与 pi 配置，zip 内含 SHA-256 清单；仅用于备份/迁移，请保存在安全位置
+          </span>
+        </el-form-item>
       </el-form>
 
       <el-alert
@@ -225,9 +253,9 @@
 
 <script setup lang="ts">
 import { ref, reactive, onMounted } from 'vue'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { Check, Refresh } from '@element-plus/icons-vue'
-import { getProxySettings, getServerConfig, saveProxySettings, saveServerConfig, SECRET_MASK } from '@/api/settings'
+import { downloadDataExport, getAgentSafety, getProxySettings, getServerConfig, saveProxySettings, saveServerConfig, SECRET_MASK } from '@/api/settings'
 
 // ==================== 预置供应商 ====================
 
@@ -604,11 +632,60 @@ const restartBackend = async () => {
   }
 }
 
+// ==================== 数据与安全（P8 修复 2026-12-22） ====================
+
+const agentSafety = ref<{
+  toolPermissionMode: string
+  toolPermissionAudit: boolean
+  sshEnabled: boolean
+  sshConfigFile: string
+  sshConfigExists: boolean
+} | null>(null)
+const exporting = ref(false)
+
+async function loadAgentSafety() {
+  try {
+    agentSafety.value = await getAgentSafety()
+  } catch {
+    // 非管理员（后端已拦截）或后端旧版没有该接口：区块保持「读取中」占位不报错
+  }
+}
+
+async function exportData() {
+  try {
+    await ElMessageBox.confirm(
+      '导出包含整个数据库（全部账号、令牌与会话数据）与 pi 配置，zip 内含 SHA-256 清单。仅用于备份或迁移，请保存在安全位置。',
+      '确认导出数据',
+      { type: 'warning', confirmButtonText: '导出', cancelButtonText: '取消' },
+    )
+  } catch {
+    return
+  }
+  exporting.value = true
+  try {
+    const blob = await downloadDataExport()
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `hisi-devtool-data-${new Date().toISOString().slice(0, 10)}.zip`
+    document.body.appendChild(a)
+    a.click()
+    document.body.removeChild(a)
+    URL.revokeObjectURL(url)
+    ElMessage.success('已导出，请妥善保存（内含敏感数据）')
+  } catch (e: unknown) {
+    ElMessage.error('导出失败：' + (e instanceof Error ? e.message : '未知错误'))
+  } finally {
+    exporting.value = false
+  }
+}
+
 onMounted(async () => {
   await loadConfig()
   // 服务配置都读不到（不是管理员）就不必再读代理设置了，免得多弹一次「仅管理员」
   if (!forbidden.value) {
     loadProxy()
+    loadAgentSafety()
   }
 })
 </script>
@@ -624,6 +701,14 @@ onMounted(async () => {
 
 .field-hint {
   margin-top: 4px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--el-text-color-secondary);
+}
+
+/* P8：数据与安全区块里的说明文字（跟在表单项值后面的灰字） */
+.hint {
+  margin-left: 12px;
   font-size: 12px;
   line-height: 1.5;
   color: var(--el-text-color-secondary);

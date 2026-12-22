@@ -85,6 +85,12 @@ onUnmounted(() => {
 watch(() => authStore.isLoggedIn, (v) => {
   if (v) refreshCenter()
 })
+
+// P8 修复（2026-12-22）：徽标与抽屉内容不同步——徽标按 30s 轮询，抽屉打开时现拉，条目在两次之间
+// 被处理掉就会出现「徽标 1、抽屉空」。抽屉开关时立刻重拉一次，两者口径同源。
+watch([inboxOpen, trayOpen], () => {
+  if (authStore.isLoggedIn) refreshCenter()
+})
 </script>
 
 <template>

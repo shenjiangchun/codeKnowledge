@@ -243,8 +243,14 @@ public class ChatContextBuilder {
         }
         // 统一运行时没有固定的轮数上限，真实的是时限；时限拿不到（<=0）就不提
         String limitLine = timeoutSeconds > 0
-                ? "3. 本轮有时限：约 " + timeoutSeconds + " 秒，超时会强制结束；能一次调用查清的不要拆成多次"
-                : "3. 能一次调用查清的不要拆成多次";
+                ? "4. 本轮有时限：约 " + timeoutSeconds + " 秒，超时会强制结束；能一次调用查清的不要拆成多次"
+                : "4. 能一次调用查清的不要拆成多次";
+        // P8 修复（2026-12-22）：MCP 工具只能经 codemode 的 api() 调用（pi 1.10 直连绑定缺失）——
+        // 只在清单里真有 MCP 工具时才提示，无工具会话不出现 mcp__ 字样（HistoryTest.noToolsSaysSo 守的就是这个）
+        boolean hasMcp = tools != null && tools.stream().anyMatch(t -> t.startsWith("mcp__"));
+        String mcpLine = hasMcp
+                ? "3. MCP 工具（mcp__hisi_mcp_inproc__ 开头，如 kg_*、browser_*）在本会话里只能经 codemode 的 api() 调用：直接调用会得到 not found。read / grep / find / ls 等内置工具可直接调用。"
+                : "3. 本会话没有绑定 MCP 工具，直接用已有信息回答";
         return """
                 你是项目现状分析助手，帮助开发者快速理解代码库结构、核心调用链、技术栈。
 
@@ -256,14 +262,15 @@ public class ChatContextBuilder {
                 2. 可用工具（就是本次会话实际绑定的工具，名称原样使用）：
                 %s
                 %s
-                4. 如果用户问题是追问，参考 [历史会话上下文] 中的前文，不要重复调用已调用过的工具
+                %s
+                5. 如果用户问题是追问，参考 [历史会话上下文] 中的前文，不要重复调用已调用过的工具
 
                 [输出约束 / Output Constraints]
                 1. 使用 Markdown 输出：正文可以包含标题、代码块（```lang）、有序/无序列表、表格。
                 2. 优先在正文顶部用一句话点明核心结论，然后再展开细节，方便前端做摘要与滚动。
                 3. 若引用到具体代码位置，使用 `path:line` 形式，便于用户跳转。
                 4. 图表（如序列图、类关系）使用 mermaid 代码块。
-                """.formatted(pathsBlock, toolsBlock, limitLine);
+                """.formatted(pathsBlock, toolsBlock, mcpLine, limitLine);
     }
 
     private static String toolDescription(String tool) {

@@ -367,9 +367,12 @@ public class HiSiChainEngine {
             if (push == null) {
                 return;
             }
-            deliverNote = "交付完成：分支 " + branch + "。" + push;
+            deliverNote = "交付完成【演示执行器（echo）：分支为演示产物，未真实改动代码库】：" + branch + "。" + push;
         } else {
-            deliverNote = "交付完成：分支 " + branch + "（推送按设置关闭，仅记录产物）";
+            // P8 修复（2026-12-22）：演示执行器的交付全程无标注，成员会误读为真实交付（m2 体验轮）。
+            // 真实交付请使用带 pi 编码能力的智能体。
+            deliverNote = "交付完成【演示执行器（echo）：分支为演示产物，未真实改动代码库】：分支 " + branch
+                    + "（推送按设置关闭，仅记录产物）。真实交付请使用带 pi 编码能力的智能体。";
         }
         writeArtifact(task.issueId(), "deliver.md", deliverNote);
         report(task, 100, "deliver", deliverNote);
@@ -408,8 +411,13 @@ public class HiSiChainEngine {
                 .append(String.join("、", delivery.changedFiles())).append('\n')
                 .append("- 回归：").append(delivery.testSummary() == null || delivery.testSummary().isBlank()
                         ? "没有回归结果" : delivery.testSummary()).append('\n')
-                .append("- ").append(pushLine).append('\n')
-                .append("\n请评审：通过就流转状态；有问题直接在本 issue 下评论或驳回。");
+                .append("- ").append(pushLine).append('\n');
+        if (!delivery.pushed()) {
+            // P8 修复（2026-12-22）：未推送时交付静默结束，盯修复的成员不知道下一步找谁（m2 体验轮）。
+            note.append("\n下一步：改动尚未推送——请项目负责人推送分支 ").append(delivery.branch())
+                    .append(" 并合入（本平台不自动合并主干）。\n");
+        }
+        note.append("\n请评审：通过就流转状态；有问题直接在本 issue 下评论或驳回。");
         String deliverNote = note.toString();
         writeArtifact(task.issueId(), "deliver.md", deliverNote);
         report(task, 100, "deliver", deliverNote);

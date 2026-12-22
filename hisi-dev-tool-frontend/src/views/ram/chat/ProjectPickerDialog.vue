@@ -1,10 +1,7 @@
 <script setup lang="ts">
 import { ref, watch, computed } from 'vue'
 import { useRamChatStore } from '@/stores/ramChatStore'
-import { projectApi } from '@/api/project'
-import { listRemoteProjects } from '@/api/remote-project'
-import type { RemoteProject } from '@/types/remote-project'
-import type { GitRepositoryInfo } from '@/types/callchain'
+import { loadMergedProjectOptions } from '@/components/layout/projectScanCache'
 import { ElMessage } from 'element-plus'
 import { emptyProjectCandidatesHint } from '@/api/project'
 
@@ -43,27 +40,9 @@ watch(visible, (val) => {
 async function loadProjects() {
   loadingProjects.value = true
   try {
-    const [localResult, remoteResult] = await Promise.allSettled([
-      projectApi.scanGitRepos() as Promise<unknown>,
-      listRemoteProjects() as Promise<unknown>
-    ])
-
-    const local = localResult.status === 'fulfilled' && Array.isArray(localResult.value)
-      ? localResult.value as GitRepositoryInfo[]
-      : []
-
-    const cloned = remoteResult.status === 'fulfilled' && Array.isArray(remoteResult.value)
-      ? (remoteResult.value as RemoteProject[])
-          .filter(r => r.cloneStatus === 'CLONED')
-          .map(r => ({ name: r.name, path: r.fullPath || r.localPath }))
-      : []
-
-    const clonedNames = new Set(cloned.map(p => p.name))
-    const dedupedLocal = local
-      .filter(p => !clonedNames.has(p.name))
-      .map(p => ({ path: p.path, name: p.name }))
-
-    projects.value = [...cloned, ...dedupedLocal]
+    // P8 修复（2026-12-22）：候选 = 本地扫描 + 已克隆远端 + 已建图/团队登记的代码目录（与「在看项目」抽屉同源），
+    // 不再漏掉「已知项目」——管理员没配 PROJECT_DIR 时成员也能建会话（m1 体验轮最痛点）。
+    projects.value = await loadMergedProjectOptions()
   } catch (e) {
     console.error('[ProjectPicker] load projects failed', e)
   } finally {

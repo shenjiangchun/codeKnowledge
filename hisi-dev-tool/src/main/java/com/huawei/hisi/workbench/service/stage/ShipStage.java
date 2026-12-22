@@ -73,6 +73,10 @@ public class ShipStage implements StageHandler {
         } else {
             ctx.log(ctx.run().isPushRequested() ? "全局推送开关关闭，仅本地提交" : "未勾选推送，仅本地提交");
         }
+        if (!pushed) {
+            // P8 修复（2026-12-22）：未推送时交付静默结束，盯修复的成员不知道下一步找谁（m2 体验轮）
+            ctx.log("下一步：请联系项目负责人推送分支 " + ctx.run().getBranchName() + " 并合入（本平台不自动合并主干）");
+        }
         ctx.run().setPushed(pushed);
 
         Map<String, Object> output = new LinkedHashMap<>();

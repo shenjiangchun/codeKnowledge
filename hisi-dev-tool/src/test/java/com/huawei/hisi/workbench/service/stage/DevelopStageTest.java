@@ -88,6 +88,18 @@ class DevelopStageTest {
     }
 
     @Test
+    @DisplayName("P8：工具自己的产物（worktree/.hisi-devtool/）不算改动——以前混进交付清单与提交")
+    void toolOwnArtifactsAreNotChanges() throws Exception {
+        Files.writeString(repo.resolve("src/main/java/demo/A.java"), "class A { int y; }\n");
+        Files.createDirectories(repo.resolve(".hisi-devtool/merge-analysis"));
+        Files.writeString(repo.resolve(".hisi-devtool/e2e-start.log"), "tomcat logs...\n");
+        Files.writeString(repo.resolve(".hisi-devtool/merge-analysis/22.json"), "{}");
+
+        assertThat(DevelopStage.changesIn(repo))
+                .containsExactly("src/main/java/demo/A.java");
+    }
+
+    @Test
     @DisplayName("构建产物只在模块根目录下才算：更深模块的 target、Gradle 的 build / .gradle、IDEA 的 out 认得出，源码里同名的目录不丢")
     void buildOutputCountsOnlyUnderAModuleRoot() throws Exception {
         write("pom.xml", "<project/>\n");

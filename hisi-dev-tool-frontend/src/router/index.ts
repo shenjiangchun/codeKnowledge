@@ -385,6 +385,13 @@ const routes: RouteRecordRaw[] = [
     meta: { title: 'Webhook' }
   },
   {
+    // 403 兜底页（P8 修复 2026-12-22）：成员碰仅管理员的页面落这里，替代以前的静默跳首页
+    path: '/forbidden',
+    name: 'Forbidden',
+    component: () => import('@/views/ForbiddenView.vue'),
+    meta: { title: '无权访问' }
+  },
+  {
     // 兜底 404：必须是最后一条。没登记的地址以前是一片空白，现在给出说明和「回到首页」
     path: '/:pathMatch(.*)*',
     name: 'NotFound',
@@ -413,8 +420,8 @@ router.beforeEach(async (to, _from, next) => {
       await authStore.init()
     }
     if (!authStore.isAdmin) {
-      ElMessage.warning('仅管理员可访问此页面')
-      return next('/')
+      // P8 修复（2026-12-22）：不再静默跳首页——落到 /forbidden，说明原因和原地址
+      return next({ path: '/forbidden', query: { from: to.fullPath } })
     }
   }
 

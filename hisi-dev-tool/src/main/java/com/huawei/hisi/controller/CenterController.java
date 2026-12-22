@@ -4,6 +4,8 @@ import com.huawei.hisi.config.SecurityContext;
 import com.huawei.hisi.knowledgegraph.repository.GenerationTaskRepository;
 import com.huawei.hisi.model.ApiResponse;
 import com.huawei.hisi.model.TeamIssue;
+import com.huawei.hisi.piagent.PlanStore;
+import com.huawei.hisi.piagent.ToolAuditService;
 import com.huawei.hisi.ram.model.AgentSession;
 import com.huawei.hisi.ram.model.SessionStatus;
 import com.huawei.hisi.ram.model.SessionType;
@@ -59,6 +61,8 @@ public class CenterController {
     private final IssueRepository issueRepository;
     private final ProjectRepository projectRepository;
     private final UserRepository userRepository;
+    private final ToolAuditService toolAuditService;
+    private final PlanStore planStore;
 
     /** 统一条目：kind = fix-run | ram-demand | merge | phase2 | kg-task | vector-task | log-report | team-task | gate。 */
     public record CenterItem(
@@ -87,6 +91,9 @@ public class CenterController {
         pendingFixRuns(out, v);
         pendingSessions(out, v);
         pendingGates(out, v);
+        // P8 修复（2026-12-22）：ask/review 门禁拦下的工具调用、智能体提交的待审计划，进待确认中心 + 顶栏徽标（仅管理员可见）
+        pendingToolApprovals(out, v);
+        pendingPlans(out, v);
         out.sort((a, b) -> Long.compare(b.updatedAt() == null ? 0 : b.updatedAt(),
                 a.updatedAt() == null ? 0 : a.updatedAt()));
         return ApiResponse.success(out);
@@ -193,6 +200,43 @@ public class CenterController {
                     state.gatePostedAt(), state.gatePostedAt(),
                     "/team/issues?project=" + i.projectId(), i.id()));
         }
+    }
+
+    /** 门禁 ask/review 拦下的工具调用待批单（P8 修复 2026-12-22）：只有管理员看得到，进顶栏徽标计数。 */
+    private void pendingToolApprovals(List<CenterItem> out, Viewer v) {
+        if (!v.admin) {
+            return;
+        }
+        for (Map<String, Object> a : toolAuditService.pendingApprovals(LIMIT)) {
+            Object id = a.get("id");
+            Object tool = a.get("tool");
+            Object created = a.get("created_at");
+            out.add(new CenterItem("tool-approval", String.valueOf(id),
+                    "工具调用待批 · " + tool, "等待批准", null, null,
+                    epochOf(created), epochOf(created), "/admin/tool-approvals", null));
+        }
+    }
+
+    /** 智能体提交的待审计划（P8 修复 2026-12-22）：同样只给管理员看。 */
+    private void pendingPlans(List<CenterItem> out, Viewer v) {
+        if (!v.admin) {
+            return;
+        }
+        for (Map<String, Object> p : planStore.pending(LIMIT)) {
+            Object id = p.get("id");
+            Object session = p.get("session_id");
+            Object created = p.get("created_at");
+            out.add(new CenterItem("plan", String.valueOf(id),
+                    "智能体计划待批 · 会话 " + session, "等待批准", null, null,
+                    epochOf(created), epochOf(created), "/admin/plans", null));
+        }
+    }
+
+    private static Long epochOf(Object value) {
+        if (value instanceof Number n) {
+            return n.longValue();
+        }
+        return null;
     }
 
     private CenterItem sessionItem(AgentSession s, String kind, String statusText) {

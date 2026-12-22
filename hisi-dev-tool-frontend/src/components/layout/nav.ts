@@ -1,7 +1,7 @@
 import type { Component } from 'vue'
 import {
-  Avatar, Bell, Box, ChatDotRound, ChatLineSquare, Collection, Connection, Cpu,
-  DataAnalysis, DataBoard, DataLine, Document, EditPen, Files, FirstAidKit, Folder, FolderOpened,
+  Avatar, Bell, Box, ChatDotRound, ChatLineSquare, CircleCheck, Collection, Connection, Cpu,
+  DataAnalysis, DataBoard, DataLine, Document, DocumentChecked, EditPen, Files, FirstAidKit, Folder, FolderOpened,
   Grid, HomeFilled, Histogram, Key, Link, MagicStick, Memo, Monitor, Notebook, Odometer,
   Operation, PieChart, Postcard, Reading, Setting, Shop, Switch, Tickets, Timer, Tools,
   TrendCharts, User, UserFilled,
@@ -149,6 +149,9 @@ export const NAV_GROUPS: NavGroup[] = [
     items: [
       // 叫「成员账号」而不是「成员管理」：项目那一行也有一个「成员管理」（管的是项目成员），两个同名在引导文案里分不清
       { index: '/admin/users', title: '成员账号', icon: User, menuKey: 'settings', hint: '建账号、发邀请链接、角色与状态', adminOnly: true },
+      // P8 修复（2026-12-22）：工具审批/计划审批原来是无入口的孤岛路由，管理员只能手输 URL（体验轮 P0-2）
+      { index: '/admin/tool-approvals', title: '工具审批', icon: CircleCheck, menuKey: 'tool-approvals', hint: 'ask/review 门禁拦下的写与执行类工具调用，按工具+参数指纹批', adminOnly: true },
+      { index: '/admin/plans', title: '计划审批', icon: DocumentChecked, menuKey: 'plans', hint: '智能体提交的可审实施方案（plan_submit 工具）', adminOnly: true },
       { index: '/team/seats', title: '席位配额', icon: Key, menuKey: 'seats', hint: '可建账号数上限与当前占用', adminOnly: true },
       { index: '/team/workspaces', title: '工作区', icon: Grid, menuKey: 'workspaces', hint: '把若干项目圈成一组，成组授权与隔离', adminOnly: true },
       { index: '/team/plugins', title: '插件', icon: Box, menuKey: 'plugins', hint: '给智能体扩展能力的插件', adminOnly: true },

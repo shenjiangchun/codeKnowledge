@@ -79,6 +79,8 @@ export const useAppStore = defineStore('app', () => {
     'seats': true,
     'workspaces': true,
     'webhooks': true,
+    'tool-approvals': true, // P8：工具审批/计划审批从孤岛路由转为导航入口（页面内按角色自裁决）
+    'plans': true,
   }))
 
   // Actions

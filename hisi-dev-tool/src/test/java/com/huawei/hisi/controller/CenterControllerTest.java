@@ -22,6 +22,8 @@ import com.huawei.hisi.repository.UserRepository;
 import com.huawei.hisi.workbench.model.WorkbenchFixRun;
 import com.huawei.hisi.workbench.model.WorkbenchItem;
 import com.huawei.hisi.workbench.repository.WorkbenchFixRunRepository;
+import com.huawei.hisi.piagent.PlanStore;
+import com.huawei.hisi.piagent.ToolAuditService;
 import com.huawei.hisi.workbench.repository.WorkbenchRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -30,6 +32,7 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
 import java.util.List;
+import java.util.Map;
 
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -53,6 +56,8 @@ class CenterControllerTest {
     private IssueRepository issueRepository;
     private ProjectRepository projectRepository;
     private UserRepository userRepository;
+    private ToolAuditService toolAuditService;
+    private PlanStore planStore;
     private MockMvc mockMvc;
 
     @BeforeEach
@@ -69,12 +74,14 @@ class CenterControllerTest {
         issueRepository = mock(IssueRepository.class);
         projectRepository = mock(ProjectRepository.class);
         userRepository = mock(UserRepository.class);
+        toolAuditService = mock(ToolAuditService.class);
+        planStore = mock(PlanStore.class);
         when(runtimeRepository.listAllTasks()).thenReturn(List.of());
         when(chainStateRepository.listWaitingGate()).thenReturn(List.of());
         CenterController controller = new CenterController(runRepository, workbenchRepository,
                 sessionRepository, generationTaskRepository, logAnalysisRepository, phase2ProgressRegistry,
                 runtimeRepository, agentRepository, chainStateRepository, issueRepository,
-                projectRepository, userRepository);
+                projectRepository, userRepository, toolAuditService, planStore);
         mockMvc = MockMvcBuilders.standaloneSetup(controller).build();
     }
 
@@ -106,6 +113,29 @@ class CenterControllerTest {
                 .andExpect(jsonPath("$.data[?(@.kind=='fix-run')]").exists())
                 .andExpect(jsonPath("$.data[?(@.kind=='ram-demand-clarify')]").exists())
                 .andExpect(jsonPath("$.data[?(@.kind=='merge')]").exists());
+    }
+
+    @Test
+    @DisplayName("P8（2026-12-22）：门禁待批的工具调用与计划进待确认中心，只有管理员看得到")
+    void pendingShowsApprovalKindsForAdminsOnly() throws Exception {
+        when(toolAuditService.pendingApprovals(50)).thenReturn(List.of(
+                Map.of("id", 1L, "tool", "bash", "created_at", 300L)));
+        when(planStore.pending(50)).thenReturn(List.of(
+                Map.of("id", 2L, "session_id", "wb-1", "created_at", 200L)));
+
+        mockMvc.perform(get("/api/center/pending")
+                        .requestAttr(SecurityContext.ATTR_NAME, new SecurityContext("admin", "ADMIN")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data[?(@.kind=='tool-approval')]").exists())
+                .andExpect(jsonPath("$.data[?(@.kind=='plan')]").exists());
+
+        when(userRepository.findByUsername("p3_dev")).thenReturn(java.util.Optional.of(
+                new UserRepository.UserWithPassword(77L, "p3_dev", null, "MEMBER", "ACTIVE", 0L)));
+        mockMvc.perform(get("/api/center/pending")
+                        .requestAttr(SecurityContext.ATTR_NAME, new SecurityContext("p3_dev", "MEMBER")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data[?(@.kind=='tool-approval')]").doesNotExist())
+                .andExpect(jsonPath("$.data[?(@.kind=='plan')]").doesNotExist());
     }
 
     @Test
