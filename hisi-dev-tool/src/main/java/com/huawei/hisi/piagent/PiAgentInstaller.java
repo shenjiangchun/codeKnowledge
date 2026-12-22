@@ -187,6 +187,9 @@ public class PiAgentInstaller {
 
     public Path agentDir() { return agentDir; }
 
+    /** pi 的安装目录（浏览器 CLI 等同源离线包装在同一棵树下）。 */
+    public Path installDir() { return installDir; }
+
     public boolean ready() { return ready; }
 
     /** skill 名 → pi skills 目录下的路径（供会话按声明装配 {@code --skill}）。 */

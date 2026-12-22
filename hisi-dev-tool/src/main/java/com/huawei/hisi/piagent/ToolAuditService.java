@@ -95,6 +95,50 @@ public class ToolAuditService {
                 + "WHERE status='pending' ORDER BY id DESC LIMIT " + Math.max(1, Math.min(limit, 200)));
     }
 
+    /**
+     * 导入一个会话的文件改动账（护栏写的 file-changes.jsonl）：按行解析，前后行数差算增删。
+     * 文件可能很大，只取行数不做全量 diff；导入后删除账本文件（一次会话只导一次）。
+     */
+    public int importFileChanges(Path sessionDir, String sessionId, String flow) {
+        Path ledger = sessionDir == null ? null : sessionDir.resolve("file-changes.jsonl");
+        if (ledger == null || !Files.isRegularFile(ledger)) {
+            return 0;
+        }
+        int imported = 0;
+        try {
+            for (String line : Files.readAllLines(ledger, StandardCharsets.UTF_8)) {
+                try {
+                    Map<?, ?> entry = objectMapper.readValue(line, Map.class);
+                    String path = str(entry.get("path"));
+                    if (path == null || path.isBlank()) {
+                        continue;
+                    }
+                    String before = str(entry.get("before"));
+                    String after = str(entry.get("after"));
+                    long added = after == null ? 0 : after.lines().count() - (before == null ? 0 : before.lines().count());
+                    long removed = before == null ? 0 : before.lines().count() - (after == null ? 0 : after.lines().count());
+                    jdbc.update("INSERT INTO agent_file_change (session_id, flow, path, before, after, added, removed) VALUES (?,?,?,?,?,?,?)",
+                            sessionId, flow, path, before, after,
+                            Math.max(0, Math.min(added, 100_000)), Math.max(0, Math.min(removed, 100_000)));
+                    imported++;
+                } catch (Exception e) {
+                    log.warn("[ToolAudit] 文件改动行解析失败: {}", e.getMessage());
+                }
+            }
+            Files.deleteIfExists(ledger);
+        } catch (Exception e) {
+            log.warn("[ToolAudit] 文件改动账导入失败: {}", e.getMessage());
+        }
+        return imported;
+    }
+
+    /** 某次修复运行的改动汇总（开发阶段的会话 id 前缀是 wb-dev-<runId>-）。 */
+    public List<Map<String, Object>> fileChangesForRun(long runId, int limit) {
+        return jdbc.queryForList("SELECT id, session_id, path, added, removed, created_at FROM agent_file_change "
+                + "WHERE session_id LIKE ? ORDER BY id DESC LIMIT " + Math.max(1, Math.min(limit, 500)),
+                "wb-dev-" + runId + "-%");
+    }
+
     /** 批准/驳回一张审批单。 */
     public boolean decide(long id, boolean approve) {
         return jdbc.update("UPDATE agent_tool_approval SET status=? WHERE id=? AND status='pending'",

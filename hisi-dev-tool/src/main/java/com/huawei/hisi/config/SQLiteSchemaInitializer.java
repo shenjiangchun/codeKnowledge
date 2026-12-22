@@ -520,6 +520,9 @@ public class SQLiteSchemaInitializer {
 
         // v7.0 M2.4：tool_result 截断的全量内容列（8k 预览进 content，全量进 content_full）
         addColumnIfAbsent("team_task_message", "content_full", "TEXT");
+        // 2026-12-22（Piora 内核借鉴 P3）：调度/唤醒投递的幂等键——同任务同键只写一条系统消息，崩溃恢复按它对账
+        addColumnIfAbsent("team_task_message", "dedup_key", "TEXT");
+        jdbcTemplate.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_team_task_message_dedup ON team_task_message(task_id, dedup_key)");
         jdbcTemplate.execute("""
             CREATE TABLE IF NOT EXISTS team_task_usage (
                 id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -553,6 +556,20 @@ public class SQLiteSchemaInitializer {
                 fingerprint TEXT NOT NULL,
                 status      TEXT NOT NULL DEFAULT 'pending',
                 created_at  INTEGER DEFAULT (strftime('%s','now'))
+            )
+            """);
+        // 2026-12-22（Piora 内核借鉴 P2）：文件改动账——护栏在 write/edit 前后捕获内容，跑完导入这里，交付审查用
+        jdbcTemplate.execute("""
+            CREATE TABLE IF NOT EXISTS agent_file_change (
+                id         INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id TEXT NOT NULL,
+                flow       TEXT,
+                path       TEXT NOT NULL,
+                before     TEXT,
+                after      TEXT,
+                added      INTEGER DEFAULT 0,
+                removed    INTEGER DEFAULT 0,
+                created_at INTEGER DEFAULT (strftime('%s','now'))
             )
             """);
         // 2026-12-15：成员申请建团队项目（普通成员没有建项目的权限，申请后由管理员审批；

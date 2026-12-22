@@ -398,6 +398,28 @@ class HisiWorkspaceGuardTest {
         assertThat(reasons(results).get(1)).contains("需要批准");
     }
 
+    @Test
+    @DisplayName("文件改动捕获：write 执行前读旧内容、结果后读新内容，前后两份落会话目录的账本")
+    void writeCapturesBeforeAndAfterIntoTheLedger() throws Exception {
+        layout();
+        Path target = worktree.resolve("src").resolve("main").resolve("java").resolve("New.java");
+        Files.createDirectories(target.getParent());
+        Files.writeString(target, "old line\n", StandardCharsets.UTF_8);
+        Path sessionDir = Files.createDirectories(root.resolve("sessions").resolve("s-cap"));
+        ObjectNode writeCall = call("write", "path", "src/main/java/New.java", worktree.toString());
+        writeCall.put("result", MAPPER.createObjectNode().put("err", 0));
+        writeCall.put("pathOnDisk", target.toString());
+        writeCall.put("resultAfter", "old line\nnew line\n");
+
+        run("workspace", List.of(platform), List.of(), List.of(writeCall),
+                Map.of("HISI_SESSION_DIR", sessionDir.toString()));
+
+        Path ledger = sessionDir.resolve("file-changes.jsonl");
+        assertThat(ledger).exists();
+        String line = Files.readString(ledger, StandardCharsets.UTF_8);
+        assertThat(line).contains("\"before\":\"old line\\n\"").contains("\"after\":\"old line\\nnew line\\n\"");
+    }
+
     /** 与护栏同款指纹：sha256(tool + "\0" + args JSON)。 */
     private static String fingerprint(String tool, ObjectNode input) throws Exception {
         java.security.MessageDigest digest = java.security.MessageDigest.getInstance("SHA-256");

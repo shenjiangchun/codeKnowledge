@@ -37,7 +37,39 @@ class ToolAuditServiceTest {
         jdbc.execute("CREATE TABLE agent_tool_approval (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL,"
                 + " tool TEXT NOT NULL, fingerprint TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending',"
                 + " created_at INTEGER DEFAULT (strftime('%s','now')))");
+        jdbc.execute("CREATE TABLE agent_file_change (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL,"
+                + " flow TEXT, path TEXT NOT NULL, before TEXT, after TEXT, added INTEGER DEFAULT 0,"
+                + " removed INTEGER DEFAULT 0, created_at INTEGER DEFAULT (strftime('%s','now')))");
         service = new ToolAuditService(jdbc);
+    }
+
+    @Test
+    @DisplayName("文件改动账导入：按行解析、算增删、导完删账本文件")
+    void fileChangesLedgerIsImportedAndRemoved() throws Exception {
+        Path sessionDir = Files.createDirectories(dir.resolve("sessions").resolve("s1"));
+        Files.writeString(sessionDir.resolve("file-changes.jsonl"),
+                "{\"tool\":\"write\",\"path\":\"A.java\",\"before\":\"a\\nb\",\"after\":\"a\\nb\\nc\",\"fp\":\"f1\"}\n"
+                        + "{\"tool\":\"write\",\"path\":\"B.java\",\"before\":null,\"after\":\"x\",\"fp\":\"f2\"}\n");
+
+        assertThat(service.importFileChanges(sessionDir, "s1", "workbench-dev")).isEqualTo(2);
+        assertThat(Files.exists(sessionDir.resolve("file-changes.jsonl"))).as("导完即删").isFalse();
+        List<Map<String, Object>> rows = jdbc.queryForList(
+                "SELECT path, added, removed FROM agent_file_change ORDER BY id");
+        assertThat(rows).hasSize(2);
+        assertThat(rows.get(0)).containsEntry("path", "A.java").containsEntry("added", 1).containsEntry("removed", 0);
+        assertThat(rows.get(1)).containsEntry("path", "B.java").containsEntry("added", 1);
+    }
+
+    @Test
+    @DisplayName("按修复运行汇总：只认开发阶段会话前缀 wb-dev-<runId>-")
+    void fileChangesForRunMatchesTheDevelopSessionPrefix() throws Exception {
+        jdbc.update("INSERT INTO agent_file_change (session_id, flow, path) VALUES ('wb-dev-7-abcd','workbench-dev','X.java')");
+        jdbc.update("INSERT INTO agent_file_change (session_id, flow, path) VALUES ('wb-dev-8-efgh','workbench-dev','Y.java')");
+        jdbc.update("INSERT INTO agent_file_change (session_id, flow, path) VALUES ('ram-chat-xyz','ram','Z.java')");
+
+        List<Map<String, Object>> rows = service.fileChangesForRun(7, 50);
+        assertThat(rows).hasSize(1);
+        assertThat(rows.get(0)).containsEntry("path", "X.java");
     }
 
     @Test

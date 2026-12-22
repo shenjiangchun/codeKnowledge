@@ -89,7 +89,7 @@ class HiSiChainEngineTest {
                 """
                 CREATE TABLE team_task_message (
                     id INTEGER PRIMARY KEY AUTOINCREMENT, task_id INTEGER NOT NULL, seq INTEGER NOT NULL,
-                    type TEXT NOT NULL, content TEXT, output_truncated INTEGER DEFAULT 0, content_full TEXT,
+                    type TEXT NOT NULL, content TEXT, output_truncated INTEGER DEFAULT 0, content_full TEXT, dedup_key TEXT,
                     created_at INTEGER DEFAULT (strftime('%s','now')), UNIQUE (task_id, seq))
                 """,
                 // 一轮运行结束（完成、或停在人工门）时链会按墙钟耗时记一行用量；任务创建到结束只要跨过秒边界就会真的落库，

@@ -44,9 +44,12 @@ public class McpReadOnlyFaceConfig {
     /** 动作工具一律不上只读面，配置里写了也会被剔除。 */
     static final String NEVER_EXPOSED_PREFIX = "act_";
 
-    /** 已知的写效果工具：起停 APM 会话、代发 HTTP 请求、发起日志分析（调模型）。 */
+    /** 已知的写效果工具：起停 APM 会话、代发 HTTP 请求、发起日志分析（调模型）、拆子代理（起子进程）、操作浏览器。 */
     static final Set<String> NEVER_EXPOSED = Set.of(
-            "apm_start_session", "apm_stop_session", "apm_execute_request", "log_analyze");
+            "apm_start_session", "apm_stop_session", "apm_execute_request", "log_analyze",
+            "subagent_launch", "subagent_send", "subagent_output", "subagent_stop",
+            "browser_open", "browser_snapshot", "browser_click", "browser_type", "browser_screenshot",
+            "browser_close", "browser_wait_for_user");
 
     /**
      * 只读面的 MCP 服务。不把 {@link McpSyncServer} / 传输器本身暴露成 bean：自动配置按类型判「已存在」，

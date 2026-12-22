@@ -332,6 +332,18 @@ public class RuntimeRepository {
         return seq;
     }
 
+    /**
+     * 系统消息（2026-12-22，Piora 内核借鉴 P3）：定时任务/唤醒规则的触发说明，转录里看得见谁在什么时间建了这条任务。
+     * 同任务同 dedupKey 只写一条——触发方重跑/崩溃恢复时对账「这次投递有没有发生过」就用它。
+     */
+    public void appendSystemMessage(Long taskId, String dedupKey, String content) {
+        jdbc.update("""
+                INSERT OR IGNORE INTO team_task_message (task_id, seq, type, content, output_truncated, content_full, dedup_key)
+                VALUES (?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM team_task_message WHERE task_id = ?),
+                        'system', ?, 0, ?, ?)
+                """, taskId, taskId, content, content, dedupKey);
+    }
+
     public List<MessageRow> listMessages(Long taskId) {
         return jdbc.query("""
                 SELECT id, task_id, seq, type, content, output_truncated, content_full, created_at

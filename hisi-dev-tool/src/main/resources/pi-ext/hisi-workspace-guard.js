@@ -21,7 +21,7 @@
  */
 
 import { createHash } from "node:crypto";
-import { readFileSync, readdirSync, realpathSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -56,6 +56,69 @@ function readApprovals() {
         return Array.isArray(raw?.approved) ? raw.approved : [];
     } catch {
         return [];
+    }
+}
+
+// ── 文件改动捕获（2026-12-22，Piora 内核借鉴 P2）──
+// write / edit 执行前把目标文件的旧内容读下来，结果回来后再读新内容，前后两份写进
+// <HISI_SESSION_DIR>/file-changes.jsonl（后端跑完这个会话后导入 agent_file_change，修复流交付审查用）。
+// 只捕文本且单个文件前后合计有上限：二进制与超大文件跳过，别把会话目录撑爆。
+const changeSessionDir = process.env.HISI_SESSION_DIR || "";
+const MAX_CAPTURE_BYTES = 200_000;
+const pendingCaptures = new Map(); // toolCallId → { path, before }
+
+function capturableFile(target) {
+    try {
+        const st = statSync(target);
+        if (!st.isFile() || st.size > MAX_CAPTURE_BYTES) {
+            return false;
+        }
+        // 二进制猜一下：带 NUL 的不捕
+        const buf = readFileSync(target);
+        return !buf.includes(0);
+    } catch {
+        return false;
+    }
+}
+
+function captureBefore(toolCallId, target) {
+    if (!changeSessionDir || !target) {
+        return;
+    }
+    try {
+        if (capturableFile(target)) {
+            pendingCaptures.set(toolCallId, { path: target, before: readFileSync(target, "utf8") });
+        } else {
+            pendingCaptures.set(toolCallId, null);
+        }
+    } catch {
+        // 读不到就当没有旧版本（新文件）
+    }
+}
+
+function captureAfter(toolCallId, tool, argsJson) {
+    if (!changeSessionDir) {
+        return;
+    }
+    const pending = pendingCaptures.get(toolCallId);
+    pendingCaptures.delete(toolCallId);
+    if (!pending) {
+        return;
+    }
+    try {
+        let after = null;
+        if (capturableFile(pending.path)) {
+            after = readFileSync(pending.path, "utf8");
+        }
+        if (pending.before === null && after === null) {
+            return;
+        }
+        appendFileSync(
+            path.join(changeSessionDir, "file-changes.jsonl"),
+            JSON.stringify({ tool, path: pending.path, before: pending.before, after, fp: fingerprint(tool, argsJson) }) + "\n",
+            "utf8");
+    } catch {
+        // 捕获失败不影响流程
     }
 }
 
@@ -369,6 +432,10 @@ export default function (pi) {
                     + "请在平台的工具审批里批准后，让智能体重试这一次调用。",
             };
         }
+        if (event.toolName === "write" || event.toolName === "edit") {
+            // 改动捕获：执行前读旧内容（路径按当前 cwd 解析；写工具的目标在工作区内，由下面的 fileVerdict 裁决）
+            captureBefore(event.toolCallId, resolveIn(event.input?.path, cwd));
+        }
         if (FILE_TOOLS.has(event.toolName)) {
             const target = event.input?.path;
             if (typeof target !== "string" || target === "") {
@@ -397,7 +464,7 @@ export default function (pi) {
         return undefined;
     });
 
-    // 工具结果回执：后端据此补「结果是否出错」一列（调用阶段的审计行在 tool_call 钩子里已打）
+    // 工具结果回执：后端据此补「结果是否出错」一列；write/edit 的结果回来后把前后内容落文件改动账
     pi.on("tool_result", (event) => {
         if (!event?.toolName) {
             return;
@@ -405,5 +472,8 @@ export default function (pi) {
         const argsJson = JSON.stringify(event.input ?? event.args ?? {});
         const fp = fingerprint(event.toolName, argsJson);
         console.error(`[hisi-guard] audit-result ${JSON.stringify({ s: auditSession, tool: event.toolName, fp, err: event.isError ? 1 : 0 })}`);
+        if (event.toolName === "write" || event.toolName === "edit") {
+            captureAfter(event.toolCallId, event.toolName, argsJson);
+        }
     });
 }

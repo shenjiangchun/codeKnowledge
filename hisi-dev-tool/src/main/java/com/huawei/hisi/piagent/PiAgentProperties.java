@@ -51,6 +51,22 @@ public class PiAgentProperties {
     private int deadlineMinutes = 60;
 
     /**
+     * 浏览器工具（2026-12-22，Piora 内核借鉴 P2）：agent-browser CLI（原生 Rust，零 Playwright/Puppeteer），
+     * 浏览器内核走 CDP——executable-path 空着就用系统 Edge/Chrome（Windows 自带，零捆绑）。
+     */
+    private Browser browser = new Browser();
+
+    @Data
+    public static class Browser {
+
+        /** 总开关（piagent.browser.enabled）。 */
+        private boolean enabled = true;
+
+        /** 浏览器可执行文件路径（piagent.browser.executable-path）；空 = 让 CLI 自己发现系统 Edge/Chrome。 */
+        private String executablePath = "";
+    }
+
+    /**
      * 工具门禁（2026-12-22，Piora 内核借鉴 P1）：
      * <ul>
      *   <li>{@code audit}：所有带护栏的流都记录每次工具调用（调用阶段在 pi 侧 tool_call 钩子里先打审计行再执行）；</li>

@@ -57,7 +57,7 @@ class RuntimeGateServiceTest {
                 """
                 CREATE TABLE team_task_message (
                     id INTEGER PRIMARY KEY AUTOINCREMENT, task_id INTEGER NOT NULL, seq INTEGER NOT NULL,
-                    type TEXT NOT NULL, content TEXT, output_truncated INTEGER DEFAULT 0, content_full TEXT,
+                    type TEXT NOT NULL, content TEXT, output_truncated INTEGER DEFAULT 0, content_full TEXT, dedup_key TEXT,
                     created_at INTEGER DEFAULT (strftime('%s','now')), UNIQUE (task_id, seq))
                 """,
                 // 人工门回复要给续接任务找智能体：链绑定的智能体还在不在

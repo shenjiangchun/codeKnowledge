@@ -217,6 +217,10 @@ public class AdminOnlyInterceptor implements HandlerInterceptor {
         if (uri.equals("/api/team") || uri.startsWith("/api/team/")) {
             return true;
         }
+        // 2026-12-22：文件改动账（含代码前后内容）——登录即可进入，由 FileChangesController 按管理员裁决
+        if (uri.startsWith("/api/workbench/runs/") && uri.endsWith("/file-changes")) {
+            return true;
+        }
         // 系统配置与代理设置（不匿名暴露）
         return uri.equals("/api/settings") || uri.startsWith("/api/settings/");
     }

@@ -88,8 +88,11 @@ public class WakeupService {
                         rule.issueId());
                 return;
             }
-            runtimeRepository.createTask(rule.agentId(), rule.issueId(), null);
+            RuntimeRepository.TaskRow task = runtimeRepository.createTask(rule.agentId(), rule.issueId(), null);
             wakeupRepository.markFired(rule.id());
+            // 系统消息（Piora 内核借鉴 P3）：转录里留一条触发来源；恢复对账按 dedup_key 判投递过没有
+            runtimeRepository.appendSystemMessage(task.id(), "wakeup:" + rule.id(),
+                    "唤醒规则触发（" + trigger + "），创建了本任务。");
             if (KIND_TIME_ONCE.equals(rule.kind())) {
                 wakeupRepository.deactivate(rule.id());
             }

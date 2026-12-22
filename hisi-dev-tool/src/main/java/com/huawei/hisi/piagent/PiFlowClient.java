@@ -49,6 +49,8 @@ public class PiFlowClient {
     private final ToolAuditService toolAuditService;
 
     private final Set<PiProcess> live = ConcurrentHashMap.newKeySet();
+    /** 会话 → 工作目录（子代理继承父会话的工作目录用；会话结束时清掉）。 */
+    private final Map<String, Path> sessionWorkdirs = new ConcurrentHashMap<>();
 
     public PiFlowClient(PiAgentProperties properties,
                         PiAgentInstaller installer,
@@ -159,6 +161,11 @@ public class PiFlowClient {
     /** 主模型 ID（同轮回退链的打头项）。 */
     public String primaryModelId() {
         return properties.getModelId();
+    }
+
+    /** 会话的工作目录（子代理继承用）；会话没登记/已结束返回 null。 */
+    public Path workdirOf(String sessionId) {
+        return sessionId == null ? null : sessionWorkdirs.get(sessionId);
     }
 
     /** 同轮回退配置（候选模型与上限）。 */
@@ -298,6 +305,8 @@ public class PiFlowClient {
                 toolAuditService.writeApprovalsFile(sessionDir, sessionId);
                 env.put("HISI_TOOL_APPROVALS", sessionDir.resolve("approvals.json").toString());
             }
+            // 文件改动捕获（Piora 内核借鉴 P2）：护栏把 write/edit 前后内容写进会话目录的账本，跑完导入
+            env.put("HISI_SESSION_DIR", sessionDir.toString());
         }
 
         PiProcess pi = null;
@@ -307,6 +316,7 @@ public class PiFlowClient {
         try {
             pi = new PiProcess(command, workdir, env, state::accept);
             live.add(pi);
+            sessionWorkdirs.put(sessionId, workdir);
             log.info("[PiAgent] flow={} session={} workdir={} tools={} guard={}", flow, sessionId, workdir,
                     manifest.tools().size(), manifest.guard());
 
@@ -376,6 +386,16 @@ public class PiFlowClient {
             if (pi != null) {
                 live.remove(pi);
                 pi.stop();
+            }
+            sessionWorkdirs.remove(sessionId);
+            // 文件改动账导入：护栏在会话目录里写的 file-changes.jsonl 落 agent_file_change（写流才有，读流空跑一次）
+            try {
+                int imported = toolAuditService.importFileChanges(sessionDir, sessionId, flow);
+                if (imported > 0) {
+                    log.info("[PiAgent] flow={} session={} 文件改动账导入 {} 条", flow, sessionId, imported);
+                }
+            } catch (Exception e) {
+                log.warn("[PiAgent] 文件改动账导入失败: {}", e.getMessage());
             }
         }
     }

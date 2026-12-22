@@ -73,6 +73,13 @@ public final class FlowToolManifest {
     /** 合入分析索引工具：按需取修复 diff / 影响面 / 测试范围明细，不全量塞提示词。 */
     static final List<String> MA_MCP = List.of("ma_diff_files", "ma_impact_entries", "ma_test_scope");
 
+    /** 子代理工具（Piora 内核借鉴 P2）：主代理拆子任务用——只在写流（开发）给，子代理自己的清单里没有（嵌套委托禁掉）。 */
+    static final List<String> SUBAGENT_MCP = List.of("subagent_launch", "subagent_send", "subagent_output", "subagent_stop");
+
+    /** 浏览器工具（Piora 内核借鉴 P2）：agent-browser CLI + 系统 Edge/Chrome。给通用对话与开发流。 */
+    static final List<String> BROWSER_MCP = List.of("browser_open", "browser_snapshot", "browser_click",
+            "browser_type", "browser_screenshot", "browser_close", "browser_wait_for_user");
+
     /**
      * 通用对话的只读工具：图谱 + 日志 + APM。APM 只取查询类——发起会话、执行请求、停止会话会动被测应用，
      * 不属于只读清单。
@@ -82,7 +89,9 @@ public final class FlowToolManifest {
             "kg_callees_tree", "kg_entry_points", "kg_bridges", "kg_dashboard", "kg_hotspots",
             "kg_domains", "kg_service_topology", "kg_blast_radius", "kg_api_consumers",
             "log_query", "log_report", "log_report_status",
-            "apm_list_traces", "apm_get_trace", "apm_get_report");
+            "apm_list_traces", "apm_get_trace", "apm_get_report",
+            "browser_open", "browser_snapshot", "browser_click", "browser_type", "browser_screenshot",
+            "browser_close", "browser_wait_for_user");
 
     /**
      * 进程内 MCP 服务的工具在 pi 里的前缀：pi 把服务名里除字母、数字、下划线以外的字符归一成下划线
@@ -127,6 +136,11 @@ public final class FlowToolManifest {
             case "workbench-read" -> new FlowToolManifest(flow, READ_BUILTIN, RAM_MCP, Level.READ, true, null);
             case WORKBENCH_DEV -> new FlowToolManifest(flow,
                     new ArrayList<>(java.util.stream.Stream.concat(READ_BUILTIN.stream(), WRITE_BUILTIN.stream()).toList()),
+                    join(RAM_MCP, MA_MCP, SUBAGENT_MCP, BROWSER_MCP), Level.EXEC, true, null);
+            // 子代理清单（Piora 内核借鉴 P2）：开发流的全部工具（读写+执行+图谱+合入分析索引），
+            // 但不带子代理/计划工具——子代理不能再拆子代理（嵌套委托禁掉）
+            case SUBAGENT_DEV -> new FlowToolManifest(flow,
+                    new ArrayList<>(java.util.stream.Stream.concat(READ_BUILTIN.stream(), WRITE_BUILTIN.stream()).toList()),
                     join(RAM_MCP, MA_MCP), Level.EXEC, true, null);
             // 修复流 E2E 阶段合入分析失败/超时的兜底：只读工具 + 图谱 + 合入分析索引，
             // 模型按需取数后自己做影响分析、产出测试点（防止内联管道单点异常中断修复流）
@@ -147,6 +161,18 @@ public final class FlowToolManifest {
         return out;
     }
 
+    private static List<String> join(List<String> a, List<String> b, List<String> c) {
+        List<String> out = join(a, b);
+        out.addAll(c);
+        return out;
+    }
+
+    private static List<String> join(List<String> a, List<String> b, List<String> c, List<String> d) {
+        List<String> out = join(a, b, c);
+        out.addAll(d);
+        return out;
+    }
+
     /** 一次性结构化调用的清单键：无工具、无 MCP、不思考。 */
     public static final String ONE_SHOT = "one-shot";
 
@@ -155,6 +181,9 @@ public final class FlowToolManifest {
 
     /** 工作台开发阶段的清单键：pi 在 worktree 内读写文件、执行命令（编码 agent）。 */
     public static final String WORKBENCH_DEV = "workbench-dev";
+
+    /** 子代理清单键：开发流工具但不带子代理/计划工具（嵌套委托禁掉）。 */
+    public static final String SUBAGENT_DEV = "subagent-dev";
 
     /** 修复流 E2E 阶段合入分析兜底的清单键：模型带只读工具自己完成影响分析。 */
     public static final String WORKBENCH_MA = "workbench-ma";

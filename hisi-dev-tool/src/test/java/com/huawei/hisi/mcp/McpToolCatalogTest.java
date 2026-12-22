@@ -25,9 +25,10 @@ import java.util.TreeSet;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * 进程内 MCP 的合同测试：暴露的工具必须与原 Node 版 MCP 服务的 40 个工具逐字一致
+ * 进程内 MCP 的合同测试：暴露的工具必须与合同逐字一致
  * （工具名、入参名、每个入参的必填标记、入参类型与枚举取值）。agent 的提示词、skill 和工具白名单
  * 都是按这份合同写的，任何一处漂移都会让模型调不到工具、漏传参数或传了不合法的值。
+ * 合同 = 原 Node 版 MCP 服务的 40 个工具 + 2026-12-22 起的子代理 4 个、浏览器 7 个（Piora 内核借鉴批次）。
  *
  * <p>类型规则（实测得出）：入参 schema 的属性名与类型直接取自 Java 形参，字符串入参只有在声明成
  * Java 枚举、且常量名与合同取值逐字相同时才会带上枚举；框架按常量名转换取值。
@@ -94,6 +95,19 @@ class McpToolCatalogTest {
         out.put("ma_diff_files", params("worktree", p(true, "string"), "runId", p(true, "number")));
         out.put("ma_impact_entries", params("worktree", p(true, "string"), "runId", p(true, "number")));
         out.put("ma_test_scope", params("worktree", p(true, "string"), "runId", p(true, "number"), "entryId", p(false, "string")));
+        // 2026-12-22（Piora 内核借鉴 P2）新增：子代理与浏览器工具
+        out.put("subagent_launch", params("description", p(true, "string"), "prompt", p(true, "string"),
+                "subagentType", p(false, "string"), "runInBackground", p(false, "boolean")));
+        out.put("subagent_send", params("to", p(true, "string"), "message", p(true, "string")));
+        out.put("subagent_output", params("taskId", p(true, "string"), "block", p(false, "boolean")));
+        out.put("subagent_stop", params("taskId", p(true, "string")));
+        out.put("browser_open", params("url", p(true, "string")));
+        out.put("browser_snapshot", params());
+        out.put("browser_click", params("ref", p(true, "string")));
+        out.put("browser_type", params("text", p(true, "string")));
+        out.put("browser_screenshot", params());
+        out.put("browser_close", params());
+        out.put("browser_wait_for_user", params("purpose", p(true, "string")));
         return Map.copyOf(out);
     }
 
@@ -149,7 +163,7 @@ class McpToolCatalogTest {
         Set<String> exposed = exposedTools().keySet();
         List<String> missing = new ArrayList<>();
         for (String flow : List.of("arch-react", "log-analysis", "ram", "chat-read",
-                "workbench-read", "workbench-dev", FlowToolManifest.ONE_SHOT)) {
+                "workbench-read", "workbench-dev", "subagent-dev", FlowToolManifest.ONE_SHOT)) {
             for (String tool : FlowToolManifest.forFlow(flow).tools()) {
                 if (tool.startsWith("mcp__") && !exposed.contains(tool.substring(MCP_PREFIX.length()))) {
                     missing.add(flow + " → " + tool);

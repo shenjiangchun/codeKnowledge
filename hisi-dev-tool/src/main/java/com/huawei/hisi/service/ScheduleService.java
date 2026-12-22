@@ -99,6 +99,9 @@ public class ScheduleService {
             RuntimeRepository.TaskRow task = runtimeRepository.createTask(
                     schedule.agentId(), schedule.issueId(), null);
             scheduleRepository.recordRun(schedule.id(), task.id(), "fired", null);
+            // 系统消息（Piora 内核借鉴 P3）：转录里留一条「谁在什么时间触发」；恢复对账按 dedup_key 判投递过没有
+            runtimeRepository.appendSystemMessage(task.id(), "schedule:" + schedule.id(),
+                    "定时任务「" + schedule.name() + "」触发，创建了本任务。");
             scheduleRepository.markRun(schedule.id(), System.currentTimeMillis() / 1000);
             if (TRIGGER_ONCE.equals(schedule.triggerKind())) {
                 scheduleRepository.setActive(schedule.id(), false);

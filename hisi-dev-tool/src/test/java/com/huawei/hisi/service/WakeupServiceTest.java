@@ -60,6 +60,13 @@ class WakeupServiceTest {
                     instructions TEXT, model TEXT, skills TEXT, access TEXT NOT NULL DEFAULT 'OWNER',
                     runtime_id INTEGER, max_concurrent INTEGER DEFAULT 1,
                     created_at INTEGER DEFAULT (strftime('%s','now')), updated_at INTEGER DEFAULT (strftime('%s','now')))
+                """,
+                // 触发后写一条系统消息（Piora 内核借鉴 P3）
+                """
+                CREATE TABLE team_task_message (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, task_id INTEGER NOT NULL, seq INTEGER NOT NULL,
+                    type TEXT NOT NULL, content TEXT, output_truncated INTEGER DEFAULT 0, content_full TEXT,
+                    dedup_key TEXT, created_at INTEGER DEFAULT (strftime('%s','now')), UNIQUE (task_id, seq))
                 """)) {
             jdbc.execute(ddl);
         }
