@@ -29,9 +29,19 @@ const factory = (await import(pathToFileURL(extensionPath).href)).default;
 await factory(pi);
 
 const toolCall = handlers.get("tool_call");
+const toolResult = handlers.get("tool_result");
 const results = [];
-for (const c of cases) {
-    const result = await toolCall({ toolName: c.toolName, toolCallId: "t1", input: c.input }, { cwd: c.cwd, hasUI: false });
+for (let i = 0; i < cases.length; i++) {
+    const c = cases[i];
+    const id = "t" + i;
+    const result = await toolCall({ toolName: c.toolName, toolCallId: id, input: c.input }, { cwd: c.cwd, hasUI: false });
+    if (toolResult && c.result) {
+        // 结果阶段的用例：允许先把磁盘内容改成「写完之后」的样子，再喂 tool_result
+        if (c.resultAfter !== undefined && c.pathOnDisk) {
+            writeFileSync(c.pathOnDisk, c.resultAfter, "utf8");
+        }
+        await toolResult({ toolName: c.toolName, toolCallId: id, input: c.input, isError: c.result.err === 1 });
+    }
     results.push({ block: Boolean(result?.block), reason: result?.reason ?? null });
 }
 writeFileSync(outFile, JSON.stringify({ commands: [...commands.keys()], results }), "utf8");
