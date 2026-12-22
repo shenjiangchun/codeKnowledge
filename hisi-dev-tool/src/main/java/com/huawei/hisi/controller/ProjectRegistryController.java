@@ -42,6 +42,7 @@ public class ProjectRegistryController {
     private final UserRepository userRepository;
     private final ProjectAccessService accessService;
     private final NotificationService notificationService;
+    private final com.huawei.hisi.service.TeamProjectRepositoryService teamProjectRepositoryService;
 
     public record CreateProjectRequest(String name, String codehubUrl, String canonicalRoot,
                                        String gitBranchDefault, String visibility) {
@@ -157,6 +158,18 @@ public class ProjectRegistryController {
         String visibility = normalizeVisibility(req.visibility());
         if (visibility == null) {
             return ApiResponse.<Project>builder().code(400).message("visibility 只允许 PRIVATE 或 TEAM").build();
+        }
+        // hiapm 多仓团队方案（2026-12-22）兼容规则：关系表非空（多仓）时旧单仓字段只许改名称/可见性，
+        // 仓库字段变更引导走仓库 API；关系表为空时按旧行为更新（启动迁移会把旧字段回填成兼容主仓）
+        Project current = projectRepository.findById(id).orElse(null);
+        boolean repoFieldChanged = current != null
+                && (!java.util.Objects.equals(current.canonicalRoot(), req.canonicalRoot())
+                    || !java.util.Objects.equals(current.gitBranchDefault(),
+                        req.gitBranchDefault() == null || req.gitBranchDefault().isBlank()
+                                ? "master" : req.gitBranchDefault().trim()));
+        if (repoFieldChanged && teamProjectRepositoryService.listRepositories(id).size() > 1) {
+            return ApiResponse.<Project>builder().code(409)
+                    .message("这个团队有多个代码仓库：仓库字段请用仓库管理接口（GET/POST /api/team/projects/" + id + "/repositories）修改").build();
         }
         projectRepository.update(id, req.name().trim(), req.codehubUrl(), req.canonicalRoot(),
                 req.gitBranchDefault() == null || req.gitBranchDefault().isBlank()

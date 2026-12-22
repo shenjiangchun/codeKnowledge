@@ -158,6 +158,7 @@ class HiSiChainEngineTest {
                 new AgentRepository(jdbc), new SkillRepository(jdbc),
                 mock(SessionRepository.class), codeHubClient, executor,
                 new com.huawei.hisi.repository.PluginRepository(jdbc), projectRepository,
+                mock(com.huawei.hisi.service.TeamProjectRepositoryService.class),
                 new ObjectMapper(), new AgentRunIssueStatus(chainStateRepository, runtimeRepository,
                 issueTransitionService, new ObjectMapper()), tempDir.toString());
     }

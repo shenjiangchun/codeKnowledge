@@ -36,6 +36,11 @@
             </template>
             <span v-else class="muted">还没有登记代码目录：智能体读不了代码、交付不了代码改动</span>
           </div>
+          <div class="proj-repo-actions">
+            <el-button size="small" text type="primary" @click.stop="openRepositories(row)">
+              {{ repoCounts[row.id] != null && repoCounts[row.id] > 0 ? `仓库 ${repoCounts[row.id]}` : '仓库' }}
+            </el-button>
+          </div>
         </template>
       </el-table-column>
       <el-table-column label="我的身份" width="110">
@@ -278,6 +283,42 @@
         </el-table-column>
       </el-table>
     </el-dialog>
+
+    <!-- 代码仓库管理（hiapm 多仓聚合项目组建团队方案 阶段二） -->
+    <el-dialog v-model="repoVisible" :title="`代码仓库 · ${repoProjectName}`" width="760px">
+      <div class="repo-toolbar">
+        <el-input v-model="syncAppId" placeholder="聚合项目 appId（如 hiapm）" style="width: 220px" />
+        <el-button type="primary" plain :loading="repoBusy" @click="syncRepos">从聚合项目同步</el-button>
+        <el-checkbox v-model="syncRemoveMissing">同步时解除已从来源移除的仓库</el-checkbox>
+      </div>
+      <div v-if="syncOutcome" class="repo-sync-result">
+        同步结果：新增 {{ syncOutcome.added }} · 更新 {{ syncOutcome.updated }} · 解除 {{ syncOutcome.removed }} · 未变 {{ syncOutcome.unchanged }}
+        <span v-if="syncOutcome.warnings?.length" class="muted">（{{ syncOutcome.warnings.length }} 条警告）</span>
+      </div>
+      <el-table :data="repositories" size="small">
+        <el-table-column label="主仓" width="70">
+          <template #default="{ row }">
+            <el-tag v-if="row.primary" type="success" size="small">主仓</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column prop="repositoryName" label="名称" width="160" show-overflow-tooltip />
+        <el-table-column prop="canonicalRoot" label="路径" min-width="240" show-overflow-tooltip />
+        <el-table-column prop="gitBranchDefault" label="分支" width="110" />
+        <el-table-column label="来源" width="120">
+          <template #default="{ row }">
+            <el-tag v-if="row.sourceGroupAppId" size="small" type="info" effect="plain">{{ row.sourceGroupAppId }}</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="操作" width="170">
+          <template #default="{ row }">
+            <el-button v-if="!row.primary" size="small" :loading="repoBusy" @click="makePrimary(row)">设为主仓</el-button>
+            <el-button size="small" type="danger" plain :loading="repoBusy"
+                       data-test="repo-unbind" @click="unbindRepo(row)">解除关联</el-button>
+          </template>
+        </el-table-column>
+      </el-table>
+      <p class="form-hint">解除关联不会删除本地仓库；主仓变更会同步更新项目页的代码目录字段。</p>
+    </el-dialog>
   </div>
 </template>
 
@@ -285,7 +326,7 @@
 import { computed, nextTick, onMounted, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { teamApi, type TeamProject, type TeamMember, type TeamProjectPayload, type ProjectRequest } from '@/api/team'
+import { teamApi, listProjectRepositories, syncProjectRepositories, setPrimaryRepository, removeProjectRepository, type TeamProject, type TeamProjectRepository, type TeamMember, type TeamProjectPayload, type ProjectRequest } from '@/api/team'
 import { notifyApiError } from '@/api/apiError'
 import { useAuthStore } from '@/stores/auth'
 import { useTeamStore } from '@/stores/team'
@@ -312,6 +353,89 @@ const names = usePeopleNames()
 const isAdmin = computed(() => authStore.isAdmin)
 
 const projects = ref<TeamProject[]>([])
+
+// ── 代码仓库管理（hiapm 多仓聚合项目组建团队方案 阶段二）──
+const repoVisible = ref(false)
+const repoProjectId = ref('')
+const repoProjectName = ref('')
+const repositories = ref<TeamProjectRepository[]>([])
+const repoCounts = reactive<Record<string, number>>({})
+const repoBusy = ref(false)
+const syncAppId = ref('')
+const syncRemoveMissing = ref(false)
+const syncOutcome = ref<{ added: number; updated: number; removed: number; unchanged: number; warnings?: string[] } | null>(null)
+
+async function openRepositories(project: TeamProject): Promise<void> {
+  repoProjectId.value = project.id
+  repoProjectName.value = project.name
+  syncOutcome.value = null
+  repoVisible.value = true
+  await loadRepositories()
+}
+
+async function loadRepositories(): Promise<void> {
+  try {
+    const resp = await listProjectRepositories(repoProjectId.value)
+    repositories.value = resp.items ?? []
+    repoCounts[repoProjectId.value] = repositories.value.length
+  } catch (e) {
+    notifyApiError(e, '加载代码仓库失败')
+  }
+}
+
+async function syncRepos(): Promise<void> {
+  if (!syncAppId.value.trim()) {
+    ElMessage.warning('先填聚合项目 appId（如 hiapm）')
+    return
+  }
+  repoBusy.value = true
+  try {
+    syncOutcome.value = await syncProjectRepositories(repoProjectId.value, syncAppId.value.trim(), syncRemoveMissing.value)
+    if (syncOutcome.value.warnings?.length) {
+      ElMessage.warning(`同步完成，${syncOutcome.value.warnings.length} 条警告（见后端日志）`)
+    } else {
+      ElMessage.success('同步完成')
+    }
+  } catch (e) {
+    notifyApiError(e, '同步失败')
+  } finally {
+    repoBusy.value = false
+  }
+  await loadRepositories()
+}
+
+async function makePrimary(row: TeamProjectRepository): Promise<void> {
+  repoBusy.value = true
+  try {
+    await setPrimaryRepository(repoProjectId.value, row.repositoryKey)
+    ElMessage.success('已设为主仓（项目页的代码目录已同步更新）')
+  } catch (e) {
+    notifyApiError(e, '设主仓失败')
+  } finally {
+    repoBusy.value = false
+  }
+  await loadRepositories()
+}
+
+async function unbindRepo(row: TeamProjectRepository): Promise<void> {
+  try {
+    await ElMessageBox.confirm(
+      `解除与仓库「${row.repositoryName}」的关联？不会删除本地仓库，只是这个团队不再把它当代码范围。`,
+      '解除关联', { confirmButtonText: '解除', cancelButtonText: '取消', type: 'warning' })
+  } catch {
+    return
+  }
+  repoBusy.value = true
+  try {
+    await removeProjectRepository(repoProjectId.value, row.repositoryKey)
+    ElMessage.success('已解除关联')
+  } catch (e) {
+    notifyApiError(e, '解除失败（主仓需先另设主仓）')
+  } finally {
+    repoBusy.value = false
+  }
+  await loadRepositories()
+}
 const loading = ref(false)
 /** 只在项目目录里出现、我看不到内容（私密且非成员）的行：只能申请加入 */
 const discoverOnly = ref(new Set<string>())

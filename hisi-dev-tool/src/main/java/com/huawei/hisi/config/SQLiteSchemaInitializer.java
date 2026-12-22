@@ -7,9 +7,13 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Component;
 
+import com.huawei.hisi.service.TeamProjectRepositoryService;
+
 import jakarta.annotation.PostConstruct;
 import java.security.SecureRandom;
 import java.util.Base64;
+import java.util.List;
+import java.util.Map;
 
 /**
  * SQLite schema auto-initialization.
@@ -35,6 +39,9 @@ public class SQLiteSchemaInitializer {
     @PostConstruct
     public void initialize() {
         log.info("[SQLite] Initializing schema...");
+
+        // hiapm 多仓团队方案（2026-12-22）：关系表带外键，启用级联；服务层仍保留兜底清理
+        jdbcTemplate.execute("PRAGMA foreign_keys = ON");
 
         jdbcTemplate.execute("""
             CREATE TABLE IF NOT EXISTS app_config (
@@ -167,6 +174,9 @@ public class SQLiteSchemaInitializer {
         // 迁移：旧表使用 wrong_term/correct_term，重命名为 term/synonym
         migrateGlossaryColumns(jdbcTemplate);
 
+        // hiapm 多仓团队方案（2026-12-22）：旧项目按 canonical_root 回填一条兼容主仓（幂等）
+        migrateProjectRepositories(jdbcTemplate);
+
         jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_glossary_project ON glossary_term(project_path)");
 
         // Task 1: Add fingerprint and analysis columns to log_analysis_report
@@ -294,6 +304,29 @@ public class SQLiteSchemaInitializer {
                 updated_at         INTEGER DEFAULT (strftime('%s','now'))
             )
             """);
+        // hiapm 多仓团队方案（2026-12-22）：团队 ↔ 仓库的多对多关系表。
+        // sys_project 的三个旧字段保留为主仓兼容投影（旧版本/旧页面照常工作），本表是团队代码范围的权威来源。
+        jdbcTemplate.execute("""
+            CREATE TABLE IF NOT EXISTS sys_project_repository (
+                id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+                project_id          TEXT NOT NULL,
+                repository_key      TEXT NOT NULL,
+                repository_name     TEXT NOT NULL,
+                codehub_url         TEXT,
+                canonical_root      TEXT NOT NULL,
+                git_branch_default  TEXT NOT NULL DEFAULT 'master',
+                is_primary          INTEGER NOT NULL DEFAULT 0 CHECK (is_primary IN (0, 1)),
+                source_group_app_id TEXT,
+                created_at          INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+                updated_at          INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+                UNIQUE (project_id, repository_key),
+                FOREIGN KEY (project_id) REFERENCES sys_project(id) ON DELETE CASCADE
+            )
+            """);
+        jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_sys_project_repository_project ON sys_project_repository(project_id)");
+        jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_sys_project_repository_root ON sys_project_repository(canonical_root)");
+        jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_sys_project_repository_group ON sys_project_repository(source_group_app_id)");
+        jdbcTemplate.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_sys_project_repository_primary ON sys_project_repository(project_id) WHERE is_primary = 1");
 
         // v7.0 M1：项目可见性（PRIVATE 仅成员可见 / TEAM 全体登录成员可见）
         addColumnIfAbsent("sys_project", "visibility", "TEXT NOT NULL DEFAULT 'PRIVATE'");
@@ -859,8 +892,44 @@ public class SQLiteSchemaInitializer {
     }
 
     /** 老库 task_type → build_mode 回填；新库无 task_type 列时 UPDATE 抛错忽略 */
-    private void migrateKgScheduleBuildMode() {
+    /**
+     * hiapm 多仓团队方案（2026-12-22）：把旧单仓项目回填为一条兼容主仓关系。
+     * repository_key = 规范化 canonical_root 的 SHA-256（稳定、不依赖展示名），重复启动不产生重复记录；
+     * 只回填「旧字段非空且关系表里还没有该项目记录」的项目，不自动把 project_group 绑到同名团队（避免误关联）。
+     */
+    private void migrateProjectRepositories(JdbcTemplate jdbcTemplate) {
         try {
+            List<Map<String, Object>> legacy = jdbcTemplate.queryForList(
+                    "SELECT id, name, codehub_url, canonical_root, git_branch_default FROM sys_project "
+                            + "WHERE canonical_root IS NOT NULL AND TRIM(canonical_root) <> ''");
+            int backfilled = 0;
+            for (Map<String, Object> row : legacy) {
+                String projectId = String.valueOf(row.get("id"));
+                String root = TeamProjectRepositoryService.normalizeRoot(String.valueOf(row.get("canonical_root")));
+                Integer existing = jdbcTemplate.queryForObject(
+                        "SELECT COUNT(*) FROM sys_project_repository WHERE project_id = ?", Integer.class, projectId);
+                if (existing != null && existing > 0) {
+                    continue;
+                }
+                String key = TeamProjectRepositoryService.repositoryKeyOf(root);
+                String name = String.valueOf(row.get("name"));
+                jdbcTemplate.update("""
+                        INSERT OR IGNORE INTO sys_project_repository
+                            (project_id, repository_key, repository_name, codehub_url, canonical_root, git_branch_default, is_primary)
+                        VALUES (?, ?, ?, ?, ?, ?, 1)
+                        """, projectId, key, name, row.get("codehub_url"), root,
+                        row.get("git_branch_default") == null ? "master" : String.valueOf(row.get("git_branch_default")));
+                backfilled++;
+            }
+            if (backfilled > 0) {
+                log.info("[SQLite] 多仓团队迁移：旧单仓项目回填兼容主仓 {} 条", backfilled);
+            }
+        } catch (Exception e) {
+            log.warn("[SQLite] 多仓团队迁移失败（下次启动重试）: {}", e.getMessage());
+        }
+    }
+
+    private void migrateKgScheduleBuildMode() {        try {
             jdbcTemplate.execute("""
                 UPDATE kg_schedule SET build_mode = CASE task_type
                     WHEN 'INCREMENTAL' THEN 'INCREMENTAL'

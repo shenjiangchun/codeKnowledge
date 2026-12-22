@@ -8,6 +8,42 @@ export interface TeamProject {
   gitBranchDefault?: string
   createdBy?: string
   visibility: 'PRIVATE' | 'TEAM'
+  /** 多仓团队摘要（hiapm 方案阶段二；老后端没有这些字段时为空） */
+  repositoryCount?: number
+  primaryRepository?: TeamProjectRepository
+}
+
+/** 团队-代码仓库关系（hiapm 多仓聚合项目组建团队方案）。 */
+export interface TeamProjectRepository {
+  repositoryKey: string
+  repositoryName: string
+  codehubUrl?: string
+  canonicalRoot: string
+  gitBranchDefault: string
+  primary: boolean
+  sourceGroupAppId?: string
+}
+
+/** 团队的代码仓库列表。 */
+export function listProjectRepositories(projectId: string): Promise<{ items: TeamProjectRepository[] }> {
+  return request.get(`/team/projects/${projectId}/repositories`)
+}
+
+/** 从聚合项目幂等同步仓库集合（MERGE 默认只增改不删）。 */
+export function syncProjectRepositories(
+  projectId: string, appId: string, removeMissing = false,
+): Promise<{ projectId: string; appId: string; added: number; updated: number; removed: number; unchanged: number; warnings: string[] }> {
+  return request.post(`/team/projects/${projectId}/repository-groups/${appId}/sync`, { removeMissing })
+}
+
+/** 把某个仓库设为主仓（旧单仓字段随主仓同步）。 */
+export function setPrimaryRepository(projectId: string, repositoryKey: string): Promise<unknown> {
+  return request.put(`/team/projects/${projectId}/repositories/${repositoryKey}`, { primary: true })
+}
+
+/** 解除团队与仓库的关联（不删除本地仓库）。 */
+export function removeProjectRepository(projectId: string, repositoryKey: string, allowNoPrimary = false): Promise<unknown> {
+  return request.delete(`/team/projects/${projectId}/repositories/${repositoryKey}?allowNoPrimary=${allowNoPrimary}`)
 }
 
 export interface TeamMember {

@@ -71,6 +71,7 @@ public class HiSiChainEngine {
     private final PluginRepository pluginRepository;
     private final SessionRepository sessionRepository;
     private final ProjectRepository projectRepository;
+    private final com.huawei.hisi.service.TeamProjectRepositoryService teamProjectRepositoryService;
     private final CodeHubClient codeHubClient;
     private final ChainExecutor executor;
     private final ObjectMapper objectMapper;
@@ -102,6 +103,7 @@ public class HiSiChainEngine {
                            SkillRepository skillRepository, SessionRepository sessionRepository,
                            CodeHubClient codeHubClient, ChainExecutor executor,
                            PluginRepository pluginRepository, ProjectRepository projectRepository,
+                           com.huawei.hisi.service.TeamProjectRepositoryService teamProjectRepositoryService,
                            ObjectMapper objectMapper,
                            AgentRunIssueStatus issueStatus,
                            @Value("${hisi-runtime.workdir:${user.home}/.hisi-devtool/v7-runtime}") String workdir) {
@@ -119,6 +121,7 @@ public class HiSiChainEngine {
         this.executor = executor;
         this.pluginRepository = pluginRepository;
         this.projectRepository = projectRepository;
+        this.teamProjectRepositoryService = teamProjectRepositoryService;
         this.objectMapper = objectMapper;
         this.workdir = Path.of(workdir);
     }
@@ -509,11 +512,17 @@ public class HiSiChainEngine {
         }
     }
 
-    /** 项目登记的代码目录（sys_project.canonical_root）；没登记或项目找不到返回 null。 */
+    /** 项目登记的代码目录（主仓优先，兼容旧单仓字段）；没登记或项目找不到返回 null。 */
     private String codeRootOf(TeamIssue issue) {
         try {
-            return issue.projectId() == null ? null
-                    : projectRepository.findById(issue.projectId()).map(Project::canonicalRoot).orElse(null);
+            if (issue.projectId() == null) {
+                return null;
+            }
+            String primary = teamProjectRepositoryService.resolvePrimaryRoot(issue.projectId());
+            if (primary != null) {
+                return primary;
+            }
+            return projectRepository.findById(issue.projectId()).map(Project::canonicalRoot).orElse(null);
         } catch (Exception e) {
             log.warn("[HiSiRuntime] 读取项目代码目录失败 issue={} project={}: {}", issue.id(), issue.projectId(), e.getMessage());
             return null;

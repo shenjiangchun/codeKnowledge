@@ -61,7 +61,7 @@ class IssueControllerTest {
         transition = mock(IssueTransitionService.class);
         notificationService = mock(NotificationService.class);
         wakeupService = mock(WakeupService.class);
-        controller = new IssueController(issueRepository, projectRepository, userRepository, accessService, attachmentService, notificationService, wakeupService, transition, mock(RuntimeGateService.class));
+        controller = new IssueController(issueRepository, projectRepository, userRepository, accessService, attachmentService, notificationService, wakeupService, transition, mock(RuntimeGateService.class), mock(com.huawei.hisi.service.TeamProjectRepositoryService.class));
         request = mock(HttpServletRequest.class);
         allowAccess();
     }

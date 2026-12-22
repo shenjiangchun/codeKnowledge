@@ -51,6 +51,7 @@ public class IssueController {
     private final WakeupService wakeupService;
     private final IssueTransitionService issueTransitionService;
     private final RuntimeGateService runtimeGateService;
+    private final com.huawei.hisi.service.TeamProjectRepositoryService teamProjectRepositoryService;
 
     /** 项目可见性裁决：非成员访问私有项目一律 404/403，不泄露存在性。 */
     private ApiResponse<Void> gate(HttpServletRequest request, String projectId) {
@@ -728,6 +729,14 @@ public class IssueController {
         }
         if (!wakeupService.canDispatch(agentId, ctx == null ? null : ctx.username(), userId, ctx != null && ctx.isAdmin())) {
             return ApiResponse.<Map<String, Object>>builder().code(403).message("这个智能体不能在该项目中使用").build();
+        }
+        // hiapm 多仓团队方案（2026-12-22）：多仓且没有主仓时禁止派发，要求先定主仓或指定目标仓库（不取列表第一项）
+        String repositoryKey = body.get("repositoryKey") == null ? null : String.valueOf(body.get("repositoryKey"));
+        if (repositoryKey == null || repositoryKey.isBlank()) {
+            if (teamProjectRepositoryService.requiresExplicitRepository(projectId)) {
+                return ApiResponse.<Map<String, Object>>builder().code(409)
+                        .message("这个团队有多个代码仓库且没有设置主仓库：请先设置主仓库，或指定 repositoryKey 再派发").build();
+            }
         }
         RuntimeRepository.TaskRow task = wakeupService.dispatch(issueId, agentId);
         if (task == null) {

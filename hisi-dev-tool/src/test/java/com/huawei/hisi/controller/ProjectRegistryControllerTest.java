@@ -42,7 +42,8 @@ class ProjectRegistryControllerTest {
         userRepository = mock(UserRepository.class);
         accessService = mock(ProjectAccessService.class);
         notificationService = mock(NotificationService.class);
-        controller = new ProjectRegistryController(projectRepository, userRepository, accessService, notificationService);
+        controller = new ProjectRegistryController(projectRepository, userRepository, accessService, notificationService,
+                mock(com.huawei.hisi.service.TeamProjectRepositoryService.class));
         request = mock(HttpServletRequest.class);
     }
 
