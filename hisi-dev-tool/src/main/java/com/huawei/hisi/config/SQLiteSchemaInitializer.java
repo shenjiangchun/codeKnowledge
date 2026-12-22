@@ -531,6 +531,30 @@ public class SQLiteSchemaInitializer {
                 created_at  INTEGER DEFAULT (strftime('%s','now'))
             )
             """);
+        // 2026-12-22（Piora 内核借鉴 P1）：工具门禁——每次工具调用一条审计（pi 侧 tool_call 钩子执行前打审计行，
+        // 后端转发落库）；ask/review 模式拦下的调用另建审批单（批准按「工具+参数指纹」生效）
+        jdbcTemplate.execute("""
+            CREATE TABLE IF NOT EXISTS agent_tool_audit (
+                id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id  TEXT NOT NULL,
+                flow        TEXT,
+                tool        TEXT NOT NULL,
+                fingerprint TEXT NOT NULL,
+                phase       TEXT NOT NULL,
+                error       INTEGER DEFAULT 0,
+                created_at  INTEGER DEFAULT (strftime('%s','now'))
+            )
+            """);
+        jdbcTemplate.execute("""
+            CREATE TABLE IF NOT EXISTS agent_tool_approval (
+                id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id  TEXT NOT NULL,
+                tool        TEXT NOT NULL,
+                fingerprint TEXT NOT NULL,
+                status      TEXT NOT NULL DEFAULT 'pending',
+                created_at  INTEGER DEFAULT (strftime('%s','now'))
+            )
+            """);
         // 2026-12-15：成员申请建团队项目（普通成员没有建项目的权限，申请后由管理员审批；
         // 通过时管理员照着申请去建项目，建完把 projectId 回填，申请人自动成为项目成员）
         jdbcTemplate.execute("""

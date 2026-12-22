@@ -20,7 +20,8 @@
  * （pi 加载扩展失败时只记一条日志、照常运行）。
  */
 
-import { readdirSync, realpathSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { readFileSync, readdirSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -30,6 +31,33 @@ const FILE_TOOLS = new Set(["read", "write", "edit", "ls", "find", "grep"]);
 const READ_FILE_TOOLS = new Set(["read", "ls", "find", "grep"]);
 const UNICODE_SPACES = /[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g;
 const WIN = process.platform === "win32";
+
+// ── 工具门禁（2026-12-22，Piora 内核借鉴 P1）──
+// 审计：每一次工具调用（tool_call 钩子，执行前）都打一行结构化审计到 stderr，后端落库（agent_tool_audit）。
+// 门禁：ask / review 模式下，写与执行类工具需要「本会话的批准文件」里有同工具同指纹的授权，否则 block——
+// 被 block 的调用同样打审计行 + pending-approval 行（后端据此建审批单）。auto / full 只审计、不拦。
+const permMode = process.env.HISI_TOOL_PERMISSION_MODE || "auto";
+const auditSession = process.env.HISI_AUDIT_SESSION || "";
+const approvalsPath = process.env.HISI_TOOL_APPROVALS || "";
+const GATED_TOOLS = new Set(["write", "edit", "bash", "powershell"]);
+
+/** 指纹 = sha256(tool + "\0" + args JSON)：批准只对同一工具同一参数的调用生效，参数一变授权即失效。 */
+function fingerprint(tool, argsJson) {
+    return createHash("sha256").update(tool + "\u0000" + argsJson).digest("hex");
+}
+
+/** 本会话的批准文件（后端在启动 pi 前写好）：{approved: [{tool, fingerprint}]}。读不到就当没有。 */
+function readApprovals() {
+    if (!approvalsPath) {
+        return [];
+    }
+    try {
+        const raw = JSON.parse(readFileSync(approvalsPath, "utf8"));
+        return Array.isArray(raw?.approved) ? raw.approved : [];
+    } catch {
+        return [];
+    }
+}
 
 /** 和 pi 自己的路径归一保持一致（pi 的 dist/utils/paths.js）：去掉行首的 @、全角空格、Git Bash 的 /c/ 写法、~、file://。 */
 function normalize(input) {
@@ -328,6 +356,19 @@ export default function (pi) {
 
     pi.on("tool_call", (event, ctx) => {
         const cwd = path.resolve(ctx?.cwd || process.cwd());
+        // 审计先行：执行前打审计行（后端 PiProcess 转发落库），然后过门禁，再走工作区裁决
+        const argsJson = JSON.stringify(event.input ?? {});
+        const fp = fingerprint(event.toolName, argsJson);
+        console.error(`[hisi-guard] audit ${JSON.stringify({ s: auditSession, tool: event.toolName, args: argsJson.slice(0, 500), fp })}`);
+        if ((permMode === "ask" || permMode === "review") && GATED_TOOLS.has(event.toolName)
+                && !readApprovals().some((a) => a.tool === event.toolName && a.fingerprint === fp)) {
+            console.error(`[hisi-guard] pending-approval ${JSON.stringify({ s: auditSession, tool: event.toolName, args: argsJson.slice(0, 500), fp })}`);
+            return {
+                block: true,
+                reason: `工具 ${event.toolName} 需要批准（工具门禁 ${permMode} 模式，这次调用没有匹配的授权）。`
+                    + "请在平台的工具审批里批准后，让智能体重试这一次调用。",
+            };
+        }
         if (FILE_TOOLS.has(event.toolName)) {
             const target = event.input?.path;
             if (typeof target !== "string" || target === "") {
@@ -354,5 +395,15 @@ export default function (pi) {
             }
         }
         return undefined;
+    });
+
+    // 工具结果回执：后端据此补「结果是否出错」一列（调用阶段的审计行在 tool_call 钩子里已打）
+    pi.on("tool_result", (event) => {
+        if (!event?.toolName) {
+            return;
+        }
+        const argsJson = JSON.stringify(event.input ?? event.args ?? {});
+        const fp = fingerprint(event.toolName, argsJson);
+        console.error(`[hisi-guard] audit-result ${JSON.stringify({ s: auditSession, tool: event.toolName, fp, err: event.isError ? 1 : 0 })}`);
     });
 }

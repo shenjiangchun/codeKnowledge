@@ -1,12 +1,14 @@
 package com.huawei.hisi.agentbase;
 
 import com.huawei.hisi.piagent.PiAgentInstaller;
+import com.huawei.hisi.piagent.PiAgentProperties;
 import com.huawei.hisi.piagent.PiFlowClient;
 import com.huawei.hisi.ram.contract.SchemaValidator;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
@@ -15,6 +17,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -127,6 +130,45 @@ class ReActSessionTest {
 
         assertThat(result.json()).isNull();
         assertThat(result.note()).contains("stop=length");
+    }
+
+    @Test
+    @DisplayName("模型服务不可用：换候选模型重跑同一份提示词，事件带 model_fallback")
+    void anUnavailableModelFallsBackToTheNextCandidate() {
+        AgentRegistry.ReactAgent followup = agent("log-followup");
+        when(pi.primaryModelId()).thenReturn("primary-model");
+        PiAgentProperties.Fallback fallback = new PiAgentProperties.Fallback();
+        fallback.setModels(List.of("fallback-model"));
+        when(pi.fallbackConfig()).thenReturn(fallback);
+        when(pi.run(anyString(), anyString(), any(), any(), anyString(), anyString(), any(), any()))
+                .thenReturn(new PiFlowClient.PiResult("", List.of(), "agent_settled", false, "模型调用失败：504 上游连接超时"));
+        when(pi.runWithModel(anyString(), anyString(), any(), any(), anyString(), anyString(), any(), any(), any()))
+                .thenReturn(ok("回退模型给出的结论"));
+
+        List<Map<String, Object>> events = new ArrayList<>();
+        ReActSession.Result result = session.run(followup, "s1", Path.of("."), "系统", "用户", events::add, () -> false);
+
+        assertThat(result.text()).isEqualTo("回退模型给出的结论");
+        assertThat(events).anyMatch(e -> "model_fallback".equals(e.get("type")));
+        verify(pi, times(1)).run(anyString(), anyString(), any(), any(), anyString(), anyString(), any(), any());
+        verify(pi, times(1)).runWithModel(anyString(), eq("s1-fb1"), any(), any(), anyString(), anyString(), any(), any(),
+                eq("fallback-model"));
+    }
+
+    @Test
+    @DisplayName("结论性失败（内容拒绝）不触发回退：直接带出原因")
+    void aConclusiveFailureDoesNotFallBack() {
+        when(pi.primaryModelId()).thenReturn("primary-model");
+        PiAgentProperties.Fallback fallback = new PiAgentProperties.Fallback();
+        fallback.setModels(List.of("fallback-model"));
+        when(pi.fallbackConfig()).thenReturn(fallback);
+        when(pi.run(anyString(), anyString(), any(), any(), anyString(), anyString(), any(), any()))
+                .thenReturn(new PiFlowClient.PiResult("", List.of(), "agent_settled", false, "模型调用失败：refusal: content policy"));
+
+        ReActSession.Result result = session.run(agent("log-followup"), "s1", Path.of("."), "系统", "用户", null, () -> false);
+
+        assertThat(result.note()).contains("refusal");
+        verify(pi, never()).runWithModel(anyString(), anyString(), any(), any(), anyString(), anyString(), any(), any(), any());
     }
 
     private static PiFlowClient.PiResult ok(String text) {

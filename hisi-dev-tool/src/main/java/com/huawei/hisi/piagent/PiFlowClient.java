@@ -45,6 +45,8 @@ public class PiFlowClient {
     private final com.huawei.hisi.llmgateway.LlmProxyController llmProxyController;
     /** 通用上下文管理的第一层：提交前预算检查与保形压缩（所有流自动生效）。 */
     private final PromptBudget promptBudget;
+    /** 工具门禁账本：审计落库、审批单、批准文件（2026-12-22，Piora 内核借鉴 P1）。 */
+    private final ToolAuditService toolAuditService;
 
     private final Set<PiProcess> live = ConcurrentHashMap.newKeySet();
 
@@ -52,7 +54,8 @@ public class PiFlowClient {
                         PiAgentInstaller installer,
                         @Value("${anthropic.api-key:}") String anthropicApiKey,
                         com.huawei.hisi.llmgateway.LlmGatewayProperties gatewayProperties,
-                        com.huawei.hisi.llmgateway.LlmProxyController llmProxyController) {
+                        com.huawei.hisi.llmgateway.LlmProxyController llmProxyController,
+                        ToolAuditService toolAuditService) {
         this.properties = properties;
         this.installer = installer;
         this.anthropicApiKey = anthropicApiKey;
@@ -61,6 +64,7 @@ public class PiFlowClient {
         this.promptBudget = new PromptBudget(properties.getContext(), installer::resolvedCapabilities);
         this.concurrency = new Semaphore(properties.getMaxConcurrentProcesses());
         this.deadlineMinutes = properties.getDeadlineMinutes();
+        this.toolAuditService = toolAuditService;
     }
 
     /**
@@ -102,6 +106,16 @@ public class PiFlowClient {
     public PiResult run(String flow, String sessionId, Path workdir, List<Path> skillPaths,
                         String systemPrompt, String userPrompt, Consumer<Map<String, Object>> listener,
                         java.util.function.BooleanSupplier cancelled) {
+        return runWithModel(flow, sessionId, workdir, skillPaths, systemPrompt, userPrompt, listener, cancelled, null);
+    }
+
+    /**
+     * 指定模型的重载（同轮模型回退用）：{@code modelId} 为空时用配置的主模型。
+     * 换模型 = 新会话（{@code sessionId} 由调用方加后缀区分），同一份提示词重跑。
+     */
+    public PiResult runWithModel(String flow, String sessionId, Path workdir, List<Path> skillPaths,
+                                 String systemPrompt, String userPrompt, Consumer<Map<String, Object>> listener,
+                                 java.util.function.BooleanSupplier cancelled, String modelId) {
         // 启动时没装上不算定局：这里是所有流的必经入口，缺就在这儿再装一次
         installer.ensureReady();
         if (!installer.ready()) {
@@ -131,7 +145,7 @@ public class PiFlowClient {
                 notifyListener(listener, contextCompactionEvent(report));
             }
             return runProcess(flow, sessionId, sessionDir, workdir, skillPaths, fitted.systemPrompt(), fitted.userPrompt(),
-                    manifest, listener, cancelled);
+                    manifest, listener, cancelled, modelId == null ? properties.getModelId() : modelId);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new IllegalStateException("等待 pi 进程槽位被中断");
@@ -140,6 +154,28 @@ public class PiFlowClient {
                 concurrency.release();
             }
         }
+    }
+
+    /** 主模型 ID（同轮回退链的打头项）。 */
+    public String primaryModelId() {
+        return properties.getModelId();
+    }
+
+    /** 同轮回退配置（候选模型与上限）。 */
+    public PiAgentProperties.Fallback fallbackConfig() {
+        return properties.getFallback();
+    }
+
+    /** 换模型重跑时告诉监听器：界面上能看见「模型不可用，已切换」。 */
+    public static Map<String, Object> modelFallbackEvent(String flow, String sessionId, String from, String to, String reason) {
+        Map<String, Object> event = new LinkedHashMap<>();
+        event.put("type", "model_fallback");
+        event.put("flow", flow);
+        event.put("session", sessionId);
+        event.put("from", from);
+        event.put("to", to);
+        event.put("reason", reason);
+        return event;
     }
 
     /** 不带取消检查的便利重载。 */
@@ -191,7 +227,7 @@ public class PiFlowClient {
         return file.toString();
     }
 
-    private static void notifyListener(Consumer<Map<String, Object>> listener, Map<String, Object> event) {
+    public static void notifyListener(Consumer<Map<String, Object>> listener, Map<String, Object> event) {
         if (listener == null) {
             return;
         }
@@ -204,14 +240,15 @@ public class PiFlowClient {
 
     private PiResult runProcess(String flow, String sessionId, Path sessionDir, Path workdir, List<Path> skillPaths,
                                 String systemPrompt, String userPrompt, FlowToolManifest manifest,
-                                Consumer<Map<String, Object>> listener, java.util.function.BooleanSupplier cancelled) {
+                                Consumer<Map<String, Object>> listener, java.util.function.BooleanSupplier cancelled,
+                                String modelId) {
         List<String> command = new ArrayList<>();
         command.add("node");
         command.add(installer.cliEntry().toString());
         command.add("--mode"); command.add("rpc");
         command.add("--session-id"); command.add(sessionId);
         command.add("--session-dir"); command.add(sessionDir.toString());
-        command.add("--model"); command.add(modelRef(manifest));
+        command.add("--model"); command.add(modelRef(manifest, modelId));
         command.add("--system-prompt"); command.add(systemPromptArg(sessionDir, systemPrompt));
         command.addAll(manifest.cliArgs());
         if (manifest.guard() != FlowToolManifest.Guard.NONE) {
@@ -250,10 +287,21 @@ public class PiFlowClient {
                 env.put("HISI_SKILL_PATHS", kits.stream().map(Path::toString)
                         .collect(java.util.stream.Collectors.joining(java.io.File.pathSeparator)));
             }
+            // 工具门禁（2026-12-22）：审计会话标识 + 门禁模式；ask/review 模式先写本会话的批准文件
+            PiAgentProperties.ToolPermission tp = properties.getToolPermission();
+            String permMode = tp == null || tp.getMode() == null ? "auto" : tp.getMode();
+            if (tp != null && tp.isAudit()) {
+                env.put("HISI_AUDIT_SESSION", sessionId);
+            }
+            env.put("HISI_TOOL_PERMISSION_MODE", permMode);
+            if ("ask".equals(permMode) || "review".equals(permMode)) {
+                toolAuditService.writeApprovalsFile(sessionDir, sessionId);
+                env.put("HISI_TOOL_APPROVALS", sessionDir.resolve("approvals.json").toString());
+            }
         }
 
         PiProcess pi = null;
-        RunState state = new RunState(listener);
+        RunState state = new RunState(listener, auditSink(flow, sessionId));
         Map<String, Object> stop = new LinkedHashMap<>();
 
         try {
@@ -275,8 +323,12 @@ public class PiFlowClient {
                 return state.result("handled", false);
             }
 
-            // 轮询等待 agent_settled：期间响应取消、进程意外退出与 deadline
-            long deadlineAt = System.currentTimeMillis() + TimeUnit.MINUTES.toMillis(deadlineMinutes);
+            // 轮询等待 agent_settled：期间响应取消、进程意外退出、模型停顿与整轮 deadline
+            long acceptedAt = System.currentTimeMillis();
+            long deadlineAt = acceptedAt + TimeUnit.MINUTES.toMillis(deadlineMinutes);
+            PiAgentProperties.Stall stall = properties.getStall();
+            long firstTokenMs = TimeUnit.SECONDS.toMillis(stall.getFirstTokenSeconds());
+            long idleMs = TimeUnit.SECONDS.toMillis(stall.getIdleSeconds());
             while (true) {
                 try {
                     stop = state.settled.get(5, TimeUnit.SECONDS);
@@ -295,6 +347,14 @@ public class PiFlowClient {
                         log.warn("[PiAgent] flow={} session={} 超时（{} 分钟），强杀", flow, sessionId, deadlineMinutes);
                         pi.kill();
                         return state.result("timeout", true);
+                    }
+                    if (stall.isEnabled()) {
+                        String stalled = stallSince(state.lastModelActivityAt(), acceptedAt, firstTokenMs, idleMs);
+                        if (stalled != null) {
+                            log.warn("[PiAgent] flow={} session={} 模型停顿超时（{}），强杀", flow, sessionId, stalled);
+                            pi.kill();
+                            return state.result("stalled", false, "模型停顿超时：" + stalled);
+                        }
                     }
                 }
             }
@@ -318,6 +378,43 @@ public class PiFlowClient {
                 pi.stop();
             }
         }
+    }
+
+    /** 审计关闭时不给审计汇；开着时护栏的审计/审批事件在这里落库。 */
+    private Consumer<Map<String, Object>> auditSink(String flow, String sessionId) {
+        PiAgentProperties.ToolPermission tp = properties.getToolPermission();
+        if (tp == null || !tp.isAudit()) {
+            return null;
+        }
+        return event -> {
+            String type = String.valueOf(event.getOrDefault("type", ""));
+            Object raw = event.get("payload");
+            Map<String, Object> payload = raw instanceof Map<?, ?> m ? (Map<String, Object>) m : Map.of();
+            try {
+                if ("tool_approval_pending".equals(type)) {
+                    toolAuditService.handlePendingApproval(payload, sessionId);
+                } else {
+                    toolAuditService.handleAuditEvent(type, payload, flow, sessionId);
+                }
+            } catch (Exception e) {
+                log.warn("[PiAgent] 审计事件处理失败: {}", e.getMessage());
+            }
+        };
+    }
+
+    /**
+     * 模型停顿的两档判断：受理后一直没输出按「首 token」档，有输出之后按「空闲」档。没停顿返回 null。
+     */
+    static String stallSince(long lastModelActivityAt, long acceptedAt, long firstTokenMs, long idleMs) {
+        long now = System.currentTimeMillis();
+        if (lastModelActivityAt == 0L) {
+            if (now - acceptedAt > firstTokenMs) {
+                return "受理后 " + (now - acceptedAt) / 1000 + " 秒没有首个输出（首 token 档 " + firstTokenMs / 1000 + " 秒）";
+            }
+        } else if (now - lastModelActivityAt > idleMs) {
+            return "两次输出之间空闲 " + (now - lastModelActivityAt) / 1000 + " 秒（空闲档 " + idleMs / 1000 + " 秒）";
+        }
+        return null;
     }
 
     /**
@@ -429,10 +526,10 @@ public class PiFlowClient {
     }
 
     /** 清单决定用哪个 provider：传了 thinking 档位的流走声明了推理能力的那个副本，pi 才会按档位显式发请求。 */
-    private String modelRef(FlowToolManifest manifest) {
+    private String modelRef(FlowToolManifest manifest, String modelId) {
         String provider = PiAgentInstaller.MODEL_PROVIDER
                 + (manifest.hasThinkingLevel() ? PiAgentInstaller.NO_THINK_PROVIDER_SUFFIX : "");
-        return provider + "/" + properties.getModelId();
+        return provider + "/" + modelId;
     }
 
     /**
@@ -449,13 +546,22 @@ public class PiFlowClient {
         volatile long lastInputTokens = -1;
         volatile long lastOutputTokens = -1;
         volatile long lastReasoningTokens = -1;
+        /** 最近一次模型侧输出的时间戳；0 = 还没有输出（停顿看门狗用）。 */
+        volatile long lastModelActivityAt;
         /** 整轮会话累计（每条消息的 usage 相加）：用量看板按任务记账用，与「最后一次消息」的 last* 分开。 */
         volatile long totalInputTokens = 0;
         volatile long totalOutputTokens = 0;
         private final Consumer<Map<String, Object>> listener;
+        /** 护栏审计/审批事件的汇（tool_audit / tool_audit_result / tool_approval_pending）；可空 = 不记。 */
+        private final Consumer<Map<String, Object>> auditSink;
 
         RunState(Consumer<Map<String, Object>> listener) {
+            this(listener, null);
+        }
+
+        RunState(Consumer<Map<String, Object>> listener, Consumer<Map<String, Object>> auditSink) {
             this.listener = listener;
+            this.auditSink = auditSink;
         }
 
         void accept(Map<String, Object> event) {
@@ -464,11 +570,13 @@ public class PiFlowClient {
                 settled.complete(event);
             } else if ("message_update".equals(type)) {
                 appendDelta(event, finalText);
+                markModelActivity();
             } else if ("message_end".equals(type) && isAssistant(event)) {
                 // message_end.message 是权威的完整消息：覆盖之前按增量拼出来的文本
                 replaceFinalText(event, finalText);
                 lastStopReason.set(stopReasonOf(event));
                 recordUsage(event);
+                markModelActivity();
                 // 模型调用出错（鉴权失败、限流…）时 pi 照常「结束」：把原因记下来，别让调用方只看到空结果
                 String error = modelErrorOf(event);
                 if (error != null) {
@@ -480,13 +588,30 @@ public class PiFlowClient {
                 }
             } else if ("tool_execution_start".equals(type) || "tool_execution_end".equals(type)) {
                 toolCalls.add(event);
+                markModelActivity();
             } else if (isCompactionEvent(type)) {
                 // pi 自带的会话压缩：事件原样交给监听器展示；失败原因记下来，结束时说明白
                 if (type.endsWith("_end") && compactionError(event) != null) {
                     compactionError.set(compactionError(event));
                 }
+            } else if ("tool_audit".equals(type) || "tool_audit_result".equals(type)
+                    || "tool_approval_pending".equals(type)) {
+                // 护栏审计/审批事件：只进审计汇（落库），不进界面事件流
+                if (auditSink != null) {
+                    auditSink.accept(event);
+                }
+                return;
             }
             notifyListener(listener, event);
+        }
+
+        /** 最近一次模型侧输出的时间（0 = 还没有任何输出）；停顿看门狗的两档判断都用它。 */
+        long lastModelActivityAt() {
+            return lastModelActivityAt;
+        }
+
+        private void markModelActivity() {
+            lastModelActivityAt = System.currentTimeMillis();
         }
 
         private void recordUsage(Map<String, Object> event) {
@@ -554,6 +679,12 @@ public class PiFlowClient {
 
         PiResult result(String stopReason, boolean timedOut) {
             return new PiResult(finalText.toString(), List.copyOf(toolCalls), stopReason, timedOut, note(),
+                    totalInputTokens > 0 ? totalInputTokens : null, totalOutputTokens > 0 ? totalOutputTokens : null);
+        }
+
+        /** 停顿/取消这类原因在事件流之外：原因由调用方给（note() 只从事件里推导）。 */
+        PiResult result(String stopReason, boolean timedOut, String explicitNote) {
+            return new PiResult(finalText.toString(), List.copyOf(toolCalls), stopReason, timedOut, explicitNote,
                     totalInputTokens > 0 ? totalInputTokens : null, totalOutputTokens > 0 ? totalOutputTokens : null);
         }
     }

@@ -142,6 +142,19 @@ public class PiProcess {
         }
     }
 
+    /** 护栏结构化行 → 事件（解析失败就丢掉：审计行丢失只影响账本，不影响流程）。 */
+    private void forwardGuardEvent(String type, String json) {
+        try {
+            Object parsed = objectMapper.readValue(json, Object.class);
+            Map<String, Object> event = new java.util.LinkedHashMap<>();
+            event.put("type", type);
+            event.put("payload", parsed instanceof Map<?, ?> m ? (Map<String, Object>) m : Map.of("raw", json));
+            eventListener.accept(event);
+        } catch (Exception ignored) {
+            // 不是合法 JSON：按普通 stderr 行处理（上面已进 DEBUG 与尾部留存）
+        }
+    }
+
     private void failAllPending(Exception cause) {
         // 先标记关闭，避免 stop()/kill() 与这里重复完成同一个 future
         closed = true;
@@ -165,6 +178,16 @@ public class PiProcess {
                 if (line.contains(PiFlowClient.GUARD_BLOCK_MARK)) {
                     // 工作区护栏拦下的调用要看得见：它在 stderr 上只有这一行，模型那边收到的是「被拒绝」
                     log.warn("[PiAgent] {}", line);
+                }
+                // 工具门禁审计（2026-12-22）：护栏在执行前/后打的结构化行，转发成事件由后端落库
+                String auditMark = "[hisi-guard] audit ";
+                String resultMark = "[hisi-guard] audit-result ";
+                String pendingMark = "[hisi-guard] pending-approval ";
+                if (line.startsWith(auditMark) || line.startsWith(resultMark)) {
+                    forwardGuardEvent(line.startsWith(auditMark) ? "tool_audit" : "tool_audit_result",
+                            line.substring(line.indexOf("] audit") + "] audit".length()).trim());
+                } else if (line.startsWith(pendingMark)) {
+                    forwardGuardEvent("tool_approval_pending", line.substring(pendingMark.length()).trim());
                 }
                 log.debug("[PiAgent:stderr] {}", line);
                 synchronized (lastStderr) {

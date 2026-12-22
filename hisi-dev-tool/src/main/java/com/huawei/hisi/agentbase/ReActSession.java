@@ -2,6 +2,8 @@ package com.huawei.hisi.agentbase;
 
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.huawei.hisi.piagent.ModelErrorClassifier;
+import com.huawei.hisi.piagent.ModelFallbackChain;
 import com.huawei.hisi.piagent.PiAgentInstaller;
 import com.huawei.hisi.piagent.PiFlowClient;
 import com.huawei.hisi.piagent.context.JsonPayload;
@@ -65,8 +67,8 @@ public class ReActSession {
                 log.warn("[ReActSession] skill 未同步到 pi 目录: {}（安装器启动时会同步，忽略即可）", name);
             }
         }
-        PiFlowClient.PiResult first = pi.run(agent.flow(), sessionId, workdir,
-                skills.isEmpty() ? null : skills, systemPrompt, userPrompt, eventSink, cancelled);
+        PiFlowClient.PiResult first = runWithFallback(agent, sessionId, workdir, skills, systemPrompt, userPrompt,
+                eventSink, cancelled);
         if (first.timedOut()) {
             return Result.of(first.finalText(), null, "pi 会话超时");
         }
@@ -87,8 +89,8 @@ public class ReActSession {
                 : (json == null ? "输出不是 JSON" : contractProblem(json, agent.contractSchema()));
         for (int round = 0; problem != null && round < agent.repairRounds(); round++) {
             log.info("[ReActSession] agent={} 第 {} 轮修正：{}", agent.key(), round + 1, problem);
-            PiFlowClient.PiResult repair = pi.run(agent.flow(), sessionId + "-fix" + (round + 1), workdir,
-                    skills.isEmpty() ? null : skills, systemPrompt, repairPrompt(text, problem, userPrompt), eventSink, cancelled);
+            PiFlowClient.PiResult repair = runWithFallback(agent, sessionId + "-fix" + (round + 1), workdir, skills,
+                    systemPrompt, repairPrompt(text, problem, userPrompt), eventSink, cancelled);
             if ("cancelled".equals(repair.stopReason()) || "aborted".equals(repair.stopReason())) {
                 return Result.of(repair.finalText(), json, "已取消");
             }
@@ -103,6 +105,33 @@ public class ReActSession {
             return Result.of(text, json, problem);
         }
         return Result.of(text, json, null);
+    }
+
+    /**
+     * 一次 pi 运行 + 同轮模型回退：结果按「模型服务不可用」分类（见 {@link ModelErrorClassifier}）时，
+     * 按 {@link ModelFallbackChain} 的候选换模型重跑同一份提示词。换模型 = 新会话（-fb 后缀），
+     * 原会话里已经落盘的文件改动保留，会话上下文不保留——与合约修复循环同一条路径。
+     */
+    private PiFlowClient.PiResult runWithFallback(AgentRegistry.ReactAgent agent, String sessionId, Path workdir,
+                                                  List<Path> skills, String systemPrompt, String userPrompt,
+                                                  Consumer<Map<String, Object>> eventSink, BooleanSupplier cancelled) {
+        String primary = pi.primaryModelId();
+        List<String> chain = ModelFallbackChain.candidates(primary, pi.fallbackConfig());
+        List<Path> skillArgs = skills.isEmpty() ? null : skills;
+        PiFlowClient.PiResult result = pi.run(agent.flow(), sessionId, workdir, skillArgs, systemPrompt, userPrompt,
+                eventSink, cancelled);
+        int tried = 1;
+        while (ModelErrorClassifier.unavailable(result) && tried < chain.size()) {
+            String next = chain.get(tried);
+            log.info("[ReActSession] agent={} 模型不可用（{}），换 {} 重跑（候选 {}/{}）",
+                    agent.key(), result.note(), next, tried, chain.size() - 1);
+            PiFlowClient.notifyListener(eventSink,
+                    PiFlowClient.modelFallbackEvent(agent.flow(), sessionId, chain.get(tried - 1), next, result.note()));
+            result = pi.runWithModel(agent.flow(), sessionId + "-fb" + tried, workdir, skillArgs,
+                    systemPrompt, userPrompt, eventSink, cancelled, next);
+            tried++;
+        }
+        return result;
     }
 
     /** 契约校验的问题描述；符合契约返回 null。 */

@@ -161,6 +161,28 @@ class PiAgentLlmClientTest {
     }
 
     @Test
+    @DisplayName("模型服务不可用：同轮换候选模型重跑同一份提示词")
+    void anUnavailableModelFallsBackToTheNextCandidate() {
+        properties.setModelId("primary-model");
+        PiAgentProperties.Fallback fallback = new PiAgentProperties.Fallback();
+        fallback.setModels(List.of("fallback-model"));
+        properties.setFallback(fallback);
+        when(pi.primaryModelId()).thenReturn("primary-model");
+        when(pi.fallbackConfig()).thenReturn(fallback);
+        when(pi.run(anyString(), anyString(), any(), isNull(), anyString(), anyString(), isNull(), any()))
+                .thenReturn(new PiFlowClient.PiResult("", List.of(), "agent_settled", false, "模型调用失败：429 rate limit"));
+        when(pi.runWithModel(anyString(), anyString(), any(), isNull(), anyString(), anyString(), isNull(), any(), any()))
+                .thenReturn(new PiFlowClient.PiResult("{\"ok\": true}", List.of(), "agent_settled", false, null));
+
+        Map<String, Object> json = client(60).completeJson("系统", "用户", 4000);
+
+        assertThat(json).containsEntry("ok", true);
+        verify(pi, times(1)).run(anyString(), anyString(), any(), isNull(), anyString(), anyString(), isNull(), any());
+        verify(pi, times(1)).runWithModel(anyString(), anyString(), any(), isNull(), anyString(), anyString(), isNull(), any(),
+                eq("fallback-model"));
+    }
+
+    @Test
     @DisplayName("超过单次调用时限：抛超时异常")
     void aCallPastItsDeadlineTimesOut() {
         when(pi.run(anyString(), anyString(), any(), isNull(), anyString(), anyString(), isNull(), any()))

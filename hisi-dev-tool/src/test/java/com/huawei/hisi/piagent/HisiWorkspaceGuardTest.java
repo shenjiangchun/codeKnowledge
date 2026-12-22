@@ -15,6 +15,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -313,10 +314,15 @@ class HisiWorkspaceGuardTest {
 
     /** 跑测试驱动：返回 {commands, results}。 */
     private JsonNode run(String mode, List<Path> platformDirs, List<ObjectNode> calls) throws Exception {
-        return run(mode, platformDirs, List.of(), calls);
+        return run(mode, platformDirs, List.of(), calls, Map.of());
     }
 
     private JsonNode run(String mode, List<Path> platformDirs, List<Path> skillDirs, List<ObjectNode> calls) throws Exception {
+        return run(mode, platformDirs, skillDirs, calls, Map.of());
+    }
+
+    private JsonNode run(String mode, List<Path> platformDirs, List<Path> skillDirs, List<ObjectNode> calls,
+                         Map<String, String> extraEnv) throws Exception {
         Path work = Files.createDirectories(root.resolve("harness"));
         Path extension = copy("pi-ext/hisi-workspace-guard.js", work.resolve("guard.mjs"));
         Path harness = copy("pi-ext/hisi-workspace-guard.harness.mjs", work.resolve("harness.mjs"));
@@ -338,6 +344,7 @@ class HisiWorkspaceGuardTest {
         pb.environment().put("HISI_PLATFORM_PATHS", String.join(java.io.File.pathSeparator, joined));
         pb.environment().put("HISI_SKILL_PATHS", String.join(java.io.File.pathSeparator,
                 skillDirs.stream().map(Path::toString).toList()));
+        pb.environment().putAll(extraEnv);
         pb.redirectErrorStream(true);
         Process process = pb.start();
         String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
@@ -347,6 +354,56 @@ class HisiWorkspaceGuardTest {
         JsonNode results = MAPPER.readTree(Files.readString(outFile, StandardCharsets.UTF_8));
         assertThat(results.get("results")).as("每条调用都要有结论").hasSize(calls.size());
         return results;
+    }
+
+    @Test
+    @DisplayName("工具门禁 ask 模式：写/执行类工具没有批准就拦，只读工具不受影响")
+    void askModeGatesWriteToolsUntilApproved() throws Exception {
+        layout();
+        String wt = worktree.toString();
+        List<ObjectNode> calls = List.of(
+                call("write", "path", "src/main/java/New.java", wt),
+                call("edit", "path", "src/App.java", wt),
+                call("bash", "command", "mvn test", wt),
+                call("read", "path", "src/App.java", wt),
+                call("ls", null, null, wt));
+        JsonNode results = run("workspace", List.of(platform), List.of(), calls,
+                Map.of("HISI_TOOL_PERMISSION_MODE", "ask"));
+
+        assertThat(blocks(results)).containsExactly(true, true, true, false, false);
+        assertThat(reasons(results).get(0)).contains("需要批准");
+    }
+
+    @Test
+    @DisplayName("工具门禁 ask 模式：批准按「工具+参数指纹」生效——同工具同参数放行，参数一变再拦")
+    void approvalsMatchByToolAndArgsFingerprint() throws Exception {
+        layout();
+        String wt = worktree.toString();
+        ObjectNode approvedCall = call("write", "path", "src/main/java/New.java", wt);
+        Path approvals = root.resolve("approvals.json");
+        ObjectNode approvedEntry = MAPPER.createObjectNode()
+                .put("tool", "write")
+                .put("fingerprint", fingerprint("write", (ObjectNode) approvedCall.get("input")));
+        MAPPER.writeValue(approvals.toFile(),
+                MAPPER.createObjectNode().set("approved", MAPPER.createArrayNode().add(approvedEntry)));
+        List<ObjectNode> calls = List.of(
+                call("write", "path", "src/main/java/New.java", wt),
+                call("write", "path", "src/main/java/Other.java", wt),
+                call("read", "path", "src/App.java", wt));
+        JsonNode results = run("workspace", List.of(platform), List.of(), calls, Map.of(
+                "HISI_TOOL_PERMISSION_MODE", "ask",
+                "HISI_TOOL_APPROVALS", approvals.toString()));
+
+        assertThat(blocks(results)).containsExactly(false, true, false);
+        assertThat(reasons(results).get(1)).contains("需要批准");
+    }
+
+    /** 与护栏同款指纹：sha256(tool + "\0" + args JSON)。 */
+    private static String fingerprint(String tool, ObjectNode input) throws Exception {
+        java.security.MessageDigest digest = java.security.MessageDigest.getInstance("SHA-256");
+        String argsJson = MAPPER.writeValueAsString(input);
+        return java.util.HexFormat.of().formatHex(
+                digest.digest((tool + "\u0000" + argsJson).getBytes(StandardCharsets.UTF_8)));
     }
 
     private Path copy(String resource, Path target) throws IOException {

@@ -12,6 +12,7 @@ import org.springframework.stereotype.Component;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
@@ -124,9 +125,22 @@ public class PiAgentLlmClient implements AgentLlmClient {
                     java.util.regex.Pattern.CASE_INSENSITIVE);
 
     private PiFlowClient.PiResult runOnce(String flow, String systemPrompt, String userPrompt, long deadlineAt) {
+        java.util.function.BooleanSupplier cancelled = () ->
+                Thread.currentThread().isInterrupted() || System.currentTimeMillis() > deadlineAt;
+        String primary = piClient.primaryModelId();
+        List<String> chain = ModelFallbackChain.candidates(primary, piClient.fallbackConfig());
         PiFlowClient.PiResult result = piClient.run(flow, "llm-" + shortId(), workDir(), null,
-                systemPrompt, userPrompt, null,
-                () -> Thread.currentThread().isInterrupted() || System.currentTimeMillis() > deadlineAt);
+                systemPrompt, userPrompt, null, cancelled);
+        int tried = 1;
+        // 同轮模型回退：模型服务不可用（含停顿超时）且时限没到，就换候选重跑同一份提示词
+        while (ModelErrorClassifier.unavailable(result) && tried < chain.size()
+                && System.currentTimeMillis() < deadlineAt) {
+            String next = chain.get(tried);
+            log.info("[AgentLlm] 模型不可用（{}），换 {} 重跑（候选 {}/{}）", result.note(), next, tried, chain.size() - 1);
+            result = piClient.runWithModel(flow, "llm-" + shortId(), workDir(), null,
+                    systemPrompt, userPrompt, null, cancelled, next);
+            tried++;
+        }
         if (Thread.currentThread().isInterrupted()) {
             throw new IllegalStateException("LLM 调用被中断");
         }

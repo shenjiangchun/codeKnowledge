@@ -51,6 +51,66 @@ public class PiAgentProperties {
     private int deadlineMinutes = 60;
 
     /**
+     * 工具门禁（2026-12-22，Piora 内核借鉴 P1）：
+     * <ul>
+     *   <li>{@code audit}：所有带护栏的流都记录每次工具调用（调用阶段在 pi 侧 tool_call 钩子里先打审计行再执行）；</li>
+     *   <li>{@code mode}：auto（默认，只审计不拦）/ full（同 auto）/ ask（写与执行类工具需本会话的批准，
+     *       批准按「工具+参数指纹」生效）/ review（本批次行为同 ask，独立审阅模型后续再做）。</li>
+     * </ul>
+     */
+    private ToolPermission toolPermission = new ToolPermission();
+
+    @Data
+    public static class ToolPermission {
+
+        /** 门禁模式（piagent.tool-permission.mode）：auto | full | ask | review。 */
+        private String mode = "auto";
+
+        /** 工具调用审计开关（piagent.tool-permission.audit）。 */
+        private boolean audit = true;
+    }
+
+    /**
+     * 同轮模型回退（2026-12-21，Piora 内核借鉴 P1）：一次运行以「模型服务不可用」收尾（鉴权/额度/限流/5xx/
+     * 网络/停顿超时）时，按候选列表换模型重跑同一份提示词（最多 {@code max} 次，不含主模型）。
+     * 候选列表为空 = 回退关闭（默认）。
+     */
+    private Fallback fallback = new Fallback();
+
+    @Data
+    public static class Fallback {
+
+        /** 总开关（piagent.fallback.enabled）。 */
+        private boolean enabled = true;
+
+        /** 候选模型 ID 列表（piagent.fallback.models，逗号分隔），按顺序试；主模型（piagent.model-id）永远排最前。 */
+        private java.util.List<String> models = java.util.List.of();
+
+        /** 最多换几个候选（piagent.fallback.max）。 */
+        private int max = 3;
+    }
+
+    /**
+     * 模型停顿看门狗（2026-12-21，Piora 内核借鉴 P1）：pi 进程还活着、但模型侧静默挂死时，
+     * 不等整轮 deadline，按「受理后首个输出的时间」与「输出之间的空闲」两档提前强杀并记为 stalled——
+     * stalled 是可重试错误，调用方（模型回退链 / 合约修复循环）可以接着救。
+     */
+    private Stall stall = new Stall();
+
+    @Data
+    public static class Stall {
+
+        /** 总开关（piagent.stall.enabled）。 */
+        private boolean enabled = true;
+
+        /** 首 token 档：受理 prompt 后这么久还没有任何模型侧输出（增量/整条消息/工具调用）就算停顿。 */
+        private int firstTokenSeconds = 300;
+
+        /** 空闲档：有输出之后，两次模型侧输出之间这么久没有动静就算停顿。 */
+        private int idleSeconds = 180;
+    }
+
+    /**
      * 一次性结构化调用（one-shot）的思考档位：{@code off}（默认，最快；本地模型接受）或 {@code low}。
      *
      * <p>远端网关的模型「始终思考」时，{@code off} 必被拒（400/1210，只接受 low/high/max 档）。

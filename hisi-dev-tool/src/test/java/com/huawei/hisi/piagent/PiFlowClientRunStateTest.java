@@ -91,6 +91,66 @@ class PiFlowClientRunStateTest {
     }
 
     @Test
+    @DisplayName("模型停顿看门狗：活动只在模型侧事件上刷新（增量/整条助手消息/工具调用），用户与系统消息不算")
+    void modelActivityOnlyAdvancesOnAssistantSideEvents() {
+        PiFlowClient.RunState state = new PiFlowClient.RunState(null);
+        assertThat(state.lastModelActivityAt()).isZero();
+
+        state.accept(event("{\"type\":\"agent_start\"}"));
+        state.accept(event("{\"type\":\"message_start\",\"message\":{\"role\":\"user\",\"content\":\"hi\"}}"));
+        state.accept(event("{\"type\":\"message_end\",\"message\":{\"role\":\"user\",\"content\":\"hi\"}}"));
+        assertThat(state.lastModelActivityAt()).as("用户侧消息不算模型输出").isZero();
+
+        state.accept(event("{\"type\":\"message_update\",\"usage\":{}}"));
+        assertThat(state.lastModelActivityAt()).isPositive();
+
+        long before = state.lastModelActivityAt();
+        state.accept(event("{\"type\":\"tool_execution_start\",\"toolName\":\"read\",\"args\":{}}"));
+        assertThat(state.lastModelActivityAt()).isGreaterThanOrEqualTo(before);
+
+        state.accept(event("{\"type\":\"message_end\",\"message\":{\"role\":\"assistant\",\"content\":\"x\"}}"));
+        assertThat(state.lastModelActivityAt()).isGreaterThanOrEqualTo(before);
+    }
+
+    @Test
+    @DisplayName("停顿两档：受理后一直没输出按首 token 档；有输出之后按空闲档；没到点返回 null")
+    void stallSinceDividesFirstTokenAndIdle() {
+        long now = System.currentTimeMillis();
+        assertThat(PiFlowClient.stallSince(0L, now - 301_000, 300_000, 180_000))
+                .as("受理后 301 秒没输出 → 首 token 档").contains("首个输出");
+        assertThat(PiFlowClient.stallSince(0L, now - 10_000, 300_000, 180_000)).isNull();
+        assertThat(PiFlowClient.stallSince(now - 181_000, now - 400_000, 300_000, 180_000))
+                .as("距上次输出 181 秒 → 空闲档").contains("空闲");
+        assertThat(PiFlowClient.stallSince(now - 30_000, now - 400_000, 300_000, 180_000)).isNull();
+    }
+
+    @Test
+    @DisplayName("停顿/取消类结果：原因由调用方给，不依赖事件流推导")
+    void explicitNoteResultCarriesTheCallersReason() {
+        PiFlowClient.RunState state = new PiFlowClient.RunState(null);
+        PiFlowClient.PiResult result = state.result("stalled", false, "模型停顿超时：两次输出之间空闲 200 秒");
+        assertThat(result.stopReason()).isEqualTo("stalled");
+        assertThat(result.timedOut()).isFalse();
+        assertThat(result.note()).isEqualTo("模型停顿超时：两次输出之间空闲 200 秒");
+    }
+
+    @Test
+    @DisplayName("护栏审计/审批事件走审计汇，不进界面事件流")
+    void guardAuditEventsReachTheAuditSinkOnly() {
+        List<String> seen = new ArrayList<>();
+        List<String> audited = new ArrayList<>();
+        PiFlowClient.RunState state = new PiFlowClient.RunState(e -> seen.add(String.valueOf(e.get("type"))),
+                e -> audited.add(String.valueOf(e.get("type"))));
+
+        state.accept(event("{\"type\":\"tool_audit\",\"payload\":{\"s\":\"s1\",\"tool\":\"write\",\"fp\":\"f1\"}}"));
+        state.accept(event("{\"type\":\"tool_audit_result\",\"payload\":{\"s\":\"s1\",\"tool\":\"write\",\"fp\":\"f1\"}}"));
+        state.accept(event("{\"type\":\"tool_approval_pending\",\"payload\":{\"s\":\"s1\",\"tool\":\"bash\",\"fp\":\"f2\"}}"));
+
+        assertThat(audited).containsExactly("tool_audit", "tool_audit_result", "tool_approval_pending");
+        assertThat(seen).isEmpty();
+    }
+
+    @Test
     @DisplayName("pi 的 settings.json：写入压缩阈值，文件里其它配置保留")
     void settingsJsonCarriesTheCompactionThresholdAndKeepsOtherSettings() throws Exception {
         Files.writeString(agentDir.resolve("settings.json"), "{\"quietStartup\":true,\"compaction\":{\"enabled\":false}}", StandardCharsets.UTF_8);
