@@ -405,7 +405,9 @@ const REASON_BASH_RISK = (pattern) =>
 // 平台路径拦截挡「碰哪」，这里挡「干什么」：递归强删、格式化、关停系统、提权、挖矿/外联下载执行这类
 // 开发任务用不到、出错了不可逆的命令。词面粗筛（假阳性宁可信其有——模型换个写法就能绕，这是兜底不是硬墙）。
 const RISK_PATTERNS = [
-    // rm 带 r 或 f 旗标（-rf / -fr / -r 都算；词面兜底，宁严勿松）
+    // rm 带 r 或 f 旗标（-rf / -fr / -r 都算；词面兜底，宁严勿松）。
+    // 例外：目标是常见构建产物目录名（开发清理的日常操作）时放行——rm -rf target/build/dist/out/node_modules 等
+    { id: "递归强删", re: /\brm\s+-[a-zA-Z]*[rf][a-zA-Z]*\s+(?:\.\/)?(target|build|dist|out|node_modules|\.gradle|coverage|\.idea|\.next)(?:\s|$)/i, allow: true },
     { id: "递归强删", re: /\brm\s+-[a-zA-Z]*[rf][a-zA-Z]*\b/i },
     { id: "Windows 递归强删", re: /\b(rd|rmdir)\s+\/s/i },
     { id: "del 全盘", re: /\bdel\s+\/[sq]\b/i },
@@ -417,7 +419,12 @@ const RISK_PATTERNS = [
 ];
 
 function bashRisk(command) {
-    const hit = RISK_PATTERNS.find((p) => p.re.test(String(command ?? "")));
+    // 先看放行模式（常见开发清理），再看拦截模式
+    const text = String(command ?? "");
+    if (RISK_PATTERNS.some((p) => p.allow && p.re.test(text))) {
+        return null;
+    }
+    const hit = RISK_PATTERNS.find((p) => !p.allow && p.re.test(text));
     return hit ? hit.id : null;
 }
 
@@ -434,6 +441,11 @@ export default function (pi) {
     // 智能体自己的技能目录：技能正文（SKILL.md 和它带的其他文件）是靠 read 工具读的，不算平台自身的文件
     const kits = (process.env.HISI_SKILL_PATHS || "")
         .split(path.delimiter).map((s) => s.trim()).filter(Boolean).map((p) => path.resolve(p));
+    // 流程专属的可读目录（HISI_EXTRA_READ_PATHS）：和技能目录同待遇——只读工具两种模式都可读、bash 沿链放行。
+    // 2026-12-22 真机：架构深度分析的证据包落 ~/.hisi-devtool/arch-evidence/，后端把路径交给模型去 read，
+    // 却被这里当平台目录拦了（深度分析在测试窗口里做不完）——证据目录不是平台机密，加进来
+    const readable = kits.concat((process.env.HISI_EXTRA_READ_PATHS || "")
+        .split(path.delimiter).map((s) => s.trim()).filter(Boolean).map((p) => path.resolve(p)));
 
     pi.registerCommand("hisi-guard", {
         description: "HiSi 工作区护栏已加载（空命令，供后端核对）",
@@ -464,11 +476,11 @@ export default function (pi) {
             if (typeof target !== "string" || target === "") {
                 return undefined;
             }
-            const verdict = fileVerdict(target, cwd, mode, roots, kits, READ_FILE_TOOLS.has(event.toolName));
+            const verdict = fileVerdict(target, cwd, mode, roots, readable, READ_FILE_TOOLS.has(event.toolName));
             if (verdict) {
                 // 带上命中的那一枝：真机上排查误拦时要看它（2026-12-21 整个 C 盘被当成平台目录，就是这样查出来的）
                 const resolved = resolveIn(target, cwd);
-                const tree = mode === "deny" ? forbiddenSubtrees(roots, cwd, kits).find((t) => isWithin(t, resolved)) : null;
+                const tree = mode === "deny" ? forbiddenSubtrees(roots, cwd, readable).find((t) => isWithin(t, resolved)) : null;
                 console.error(`[hisi-guard] blocked ${event.toolName} (${verdict}): ${target}` + (tree ? ` [under ${tree}]` : ""));
                 return {
                     block: true,
@@ -481,10 +493,10 @@ export default function (pi) {
             const command = event.input?.command;
             const risk = bashRisk(command);
             if (risk) {
-                console.error(`[hisi-guard] blocked bash (risk:${risk})`);
+                console.error(`[hisi-guard] blocked bash (risk:${risk}) [${String(command ?? "").slice(0, 120)}]`);
                 return { block: true, reason: REASON_BASH_RISK(risk) };
             }
-            const hit = bashVerdict(command, forbiddenSubtrees(roots, cwd, kits), roots, cwd, kits);
+            const hit = bashVerdict(command, forbiddenSubtrees(roots, cwd, readable), roots, cwd, readable);
             if (hit) {
                 console.error(`[hisi-guard] blocked bash (platform dir) [${hit}]`);
                 return { block: true, reason: REASON_BASH };

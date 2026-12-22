@@ -298,6 +298,14 @@ public class PiFlowClient {
                 env.put("HISI_SKILL_PATHS", kits.stream().map(Path::toString)
                         .collect(java.util.stream.Collectors.joining(java.io.File.pathSeparator)));
             }
+            // 流程专属的可读目录（和技能同待遇）：架构深度分析的证据包在 ~/.hisi-devtool/arch-evidence/，
+            // 后端把路径交给模型去 read（PiReActAgentNode 落盘时就是这语义），护栏按平台目录拦就是误伤——
+            // 2026-12-22 真机 02 用例的深度分析卡在这上面
+            List<Path> extraReadable = extraReadablePaths(flow);
+            if (!extraReadable.isEmpty()) {
+                env.put("HISI_EXTRA_READ_PATHS", extraReadable.stream().map(Path::toString)
+                        .collect(java.util.stream.Collectors.joining(java.io.File.pathSeparator)));
+            }
             // 工具门禁（2026-12-22）：审计会话标识 + 门禁模式；ask/review 模式先写本会话的批准文件
             PiAgentProperties.ToolPermission tp = properties.getToolPermission();
             String permMode = tp == null || tp.getMode() == null ? "auto" : tp.getMode();
@@ -404,9 +412,17 @@ public class PiFlowClient {
         }
     }
 
+    /** 流程专属的可读目录（护栏里与技能目录同待遇，只读工具两种模式都可读）。 */
+    private static List<Path> extraReadablePaths(String flow) {
+        if ("arch-react".equals(flow)) {
+            // 架构深度分析的证据包：PiReActAgentNode 落盘到 ~/.hisi-devtool/arch-evidence/ 并让模型 read
+            return List.of(Path.of(System.getProperty("user.home", "."), ".hisi-devtool", "arch-evidence"));
+        }
+        return List.of();
+    }
+
     /** 审计关闭时不给审计汇；开着时护栏的审计/审批事件在这里落库。 */
-    private Consumer<Map<String, Object>> auditSink(String flow, String sessionId) {
-        PiAgentProperties.ToolPermission tp = properties.getToolPermission();
+    private Consumer<Map<String, Object>> auditSink(String flow, String sessionId) {        PiAgentProperties.ToolPermission tp = properties.getToolPermission();
         if (tp == null || !tp.isAudit()) {
             return null;
         }
