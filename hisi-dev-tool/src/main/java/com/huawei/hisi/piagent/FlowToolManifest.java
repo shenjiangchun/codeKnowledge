@@ -130,7 +130,8 @@ public final class FlowToolManifest {
         return switch (flow) {
             case "arch-react" -> new FlowToolManifest(flow, READ_BUILTIN, ARCH_MCP, Level.READ, true, null);
             case "log-analysis" -> new FlowToolManifest(flow, READ_BUILTIN, LOG_MCP, Level.READ, true, null);
-            case "ram" -> new FlowToolManifest(flow, READ_BUILTIN, RAM_MCP, Level.READ, true, null);
+            // RAM 对话/需求分析（Piora 内核借鉴 P2）：图谱只读工具 + 浏览器工具（对话里打开网页、看快照）
+            case "ram" -> new FlowToolManifest(flow, READ_BUILTIN, join(RAM_MCP, BROWSER_MCP), Level.READ, true, null);
             // v6.0 T2.3：RAM 对话助手也是纯只读——发起/继续/确认分析改在平台页面操作，MCP 不再有任何写工具
             case "chat-read" -> new FlowToolManifest(flow, READ_BUILTIN, CHAT_MCP, Level.READ, true, null);
             case "workbench-read" -> new FlowToolManifest(flow, READ_BUILTIN, RAM_MCP, Level.READ, true, null);
