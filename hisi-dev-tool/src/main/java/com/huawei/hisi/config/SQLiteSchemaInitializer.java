@@ -174,9 +174,6 @@ public class SQLiteSchemaInitializer {
         // 迁移：旧表使用 wrong_term/correct_term，重命名为 term/synonym
         migrateGlossaryColumns(jdbcTemplate);
 
-        // hiapm 多仓团队方案（2026-12-22）：旧项目按 canonical_root 回填一条兼容主仓（幂等）
-        migrateProjectRepositories(jdbcTemplate);
-
         jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_glossary_project ON glossary_term(project_path)");
 
         // Task 1: Add fingerprint and analysis columns to log_analysis_report
@@ -330,6 +327,10 @@ public class SQLiteSchemaInitializer {
 
         // v7.0 M1：项目可见性（PRIVATE 仅成员可见 / TEAM 全体登录成员可见）
         addColumnIfAbsent("sys_project", "visibility", "TEXT NOT NULL DEFAULT 'PRIVATE'");
+
+        // hiapm 多仓团队方案（2026-12-22）：旧项目按 canonical_root 回填一条兼容主仓（幂等）。
+        // 必须在 sys_project_repository 建表之后跑——旧库首启该表尚不存在，提前跑只会失败延后一次启动。
+        migrateProjectRepositories(jdbcTemplate);
         jdbcTemplate.execute("""
             CREATE TABLE IF NOT EXISTS sys_project_member (
                 id         INTEGER PRIMARY KEY AUTOINCREMENT,
