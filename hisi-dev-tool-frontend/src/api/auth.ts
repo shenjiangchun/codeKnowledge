@@ -10,7 +10,9 @@ export interface MeResponse {
 
 export const authApi = {
   login(username: string, password: string): Promise<AuthResponse> {
-    return request.post('/auth/login', { username, password })
+    // A4（2026-12-23 远端 Poller 僵尸事故）：登录用短超时——僵尸态下后端 TCP 能通但永不回包，
+    // 全局 120s 超时会让登录框转圈两分钟；30s 内收不到就把错误摆到用户面前。
+    return request.post('/auth/login', { username, password }, { timeout: 30_000 })
   },
   /** 邀请信息（匿名）：邀请页展示被邀用户名与绑定项目。 */
   inviteInfo(token: string): Promise<{ username: string; role: string; projectId: string }> {

@@ -16,6 +16,7 @@ import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.util.*;
 import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
@@ -58,6 +59,20 @@ public class KgGenerationQueue {
     private final FrontendGraphService frontendGraphService;
     private final FrontendBackendLinkScheduler frontendBackendLinkScheduler;
     private final com.huawei.hisi.repository.GraphPathCatalog graphPathCatalog;
+
+    // ── P2-5 减压（2026-12-23 远端 Poller 僵尸事故整改）：批量消化时给 GC 喘息 ──
+    /** 批量消化时仓间喘息秒数（队列里还有下一个才睡；单仓刷新不受影响）。同包测试会置 0 避免拖慢。 */
+    @org.springframework.beans.factory.annotation.Value("${hisi.kg.queue.inter-item-sleep-seconds:30}")
+    int interItemSleepSeconds = 30;
+    /** 批量入队按上次建图耗时升序（小仓先、大仓后）；上次耗时未知的排最前。 */
+    @org.springframework.beans.factory.annotation.Value("${hisi.kg.queue.sort-small-first:true}")
+    private boolean sortSmallFirst = true;
+    /** 单批大仓上限：上次建图耗时超过阈值分钟数的大仓，一批最多入队这么多，其余跳过留待下轮。0 = 不限制。 */
+    @org.springframework.beans.factory.annotation.Value("${hisi.kg.queue.max-heavy-per-batch:0}")
+    private int maxHeavyPerBatch = 0;
+    /** 「大仓」判定：上次 KG 建图耗时超过这个分钟数。 */
+    @org.springframework.beans.factory.annotation.Value("${hisi.kg.queue.heavy-duration-minutes:30}")
+    private int heavyDurationMinutes = 30;
 
     private final LinkedBlockingQueue<QueueItem> queue = new LinkedBlockingQueue<>();
     private Thread consumerThread;
@@ -274,7 +289,10 @@ public class KgGenerationQueue {
                 .distinct()
                 .toList();
 
-        for (String rawPath : rawProjectPaths) {
+        // P2-5 减压：小仓先（按上次建图耗时升序）、单批大仓上限——欠账期一晚上拉满大仓会把堆打爆
+        List<String> orderedPaths = orderForBatch(rawProjectPaths, skipped);
+
+        for (String rawPath : orderedPaths) {
             try {
                 tasks.add(enqueueInternal(rawPath, excludePaths, generateVector, generateArchitecture, buildMode, false, linkScope));
             } catch (Exception e) {
@@ -287,6 +305,62 @@ public class KgGenerationQueue {
             log.warn("[KG Queue] Batch enqueue skipped: {}", skipped);
         }
         return tasks;
+    }
+
+    /**
+     * 批量入队前的排序与上限：
+     * <ol>
+     *   <li>上次 KG 建图耗时未知的排最前（小仓首次建图一般也快），已知的按耗时升序——小仓先消化；</li>
+     *   <li>上次耗时超过 {@code heavy-duration-minutes} 的算大仓，一批最多入队 {@code max-heavy-per-batch} 个
+     *       （0 = 不限制），超出的跳过并记日志——欠账期把它们留给下一轮，避免一晚上连续重建大仓。</li>
+     * </ol>
+     */
+    private List<String> orderForBatch(List<String> rawProjectPaths, List<String> skipped) {
+        if (rawProjectPaths.size() <= 1 && maxHeavyPerBatch <= 0) {
+            return new ArrayList<>(rawProjectPaths);
+        }
+        Map<String, Long> durationByPath = new HashMap<>();
+        try {
+            List<GenerationTask> latest = taskRepository.findLatestByProjectPaths(rawProjectPaths, KG_TASK_TYPE);
+            for (GenerationTask t : latest) {
+                Long duration = t.getFinishedAt() != null && t.getStartedAt() != null
+                        ? Math.max(0, t.getFinishedAt() - t.getStartedAt())
+                        : null;
+                durationByPath.put(t.getProjectPath(), duration);
+            }
+        } catch (Exception e) {
+            log.warn("[KG Queue] 上次建图耗时查询失败（按原顺序入队）: {}", e.getMessage());
+        }
+
+        List<String> normalized = rawProjectPaths.stream()
+                .map(KnowledgeGraphCommonUtils::normalizePath)
+                .distinct()
+                .toList();
+
+        List<String> ordered = new ArrayList<>(normalized);
+        if (sortSmallFirst) {
+            ordered.sort(Comparator.comparingLong(p -> durationByPath.getOrDefault(p, Long.MIN_VALUE)));
+        }
+
+        if (maxHeavyPerBatch > 0) {
+            long heavySeconds = Math.max(1, heavyDurationMinutes) * 60L;
+            int heavyAdmitted = 0;
+            List<String> admitted = new ArrayList<>();
+            for (String path : ordered) {
+                Long duration = durationByPath.get(path);
+                boolean heavy = duration != null && duration >= heavySeconds;
+                if (heavy && heavyAdmitted >= maxHeavyPerBatch) {
+                    skipped.add(path + ": 大仓超过单批上限（上次建图 " + (duration / 60) + " 分钟），留待下一轮");
+                    continue;
+                }
+                if (heavy) {
+                    heavyAdmitted++;
+                }
+                admitted.add(path);
+            }
+            return admitted;
+        }
+        return ordered;
     }
 
     // ==================== 状态查询 ====================
@@ -347,6 +421,12 @@ public class KgGenerationQueue {
             } finally {
                 currentProcessing.set(null);
                 currentTaskId.set(null);
+            }
+            // P2-5 减压（2026-12-23 远端 OOM 事故）：批量消化时仓间喘息——只有队列里还有下一个才睡，
+            // 单仓刷新不受影响。给 Full GC 留时间，避免连续大仓把堆打爆后连 Poller 一起带走。
+            if (interItemSleepSeconds > 0 && !queue.isEmpty()) {
+                log.info("[KG Queue] 批量消化仓间休息 {}s（剩余 {} 个）", interItemSleepSeconds, queue.size());
+                sleepQuietly(TimeUnit.SECONDS.toMillis(interItemSleepSeconds));
             }
         }
     }

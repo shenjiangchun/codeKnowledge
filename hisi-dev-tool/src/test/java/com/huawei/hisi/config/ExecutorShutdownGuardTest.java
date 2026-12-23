@@ -33,7 +33,9 @@ class ExecutorShutdownGuardTest {
             // 方法内局部池：try/finally 里 pool.shutdown()
             "mergeanalysis/service/TestScopeService.java", "method-local pool closed in finally",
             // 令牌桶的补充线程：ChannelLimiter.shutdown() 由 LlmGateway 的 @PreDestroy 调用
-            "utils/TokenBucketRateLimiter.java", "closed by LlmGateway @PreDestroy"
+            "utils/TokenBucketRateLimiter.java", "closed by LlmGateway @PreDestroy",
+            // 自检看门狗（2026-12-23）：stop() 由 SelfWatchdogAutoConfig 在 ContextClosedEvent 时调用（stop 幂等）
+            "health/SelfWatchdog.java", "stop() called by SelfWatchdogAutoConfig on ContextClosedEvent"
     );
 
     private static final Pattern EXECUTORS_NEW = Pattern.compile("Executors\\.new\\w+\\s*\\(");
