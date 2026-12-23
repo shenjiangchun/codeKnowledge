@@ -100,7 +100,7 @@ public class SettingsController {
 
         try {
             if (configPath != null) {
-                inputStream = new FileInputStream(configPath.toFile());
+                inputStream = Files.newInputStream(configPath);
                 source = configPath.toString();
             } else {
                 // Fallback to classpath application.yml
@@ -113,7 +113,8 @@ public class SettingsController {
             Map<String, Object> config = new LinkedHashMap<>();
             if (inputStream != null) {
                 Yaml yaml = new Yaml();
-                Map<String, Object> loaded = yaml.load(inputStream);
+                // 读取显式 UTF-8（与写入配对）：配置文件一律按 UTF-8 写，任何平台默认编码的读法都会读坏中文
+                Map<String, Object> loaded = yaml.load(new java.io.InputStreamReader(inputStream, java.nio.charset.StandardCharsets.UTF_8));
                 if (loaded != null) {
                     config.putAll(loaded);
                 }
@@ -182,7 +183,10 @@ public class SettingsController {
             options.setIndicatorIndent(0);
 
             Yaml yaml = new Yaml(options);
-            try (FileWriter writer = new FileWriter(configPath.toFile())) {
+            // 显式 UTF-8：FileWriter 用平台默认编码（Windows GBK），中文配置写坏后
+            // DevToolApplication 挂载的 additional-location 会在下次启动时以 UTF-8 读它，
+            // 直接 MalformedInputException 拒绝启动（2026-12-22 真机复现）
+            try (java.io.Writer writer = Files.newBufferedWriter(configPath, java.nio.charset.StandardCharsets.UTF_8)) {
                 yaml.dump(config, writer);
             }
 
@@ -282,8 +286,9 @@ public class SettingsController {
 
         // Try to read existing config, or fall back to classpath
         if (Files.exists(configPath)) {
-            try (FileInputStream fis = new FileInputStream(configPath.toFile())) {
-                config = yaml.load(fis);
+            // 显式 UTF-8（与写入配对）：配置文件一律按 UTF-8 写
+            try (java.io.Reader reader = Files.newBufferedReader(configPath, java.nio.charset.StandardCharsets.UTF_8)) {
+                config = yaml.load(reader);
                 if (config == null) config = new LinkedHashMap<>();
             }
         } else {
@@ -317,7 +322,8 @@ public class SettingsController {
         options.setIndicatorIndent(0);
 
         Yaml dumper = new Yaml(options);
-        try (FileWriter writer = new FileWriter(configPath.toFile())) {
+        // 显式 UTF-8，同 saveConfig：GBK FileWriter 会写坏中文，下次启动加载挂死
+        try (java.io.Writer writer = Files.newBufferedWriter(configPath, java.nio.charset.StandardCharsets.UTF_8)) {
             dumper.dump(config, writer);
         }
         log.info("[Settings] Proxy config persisted to {}", configPath);
@@ -510,8 +516,9 @@ public class SettingsController {
         try {
             Yaml yaml = new Yaml();
             if (configPath != null && Files.exists(configPath)) {
-                try (InputStream in = new FileInputStream(configPath.toFile())) {
-                    return yaml.load(in);
+                // 显式 UTF-8（与写入配对）：配置文件一律按 UTF-8 写
+                try (java.io.Reader reader = Files.newBufferedReader(configPath, java.nio.charset.StandardCharsets.UTF_8)) {
+                    return yaml.load(reader);
                 }
             }
             ClassPathResource resource = new ClassPathResource("application.yml");

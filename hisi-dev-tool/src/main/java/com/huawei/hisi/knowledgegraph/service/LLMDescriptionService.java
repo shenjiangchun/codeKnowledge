@@ -110,7 +110,10 @@ public class LLMDescriptionService {
                 java.nio.file.Files.createDirectories(logDir);
             }
             Path logFile = logDir.resolve(LOG_FILE);
-            fileLogger = new PrintWriter(new FileWriter(logFile.toFile(), true), true);
+            // 显式 UTF-8：内容为 LLM 描述文本（中文），FileWriter 的 Windows GBK 会把中文写坏
+            fileLogger = new PrintWriter(java.nio.file.Files.newBufferedWriter(logFile,
+                    java.nio.charset.StandardCharsets.UTF_8,
+                    java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.APPEND), true);
             loggerInitialized = true;
             fileLog("========== 日志系统初始化完成 ==========");
         } catch (IOException e) {

@@ -458,6 +458,11 @@
                     </includes>
                     <systemPropertyVariables>
                         <mockito.strictness.by.default>LENIENT</mockito.strictness.by.default>
+                        <!-- 测试 fork 禁用自检看门狗：@SpringBootTest 的随机端口上下文中 /actuator/health 可能
+                             非 200，看门狗数满 3 次会 System.exit(1) 把整个 fork 干掉（surefire：
+                             "The forked VM terminated without properly saying goodbye"，2026-12-23 真机）。
+                             生产 jar 不经过 surefire，默认开启不受影响。 -->
+                        <hisi.self-watchdog.enabled>false</hisi.self-watchdog.enabled>
                     </systemPropertyVariables>
                 </configuration>
             </plugin>
