@@ -1474,7 +1474,9 @@ const getVectorStatusText = (status?: string) => {
     PENDING: '等待中',
     RUNNING: '生成中',
     COMPLETED: '已完成',
-    FAILED: '失败'
+    // 2026-12-29 远端复核问题 4（P1）：失败原因在圆点悬停提示里（errorMessage 已透出），
+    // 文本上给个显眼提示，别让「失败」看起来像数据坏了却无处可查
+    FAILED: '失败（悬停看原因）'
   }
   return texts[status || ''] || '未生成'
 }

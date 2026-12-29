@@ -106,8 +106,10 @@ public class RemoteProjectController {
                 java.nio.file.Paths.get(baseDir, "remote-repos", p.getLocalPath()).toString()
             );
         }
-        // Convert seconds to milliseconds for frontend
-        Long lastSyncAtMs = p.getLastSyncAt() != null ? p.getLastSyncAt() * 1000 : null;
+        // 2026-12-29 远端复核问题 2（P1）：这里曾经 ×1000 转毫秒，而前端 ProjectList 的
+        // formatTimestamp 按「秒」再 ×1000——双重换算导致「58960/12/30」。DB 存秒、API 返回秒、
+        // 前端按秒解析，三层口径统一，不再转换。
+        Long lastSyncAtSeconds = p.getLastSyncAt();
         // Get group name if groupId exists
         String groupName = null;
         if (p.getGroupId() != null) {
@@ -118,7 +120,7 @@ public class RemoteProjectController {
         }
         return new ProjectResponse(
             p.getId(), p.getName(), p.getGitUrl(), p.getUsername(),
-            p.getBranch(), fullPath, p.getCloneStatus(), p.getCloneError(), lastSyncAtMs,
+            p.getBranch(), fullPath, p.getCloneStatus(), p.getCloneError(), lastSyncAtSeconds,
             p.getAuthType(), p.getSshKeyPath(), p.getGroupId(), groupName
         );
     }

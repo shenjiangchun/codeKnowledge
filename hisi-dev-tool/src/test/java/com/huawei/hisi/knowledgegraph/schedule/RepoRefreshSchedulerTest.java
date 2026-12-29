@@ -2,7 +2,6 @@ package com.huawei.hisi.knowledgegraph.schedule;
 
 import com.huawei.hisi.neo4j.model.GenerationCheckpointNode;
 import com.huawei.hisi.neo4j.repository.Neo4jGenerationCheckpointRepository;
-import com.huawei.hisi.knowledgegraph.service.BuildMode;
 import com.huawei.hisi.knowledgegraph.service.KgGenerationQueue;
 import com.huawei.hisi.project.remote.model.RemoteProject;
 import com.huawei.hisi.project.remote.repository.RemoteProjectRepository;
@@ -88,9 +87,9 @@ class RepoRefreshSchedulerTest {
         assertEquals(1, summary.pullFailed());
         assertEquals(0, summary.refreshFailed());
         // 只有 b 入队（单仓批量、增量模式）
-        verify(kgGenerationQueue).enqueueBatch(eq(List.of("/proj/b")), anyList(), eq(BuildMode.INCREMENTAL));
-        verify(kgGenerationQueue, never()).enqueueBatch(eq(List.of("/proj/a")), anyList(), any());
-        verify(kgGenerationQueue, never()).enqueueBatch(eq(List.of("/proj/c")), anyList(), any());
+        verify(kgGenerationQueue).enqueueIncremental("/proj/b");
+        verify(kgGenerationQueue, never()).enqueueIncremental("/proj/a");
+        verify(kgGenerationQueue, never()).enqueueIncremental("/proj/c");
     }
 
     @Test
@@ -103,7 +102,7 @@ class RepoRefreshSchedulerTest {
         RepoRefreshScheduler.RunSummary summary = scheduler.runNow();
 
         assertEquals(1, summary.noChange());
-        verify(kgGenerationQueue).enqueueBatch(eq(List.of("/proj/a")), anyList(), eq(BuildMode.INCREMENTAL));
+        verify(kgGenerationQueue).enqueueIncremental("/proj/a");
     }
 
     @Test

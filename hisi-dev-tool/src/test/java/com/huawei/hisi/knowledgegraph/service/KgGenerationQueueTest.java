@@ -28,6 +28,7 @@ import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.never;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.after;
 import static org.mockito.Mockito.doAnswer;
@@ -254,6 +255,37 @@ class KgGenerationQueueTest {
         // buildKnowledgeGraph 返回 methodNodeCount=1：完成的任务按真实计数回写
         verify(taskRepository, timeout(5000)).updateCompleted(eq(1L), eq(100), eq(1), eq(1), eq(0));
         verify(taskRepository, timeout(5000)).updateFailed(eq(2L), contains("build failed"));
+    }
+
+    /**
+     * 2026-12-29 远端复核问题 1（P0）：enqueueIncremental 必须走增量入口（incrementalBuilder）
+     * 并最终把任务标 COMPLETED——上一版调度器误用 enqueueBatch(INCREMENTAL) 走全量入口被拒绝，
+     * 53 仓全 FAILED。此测试锁住队列的增量处理链。
+     */
+    @Test
+    void enqueueIncrementalProcessesThroughIncrementalBuilderToCompletion(@TempDir Path tempDir) throws Exception {
+        String proj = KnowledgeGraphCommonUtils.normalizePath(java.nio.file.Files.createDirectories(tempDir.resolve("proj")).toString());
+        java.util.concurrent.atomic.AtomicLong ids = new java.util.concurrent.atomic.AtomicLong();
+        when(taskRepository.insert(any(GenerationTask.class))).thenAnswer(inv -> {
+            GenerationTask t = inv.getArgument(0);
+            return GenerationTask.builder().id(ids.incrementAndGet())
+                    .taskType("KG").projectPath(t.getProjectPath()).status("PENDING").build();
+        });
+        when(taskRepository.findLatestByProjectPathAndType(anyString(), eq("KG"))).thenReturn(Optional.empty());
+        when(taskRepository.findLatestByProjectPathAndType(anyString(), eq("VECTOR"))).thenReturn(Optional.empty());
+        when(incrementalBuilder.incrementalRefresh(eq(proj))).thenReturn(
+                new IncrementalKnowledgeGraphBuilder.RefreshResult(proj, "c0", "c1", 0, 0, 0, 0, 0, 0,
+                        true, java.util.List.of(), java.util.List.of()));
+
+        queue.init();
+        queue.enqueueIncremental(proj);
+
+        // 走了增量入口，而不是全量入口
+        verify(incrementalBuilder, timeout(5000)).incrementalRefresh(eq(proj));
+        verify(knowledgeGraphBuilder, never()).buildKnowledgeGraph(anyString(), any(), anyBoolean(), any());
+        // 任务最终 COMPLETED（无变更 → 零差异完成）
+        // 增量分支 builtProgress/builtTotal 保持 0：updateCompleted(id, 0, 0, 0, 0)
+        verify(taskRepository, timeout(5000)).updateCompleted(eq(1L), eq(0), eq(0), eq(0), eq(0));
     }
 
     /**

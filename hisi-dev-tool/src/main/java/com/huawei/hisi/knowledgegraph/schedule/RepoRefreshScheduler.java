@@ -1,7 +1,6 @@
 package com.huawei.hisi.knowledgegraph.schedule;
 
 import com.huawei.hisi.neo4j.repository.Neo4jGenerationCheckpointRepository;
-import com.huawei.hisi.knowledgegraph.service.BuildMode;
 import com.huawei.hisi.knowledgegraph.service.KgGenerationQueue;
 import com.huawei.hisi.knowledgegraph.util.KnowledgeGraphCommonUtils;
 import com.huawei.hisi.project.remote.model.RemoteProject;
@@ -140,7 +139,10 @@ public class RepoRefreshScheduler {
             }
             pulled++;
             try {
-                kgGenerationQueue.enqueueBatch(List.of(path), List.of(), BuildMode.INCREMENTAL);
+                // 必须走增量专用入口：enqueueBatch 内部把 incremental 写死 false（全量入口），
+                // 全量入口又显式拒绝 INCREMENTAL——上一版这里调 enqueueBatch(INCREMENTAL) 导致
+                // 53 仓任务全部 FAILED（2026-12-29 远端复核问题 1，P0）。
+                kgGenerationQueue.enqueueIncremental(path);
                 if (pull.changed()) {
                     outcomes.add(new RepoOutcome(path, "refreshed", "拉取到新提交，已入队增量刷新"));
                 } else {
