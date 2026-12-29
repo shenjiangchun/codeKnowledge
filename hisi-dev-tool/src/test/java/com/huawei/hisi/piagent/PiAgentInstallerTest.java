@@ -87,8 +87,8 @@ class PiAgentInstallerTest {
 
         List<Path> defaults = PiAgentInstaller.platformPaths(home.resolve(".hisi-devtool").resolve("pi-agent"), null);
 
-        assertThat(defaults).contains(home.resolve(".hisi-devtool"), launchDir.resolve(".env.local"),
-                launchDir.resolve(".env"), launchDir.resolve("config"));
+        // .env 通道已移除（2026-12-29）：平台自身路径只含主目录、外部 Spring 配置目录、程序包与安装目录
+        assertThat(defaults).contains(home.resolve(".hisi-devtool"), launchDir.resolve("config"));
         assertThat(defaults).noneMatch(p -> p.getFileName().toString().equals("pi-agent"));
         // 启动目录本身不整个算进来：项目常常就放在它下面
         assertThat(defaults).doesNotContain(launchDir);

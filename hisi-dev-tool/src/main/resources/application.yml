@@ -25,13 +25,8 @@ spring:
         protocol: STREAMABLE
         streamable-http:
           mcp-endpoint: /mcp
-  # 本机密钥/本地覆盖一律走环境变量（v6.0 T1.6）：从工作目录导入未入库的 .env.local（KEY=value，
-  # 模板见 hisi-dev-tool/.env.local.example；已被 .gitignore 排除，也不在 src/main/resources 下，
-  # 不会被打进 jar）。部署时用真实环境变量提供同名变量。此前经类路径导入的 application-local.yml 已下线。
-  config:
-    import:
-      - optional:file:.env.local[.properties]
-
+  # 本机/部署差异一律走 Spring 配置：application-<profile>.yml（如 application-local.yml，已被
+  # .gitignore 排除不入库）或环境变量覆盖。不存在 .env 通道——任何 .env* 文件都不会被读取。
   # ---- 备选向量模型（修改上方配置即可切换） ----
   # 智谱 AI:       base-url=https://open.bigmodel.cn/api/paas/v4  model=embedding-3          dimension=2048
   # 科大讯飞:      base-url=https://maas-api.cn-huabei-1.xf-yun.com/v2  model=xop3qwen8bembedding  dimension=768

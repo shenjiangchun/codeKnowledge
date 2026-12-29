@@ -8,7 +8,7 @@
  * 例外只有技能目录（HISI_SKILL_PATHS）：智能体用技能时要用 read 读 SKILL.md 和它带的文件，所以两种模式下技能目录都对
  * 只读工具（read / ls / find / grep）开放；往里写、bash 里 cat 它，也算正常用法。
  *
- * 平台自身的路径（HISI_PLATFORM_PATHS，按 path.delimiter 分隔；多数是目录，程序包和 .env.local 是文件）里如果有工作目录
+ * 平台自身的路径（HISI_PLATFORM_PATHS，按 path.delimiter 分隔；多数是目录，程序包是文件）里如果有工作目录
  * （工作台的 worktree 默认就建在 <用户目录>/.hisi-devtool/worktrees 下）或技能目录，不许碰的是它里面除「通到这两者的链」
  * 以外的每一枝，链上各级目录本身不算，工作目录 / 技能目录里面的东西是允许的。盘符根目录不算平台路径（后端传错了也挡掉）。
  *
@@ -346,7 +346,7 @@ export function bashVerdict(command, forbidden, roots = [], cwd = process.cwd(),
             }
         }
     }
-    // 相对路径（cat ../../secret.key、cat .env.local 这种最常见的写法）：按当前目录解析出来再对一次。
+    // 相对路径（cat ../../secret.key 这种最常见的写法）：按当前目录解析出来再对一次。
     // 绝对路径已经在上面按各种写法比过了，这里只看相对的；cd / pushd 换目录后，后面的相对路径按换了之后的目录算
     // （换到哪儿说不清的——变量、通配符——后面的相对路径就对不了了）
     let current = cwd;

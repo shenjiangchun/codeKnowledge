@@ -29,9 +29,6 @@ ai-sessions/
 .worktrees/
 
 # Environment variables
-.env
-.env.local
-.env.neo4j
 
 # Neo4j volumes (local data)
 neo4j-data/

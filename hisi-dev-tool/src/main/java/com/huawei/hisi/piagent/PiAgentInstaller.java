@@ -410,8 +410,8 @@ public class PiAgentInstaller {
      * 平台自身的路径：agent 的文件类工具不许碰（只读流），bash 命令指向它们时拒绝（写流）。
      * 平台主目录（{@code <user.home>/.hisi-devtool}：库、密钥、各实例的 pi 配置、工作台的 worktree）、
      * pi 的安装目录与配置目录、程序包（跑 jar 时是 jar 文件本身，从 classes 目录起时是这个目录）、
-     * 启动目录里的本地配置（{@code .env.local} / {@code .env} / {@code config/}，本地密钥在这里）。
-     * 启动目录本身不整个算进来：项目常常就放在它下面，而里面要护的只有这几个文件。
+     * 启动目录里的外部 Spring 配置目录（{@code config/}，application-<profile>.yml 在这里）。
+     * 启动目录本身不整个算进来：项目常常就放在它下面，而里面要护的只有这几个路径。
      * 落在别的平台路径里面的不再单列（{@code .hisi-devtool/pi-agent} 已被 {@code .hisi-devtool} 覆盖）。
      */
     public List<Path> platformPaths() {
@@ -422,9 +422,8 @@ public class PiAgentInstaller {
         java.util.LinkedHashSet<Path> candidates = new java.util.LinkedHashSet<>();
         candidates.add(Path.of(System.getProperty("user.home", ""), ".hisi-devtool"));
         Path launchDir = Path.of(System.getProperty("user.dir", "."));
-        for (String local : List.of(".env.local", ".env", "config")) {
-            candidates.add(launchDir.resolve(local));
-        }
+        // 外部 Spring 配置目录（application-<profile>.yml）；本项目没有 .env 通道，不在此列
+        candidates.add(launchDir.resolve("config"));
         Path codeSource = codeSourcePath();
         if (codeSource != null) {
             candidates.add(codeSource);

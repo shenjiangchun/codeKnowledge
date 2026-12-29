@@ -17,11 +17,10 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 class BuildArtifactExcludesLocalConfigTest {
 
     @Test
-    @DisplayName("application-local.yml 与 .env* 不在类路径上")
-    void localConfigAndEnvFilesAreNotOnTheClasspath() {
+    @DisplayName("本地密钥配置 application-local.yml 不在类路径上（.env 通道已移除，无需检查）")
+    void localConfigIsNotOnTheClasspath() {
         ClassLoader loader = BuildArtifactExcludesLocalConfigTest.class.getClassLoader();
-        for (String name : List.of("application-local.yml", ".env.local", ".env.neo4j")) {
-            assertNull(loader.getResource(name), name + " 不应出现在类路径上（pom 的资源排除失效了？）");
-        }
+        assertNull(loader.getResource("application-local.yml"),
+                "application-local.yml 不应出现在类路径上（pom 的资源排除失效了？）");
     }
 }

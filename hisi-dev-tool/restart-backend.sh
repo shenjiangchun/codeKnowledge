@@ -4,12 +4,10 @@
 
 echo "=== 后端重启脚本 ==="
 
-# 登录凭据不写在脚本里：取环境变量，或同目录下未入库的 .env.local（HISI_ADMIN_USER / HISI_ADMIN_PASSWORD）
-if [ -z "$HISI_ADMIN_PASSWORD" ] && [ -f "$(dirname "$0")/.env.local" ]; then
-    set -a; . "$(dirname "$0")/.env.local"; set +a
-fi
+# 登录凭据只从环境变量取（HISI_ADMIN_USER / HISI_ADMIN_PASSWORD）——本项目没有 .env 通道，
+# 本地差异一律走 application-<profile>.yml（Spring 配置）或环境变量。
 if [ -z "$HISI_ADMIN_USER" ] || [ -z "$HISI_ADMIN_PASSWORD" ]; then
-    echo "未配置登录凭据：请设置环境变量 HISI_ADMIN_USER / HISI_ADMIN_PASSWORD，或写入 hisi-dev-tool/.env.local（已被 .gitignore 排除）"
+    echo "未配置登录凭据：请设置环境变量 HISI_ADMIN_USER / HISI_ADMIN_PASSWORD"
     exit 1
 fi
 

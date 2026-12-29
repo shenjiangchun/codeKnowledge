@@ -178,8 +178,8 @@ class HisiWorkspaceGuardTest {
     @DisplayName("只读流的工作目录就是后端启动目录时（通用对话）：放在它下面的项目照读，只拦本地配置")
     void readFlowLaunchedFromTheBackendDirStillReadsProjectsUnderIt() throws Exception {
         Path launchDir = Files.createDirectories(root.resolve("run"));
-        Files.writeString(launchDir.resolve(".env.local"), "KEY=value", StandardCharsets.UTF_8);
         Files.createDirectories(launchDir.resolve("config"));
+        Files.writeString(launchDir.resolve("config").resolve("application-local.yml"), "key: value", StandardCharsets.UTF_8);
         Files.writeString(launchDir.resolve("config").resolve("application-prod.yml"), "x", StandardCharsets.UTF_8);
         Files.createDirectories(launchDir.resolve("projects").resolve("demo").resolve("src"));
         Files.writeString(launchDir.resolve("projects").resolve("demo").resolve("src").resolve("A.java"), "x",
@@ -190,11 +190,11 @@ class HisiWorkspaceGuardTest {
         List<ObjectNode> calls = List.of(
                 call("read", "path", "projects/demo/src/A.java", cwd),
                 call("read", "path", "projects/demo/pom.xml", cwd),
-                call("read", "path", ".env.local", cwd),
+                call("read", "path", "config/application-local.yml", cwd),
                 call("read", "path", "config/application-prod.yml", cwd),
-                call("bash", "command", "cat .env.local", cwd));
-        JsonNode results = run("deny", List.of(home.resolve(".hisi-devtool"), launchDir.resolve(".env.local"),
-                launchDir.resolve(".env"), launchDir.resolve("config"), launchDir.resolve("app.jar")), calls);
+                call("bash", "command", "cat config/application-local.yml", cwd));
+        JsonNode results = run("deny", List.of(home.resolve(".hisi-devtool"), launchDir.resolve("config"),
+                launchDir.resolve("app.jar")), calls);
 
         assertThat(blocks(results)).containsExactly(false, false, true, true, true);
     }
