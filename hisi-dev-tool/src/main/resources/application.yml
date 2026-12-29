@@ -37,16 +37,23 @@ spring:
   # 科大讯飞:      base-url=https://maas-api.cn-huabei-1.xf-yun.com/v2  model=xop3qwen8bembedding  dimension=768
 
 # ==================== 向量模型（Embedding）密钥 ====================
-# 端点/模型/维度等默认值见 EmbeddingModelConfig；密钥只从环境变量来
+# 端点/模型/维度等默认值见 EmbeddingModelConfig；密钥只从环境变量来。
+# base-url 支持 EMBEDDING_BASE_URL 环境变量覆盖（内网部署必须指向内网 embedding 服务，
+# 2026-12-29 远端事故 R3：写死公网会把内网 token 发到公网）。
 embedding:
   api-key: ${EMBEDDING_API_KEY:}
+  base-url: ${EMBEDDING_BASE_URL:https://api.siliconflow.cn/v1}
+  model: ${EMBEDDING_MODEL:Qwen/Qwen3-VL-Embedding-8B}
+  dimension: ${EMBEDDING_DIMENSION:4096}
 
 # ==================== 自然语言生成模型（Text / Chat） ====================
 # 用于代码描述生成，支持任意 OpenAI 兼容的 /chat/completions 端点
+# base-url / model 一律环境变量可覆盖（2026-12-29 远端事故 R3：写死公网地址会把内网 token 发到公网、
+# ConnectTimeout 重试堆积 → OOM）。内网部署务必设 TEXT_MODEL_BASE_URL 指向内网模型服务。
 text-model:
   api-key: ${TEXT_MODEL_API_KEY:}
-  base-url: https://open.bigmodel.cn/api/paas/v4
-  model: GLM-4.7-Flash
+  base-url: ${TEXT_MODEL_BASE_URL:https://open.bigmodel.cn/api/paas/v4}
+  model: ${TEXT_MODEL_MODEL:GLM-4.7-Flash}
   temperature: 0.1
   max-tokens: 4096
   timeout: 30000

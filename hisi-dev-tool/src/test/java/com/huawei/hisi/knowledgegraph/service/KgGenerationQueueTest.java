@@ -67,7 +67,8 @@ class KgGenerationQueueTest {
     void setUp() {
         queue = new KgGenerationQueue(knowledgeGraphBuilder, incrementalBuilder,
                 taskRepository, aggregationPipeline, crossServiceLinkScheduler,
-                frontendGraphService, frontendBackendLinkScheduler, graphPathCatalog);
+                frontendGraphService, frontendBackendLinkScheduler, graphPathCatalog,
+                java.util.concurrent.Executors.newSingleThreadExecutor());
         // P2-5 减压的仓间休息在生产默认 30s；测试里置 0，否则多任务用例会被 30s 睡眠拖断时序
         queue.interItemSleepSeconds = 0;
     }

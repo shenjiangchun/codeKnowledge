@@ -58,10 +58,16 @@ class VectorGenerationServiceRecoveryTest {
 
     @BeforeEach
     void setUp() {
+        org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor pool =
+                new org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor();
+        pool.setCorePoolSize(2);
+        pool.setMaxPoolSize(2);
+        pool.setQueueCapacity(4);
+        pool.initialize();
         service = new VectorGenerationService(neo4jMethodNodeRepository, neo4jSqlNodeRepository,
                 neo4jEntryPointNodeRepository, taskRepository, llmDescriptionService, embeddingService,
-                entryPointDescriptionService, classDescriptionService, classNodeRepository);
-        // 线程数平时由配置注入（默认 6）；init() 要拿它建线程池，0 会直接抛参数异常
+                entryPointDescriptionService, classDescriptionService, classNodeRepository, pool);
+        // 线程数平时由配置注入（默认 6）；并发度只影响日志与批控口径
         ReflectionTestUtils.setField(service, "concurrency", 2);
     }
 

@@ -90,7 +90,8 @@ public class VectorGenerationService {
     @Value("${vector.generation.progress-update-interval:10}")
     private int progressUpdateInterval;
 
-    private ExecutorService executorService;
+    /** 2026-12-29 统一线程池管理：Spring 托管的批量池（AsyncConfig#vectorGenExecutor），容器统一关闭。 */
+    private final org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor executorService;
 
     @Lazy
     @Autowired
@@ -105,7 +106,10 @@ public class VectorGenerationService {
                                     EmbeddingService embeddingService,
                                     EntryPointDescriptionService entryPointDescriptionService,
                                     ClassDescriptionService classDescriptionService,
-                                    Neo4jClassNodeRepository classNodeRepository) {
+                                    Neo4jClassNodeRepository classNodeRepository,
+                                    @org.springframework.beans.factory.annotation.Qualifier("vectorGenExecutor")
+                                    org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor executorService) {
+        this.executorService = executorService;
         this.neo4jMethodNodeRepository = neo4jMethodNodeRepository;
         this.neo4jSqlNodeRepository = neo4jSqlNodeRepository;
         this.neo4jEntryPointNodeRepository = neo4jEntryPointNodeRepository;
@@ -119,13 +123,9 @@ public class VectorGenerationService {
 
     @PostConstruct
     public void init() {
-        executorService = Executors.newFixedThreadPool(concurrency, r -> {
-            Thread t = new Thread(r, "vector-gen-worker");
-            t.setDaemon(true);
-            return t;
-        });
-        // batchSize defaults to concurrency if not explicitly set
-        fileLog("========== VectorGenerationService 初始化完成: concurrency={}, batchSize={}, 限流=令牌桶 ==========",
+        // 2026-12-29 统一线程池管理：线程池由 Spring 托管（vectorGenExecutor），这里不再自建；
+        // 并发度/批控语义不变（池大小 = vector.generation.concurrency）。
+        fileLog("========== VectorGenerationService 初始化完成: concurrency={}, batchSize={}, 限流=令牌桶（托管线程池） ==========",
                 concurrency, getBatchSize());
         recoverInterruptedTasks();
     }
@@ -158,17 +158,8 @@ public class VectorGenerationService {
 
     @PreDestroy
     public void destroy() {
-        if (executorService != null && !executorService.isShutdown()) {
-            executorService.shutdown();
-            try {
-                if (!executorService.awaitTermination(120, TimeUnit.SECONDS)) {
-                    executorService.shutdownNow();
-                }
-            } catch (InterruptedException e) {
-                executorService.shutdownNow();
-                Thread.currentThread().interrupt();
-            }
-        }
+        // 2026-12-29 统一线程池管理：池由 Spring 托管（vectorGenExecutor），容器统一关闭，这里不再动它。
+        // 保留方法只为兼容旧调用方（如需等待在途任务，可在容器关闭钩子里处理）。
     }
 
     private void fileLog(String message) {

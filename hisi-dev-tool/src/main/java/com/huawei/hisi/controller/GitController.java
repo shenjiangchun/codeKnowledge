@@ -1,6 +1,7 @@
 package com.huawei.hisi.controller;
 
 import com.huawei.hisi.model.ApiResponse;
+import com.huawei.hisi.project.remote.service.GitPullService;
 import com.huawei.hisi.project.remote.service.RemoteProjectService;
 import lombok.Data;
 import lombok.extern.slf4j.Slf4j;
@@ -34,6 +35,9 @@ public class GitController {
     @Autowired
     private RemoteProjectService remoteProjectService;
 
+    @Autowired
+    private com.huawei.hisi.project.remote.service.GitPullService gitPullService;
+
     @GetMapping("/status")
     public ApiResponse<Map<String, Object>> getStatus(@RequestParam String path) {
         try (Git git = Git.open(new File(path))) {
@@ -65,93 +69,12 @@ public class GitController {
 
     @PostMapping("/pull")
     public ApiResponse<Map<String, Object>> pull(@RequestBody PullRequest request) {
-        try (Git git = Git.open(new File(request.getPath()))) {
-            Repository repository = git.getRepository();
-            String branch = getCurrentBranch(git);
-
-            // 先检查本地状态
-            Status status = git.status().call();
-            if (!status.isClean()) {
-                Map<String, Object> response = new HashMap<>();
-                response.put("successful", false);
-                response.put("branch", branch);
-                response.put("message", "本地有未提交的修改，无法执行 pull。请先提交或暂存本地修改。");
-                response.put("modified", new ArrayList<>(status.getModified()));
-                response.put("untracked", new ArrayList<>(status.getUntracked()));
-                return ApiResponse.success(response);
-            }
-
-            // 先执行 fetch 确保获取远程最新数据
-            FetchResult fetchResult = git.fetch()
-                .setCredentialsProvider(getCredentialsProvider(request.getPath()))
-                .call();
-
-            log.info("Fetch result for {}: {}", request.getPath(),
-                fetchResult.getTrackingRefUpdates().isEmpty() ? "无更新" : "有更新");
-
-            // 获取远程分支引用
-            String remoteBranchRef = "refs/remotes/origin/" + branch;
-            Ref remoteRef = repository.exactRef(remoteBranchRef);
-
-            if (remoteRef == null) {
-                // 尝试获取默认远程分支
-                remoteRef = repository.exactRef("refs/remotes/origin/HEAD");
-                if (remoteRef != null && remoteRef.isSymbolic()) {
-                    remoteBranchRef = remoteRef.getTarget().getName();
-                    remoteRef = repository.exactRef(remoteBranchRef);
-                }
-            }
-
-            // 执行 pull
-            PullResult pullResult = git.pull()
-                .setCredentialsProvider(getCredentialsProvider(request.getPath()))
-                .call();
-
-            Map<String, Object> response = new HashMap<>();
-            response.put("successful", pullResult.isSuccessful());
-            response.put("branch", branch);
-
-            // 详细检查 merge 结果
-            MergeResult mergeResult = pullResult.getMergeResult();
-            if (mergeResult != null) {
-                MergeResult.MergeStatus mergeStatus = mergeResult.getMergeStatus();
-                response.put("mergeStatus", mergeStatus.name());
-                response.put("message", getMergeStatusMessage(mergeStatus));
-
-                if (mergeStatus == MergeResult.MergeStatus.CONFLICTING) {
-                    response.put("conflicts", mergeResult.getConflicts());
-                    response.put("successful", false);
-                } else if (mergeStatus == MergeResult.MergeStatus.FAST_FORWARD ||
-                           mergeStatus == MergeResult.MergeStatus.MERGED) {
-                    response.put("successful", true);
-                    List<String> commitIds = new ArrayList<>();
-                    for (ObjectId oid : mergeResult.getMergedCommits()) {
-                        commitIds.add(oid.getName().substring(0, 8));
-                    }
-                    response.put("newCommits", commitIds);
-                } else if (mergeStatus == MergeResult.MergeStatus.ALREADY_UP_TO_DATE) {
-                    response.put("message", "本地已是最新，无需合并");
-                }
-            } else {
-                // 没有 merge 结果，可能是只 fetch 没有 merge
-                response.put("message", "Fetch 完成，但未执行 Merge。请检查分支追踪配置。");
-                response.put("fetchUpdates", fetchResult.getTrackingRefUpdates().size());
-            }
-
-            // 比较本地和远程提交
-            if (remoteRef != null) {
-                ObjectId localHead = repository.resolve("HEAD");
-                ObjectId remoteHead = remoteRef.getObjectId();
-                response.put("localHead", localHead != null ? localHead.getName().substring(0, 8) : "unknown");
-                response.put("remoteHead", remoteHead != null ? remoteHead.getName().substring(0, 8) : "unknown");
-                response.put("synced", localHead != null && remoteHead != null && localHead.equals(remoteHead));
-            }
-
-            return ApiResponse.success(response);
-        } catch (Exception e) {
-            log.error("Pull failed for {}: {}", request.getPath(), e.getMessage());
-            return ApiResponse.error(500, "Failed to pull: " + e.getMessage());
+        // 2026-12-29：pull 核心逻辑收敛到 GitPullService（GitController 与仓库刷新调度器共用同一实现）
+        GitPullService.PullOutcome outcome = gitPullService.pull(request.getPath());
+        if (outcome.exception()) {
+            return ApiResponse.error(500, outcome.message());
         }
+        return ApiResponse.success(outcome.detail());
     }
 
     private String getMergeStatusMessage(MergeResult.MergeStatus status) {

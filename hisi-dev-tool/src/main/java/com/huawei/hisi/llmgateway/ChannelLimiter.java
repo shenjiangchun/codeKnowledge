@@ -2,6 +2,7 @@ package com.huawei.hisi.llmgateway;
 
 import com.huawei.hisi.utils.TokenBucketRateLimiter;
 
+import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
@@ -23,10 +24,15 @@ public class ChannelLimiter {
     private final AtomicLong admitted = new AtomicLong();
 
     public ChannelLimiter(String name, LlmGatewayProperties.Channel cfg) {
+        this(name, cfg, null);
+    }
+
+    /** 2026-12-29 统一线程池管理：令牌补充用共享 Spring 托管调度池（非空时），不再每桶一线程。 */
+    public ChannelLimiter(String name, LlmGatewayProperties.Channel cfg, ScheduledExecutorService sharedScheduler) {
         this.name = name;
         this.cfg = cfg;
         this.cooldown = new CooldownState(cfg.getCooldownBaseSeconds(), cfg.getCooldownMaxSeconds());
-        this.rpm = new TokenBucketRateLimiter("llm-" + name, cfg.getRpm(), cfg.getBurst());
+        this.rpm = new TokenBucketRateLimiter("llm-" + name, cfg.getRpm(), cfg.getBurst(), sharedScheduler);
         this.inflight = new Semaphore(Math.max(1, cfg.getMaxInflight()), true);
         this.batchLane = new Semaphore(Math.max(1, cfg.getMaxInflight() - cfg.getInteractiveReserve()), true);
     }

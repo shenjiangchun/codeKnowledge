@@ -32,8 +32,9 @@ class ExecutorShutdownGuardTest {
     private static final java.util.Map<String, String> KNOWN_MANAGED = java.util.Map.of(
             // 方法内局部池：try/finally 里 pool.shutdown()
             "mergeanalysis/service/TestScopeService.java", "method-local pool closed in finally",
-            // 令牌桶的补充线程：ChannelLimiter.shutdown() 由 LlmGateway 的 @PreDestroy 调用
-            "utils/TokenBucketRateLimiter.java", "closed by LlmGateway @PreDestroy",
+            // 令牌桶（2026-12-29 统一线程池管理）：生产走 LlmGateway 注入的共享 Spring 调度池
+            // （容器统一关闭）；Executors.new 仅存在于非 Spring 单测兜底构造，shutdown() 只关自持池
+            "utils/TokenBucketRateLimiter.java", "shared Spring scheduler injected by LlmGateway; fallback self-owned for tests, closed by shutdown()",
             // 自检看门狗（2026-12-23）：stop() 由 SelfWatchdogAutoConfig 在 ContextClosedEvent 时调用（stop 幂等）
             "health/SelfWatchdog.java", "stop() called by SelfWatchdogAutoConfig on ContextClosedEvent"
     );

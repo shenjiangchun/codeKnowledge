@@ -3,6 +3,7 @@ package com.huawei.hisi.llmgateway;
 import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClientResponseException;
 
@@ -26,11 +27,22 @@ public class LlmGateway {
     private final Map<String, ChannelLimiter> limiters;
     private final LlmCallRecorder recorder;
 
+    /** 单测/非 Spring 场景：各通道自持令牌补充线程。 */
     public LlmGateway(LlmGatewayProperties properties, LlmCallRecorder recorder) {
+        this(properties, recorder, null);
+    }
+
+    /** 2026-12-29 统一线程池管理：令牌补充用共享 Spring 托管调度池。 */
+    @Autowired
+    public LlmGateway(LlmGatewayProperties properties, LlmCallRecorder recorder,
+                      org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler sharedScheduler) {
         this.properties = properties;
         this.recorder = recorder;
         Map<String, ChannelLimiter> built = new LinkedHashMap<>();
-        properties.getChannels().forEach((name, cfg) -> built.put(name, new ChannelLimiter(name, cfg)));
+        // sharedScheduler 为空（单测/非 Spring 场景）时各桶自持补充线程
+        java.util.concurrent.ScheduledExecutorService shared = sharedScheduler == null
+                ? null : sharedScheduler.getScheduledExecutor();
+        properties.getChannels().forEach((name, cfg) -> built.put(name, new ChannelLimiter(name, cfg, shared)));
         this.limiters = Map.copyOf(built);
     }
 

@@ -8,6 +8,7 @@ import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.annotation.DependsOn;
+import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
 import org.springframework.stereotype.Service;
 
 import java.io.File;
@@ -75,7 +76,8 @@ public class KgGenerationQueue {
     private int heavyDurationMinutes = 30;
 
     private final LinkedBlockingQueue<QueueItem> queue = new LinkedBlockingQueue<>();
-    private Thread consumerThread;
+    /** 2026-12-29 统一线程池管理：消费者线程由 Spring 托管池（AsyncConfig#kgQueueExecutor）承载。 */
+    private final java.util.concurrent.Executor consumerExecutor;
     private volatile boolean running = true;
     /** 当前正在执行的项目（消费线程写入，读取线程读取） */
     private final AtomicReference<String> currentProcessing = new AtomicReference<>(null);
@@ -89,7 +91,9 @@ public class KgGenerationQueue {
                              CrossServiceLinkScheduler crossServiceLinkScheduler,
                              FrontendGraphService frontendGraphService,
                              FrontendBackendLinkScheduler frontendBackendLinkScheduler,
-                             com.huawei.hisi.repository.GraphPathCatalog graphPathCatalog) {
+                             com.huawei.hisi.repository.GraphPathCatalog graphPathCatalog,
+                             @org.springframework.beans.factory.annotation.Qualifier("kgQueueExecutor")
+                             java.util.concurrent.Executor consumerExecutor) {
         this.knowledgeGraphBuilder = knowledgeGraphBuilder;
         this.incrementalBuilder = incrementalBuilder;
         this.taskRepository = taskRepository;
@@ -98,6 +102,7 @@ public class KgGenerationQueue {
         this.frontendGraphService = frontendGraphService;
         this.frontendBackendLinkScheduler = frontendBackendLinkScheduler;
         this.graphPathCatalog = graphPathCatalog;
+        this.consumerExecutor = consumerExecutor;
     }
 
     // ==================== 内部队列项 ====================
@@ -111,10 +116,9 @@ public class KgGenerationQueue {
     @PostConstruct
     public void init() {
         recoverOrphanTasks();
-        consumerThread = new Thread(this::consumeLoop, "kg-queue-consumer");
-        consumerThread.setDaemon(true);
-        consumerThread.start();
-        log.info("[KG Queue] Consumer thread started");
+        // 2026-12-29 统一线程池管理：消费者不再自建线程，交给 Spring 托管池（kgQueueExecutor，core=1）
+        consumerExecutor.execute(this::consumeLoop);
+        log.info("[KG Queue] Consumer started on managed executor");
     }
 
     /**
@@ -142,10 +146,13 @@ public class KgGenerationQueue {
     @PreDestroy
     public void destroy() {
         running = false;
-        if (consumerThread != null) {
-            consumerThread.interrupt();
+        // 2026-12-29 统一线程池管理：托管池走 shutdownNow 打断阻塞中的 take()；测试注入的裸 ExecutorService 同理
+        if (consumerExecutor instanceof ThreadPoolTaskExecutor managed) {
+            managed.getThreadPoolExecutor().shutdownNow();
+        } else if (consumerExecutor instanceof java.util.concurrent.ExecutorService es) {
+            es.shutdownNow();
         }
-        log.info("[KG Queue] Consumer thread stopped");
+        log.info("[KG Queue] Consumer stopped");
     }
 
     // ==================== 入队 ====================
@@ -460,6 +467,15 @@ public class KgGenerationQueue {
                     .orElse(0L);
             refreshResult = incrementalBuilder.incrementalRefresh(item.projectPath());
             if (refreshResult.success()) {
+                // R6（2026-12-29 远端事故）：区分「无变更文件」与「有变更但实际零差异」——
+                // 后者真实跑过一遍 rebuild，调度器不能拿「秒级 no changes」蒙混
+                String diffNote = refreshResult.noChanges()
+                        ? "（无变更文件）"
+                        : refreshResult.actualZeroDiff() ? "（变更 " + refreshResult.changedFiles()
+                                + " 个文件但重建/删除节点为 0——实际零差异）" : "";
+                log.info("[KG Queue] Incremental refresh done: projectPath={}, changedFiles={}, rebuiltNodes={}, deletedNodes={}{}",
+                        item.projectPath(), refreshResult.changedFiles(), refreshResult.rebuiltNodes(),
+                        refreshResult.deletedNodes(), diffNote);
                 taskRepository.updateBuilt(item.taskId(), builtProgress, builtTotal, 0, STEP_RELINK);
             } else {
                 taskRepository.updateFailed(item.taskId(), "Incremental refresh returned failure");

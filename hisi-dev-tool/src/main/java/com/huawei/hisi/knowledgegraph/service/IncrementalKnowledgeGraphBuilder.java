@@ -88,6 +88,19 @@ public class IncrementalKnowledgeGraphBuilder {
         public static RefreshResult noop() {
             return new RefreshResult(null, null, null, 0, 0, 0, 0, 0, 0, true, List.of(), List.of());
         }
+
+        /**
+         * 实际零差异（2026-12-29 远端事故 R6）：有变更文件、但重建/删除节点都是 0——内容没变
+         * （例如只改了注释/空白）。调度器不能把它标成「无变更」蒙混过去，得按「跑过但零差异」记账。
+         */
+        public boolean actualZeroDiff() {
+            return changedFiles > 0 && rebuiltNodes == 0 && deletedNodes == 0;
+        }
+
+        /** 拉取后没有任何变更文件（真正的 no changes）。 */
+        public boolean noChanges() {
+            return changedFiles == 0;
+        }
     }
 
     // ==================== Public Entry Point ====================

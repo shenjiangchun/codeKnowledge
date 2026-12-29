@@ -1,11 +1,13 @@
 package com.huawei.hisi.config;
 
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.scheduling.annotation.AsyncConfigurer;
 import org.springframework.scheduling.annotation.EnableAsync;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
+import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
 
 import java.util.concurrent.Executor;
 
@@ -19,6 +21,56 @@ import java.util.concurrent.Executor;
 @Configuration
 @EnableAsync
 public class AsyncConfig implements AsyncConfigurer {
+
+    /**
+     * 统一调度池（2026-12-29 统一线程池管理）：全部周期任务与一次性调度共用这一个 Spring 托管的池——
+     * {@code @Scheduled} 注解任务（Spring 检测到本 bean 后停用自动配置的默认单线程 TaskScheduler）、
+     * TokenBucket 令牌补充、仓库刷新调度器的手动触发都走这里。容器统一关闭；worker 死亡由池自动补充。
+     * 池大小 4：长任务（如仓库刷新）不饿死短周期任务（令牌补充）。
+     */
+    @Bean(name = "hisiTaskScheduler")
+    public ThreadPoolTaskScheduler hisiTaskScheduler() {
+        ThreadPoolTaskScheduler scheduler = new ThreadPoolTaskScheduler();
+        scheduler.setPoolSize(4);
+        scheduler.setThreadNamePrefix("hisi-sched-");
+        scheduler.setRemoveOnCancelPolicy(true);
+        scheduler.initialize();
+        return scheduler;
+    }
+
+    /**
+     * KG 队列消费者线程池（2026-12-29 统一线程池管理）：单线程阻塞消费 LinkedBlockingQueue，
+     * 由容器统一关闭（KgGenerationQueue.destroy 里 shutdownNow 打断 take()）。
+     */
+    @Bean(name = "kgQueueExecutor")
+    public ThreadPoolTaskExecutor kgQueueExecutor() {
+        ThreadPoolTaskExecutor executor = new ThreadPoolTaskExecutor();
+        executor.setCorePoolSize(1);
+        executor.setMaxPoolSize(1);
+        executor.setQueueCapacity(1);
+        executor.setThreadNamePrefix("kg-queue-");
+        executor.setWaitForTasksToCompleteOnShutdown(false);
+        executor.initialize();
+        return executor;
+    }
+
+    /**
+     * 向量生成内部批量池（2026-12-29 统一线程池管理）：并发度来自配置，容器统一关闭，
+     * 不再由 VectorGenerationService 自建（远端事故 R1：自建池 + CallerRuns 的 analysis 池
+     * 叠出 17 并发线程打爆内存；现在结构/向量在 KG 队列里本就串行）。
+     */
+    @Bean(name = "vectorGenExecutor")
+    public ThreadPoolTaskExecutor vectorGenExecutor(
+            @Value("${vector.generation.concurrency:6}") int concurrency) {
+        ThreadPoolTaskExecutor executor = new ThreadPoolTaskExecutor();
+        executor.setCorePoolSize(Math.max(1, concurrency));
+        executor.setMaxPoolSize(Math.max(1, concurrency));
+        executor.setQueueCapacity(Math.max(1, concurrency) * 2);
+        executor.setThreadNamePrefix("vector-gen-worker-");
+        executor.setWaitForTasksToCompleteOnShutdown(false);
+        executor.initialize();
+        return executor;
+    }
 
     /**
      * 配置异步执行器
