@@ -27,10 +27,12 @@ test('五项拍板的接口连通性（无算力消耗）', async ({ request }) 
 
   const runs = await api(request, token, 'GET', '/api/workbench/runs')
   expect(runs.status, '修复运行列表可读').toBe(200)
+  // 合法状态集合：与前端 RunStatus（types/workbench.ts）一致；INVALID = 「待办不成立」（fba6565a 起）
+  const validStatuses = ['RUNNING', 'WAITING_CONFIRM', 'QUEUED', 'DONE', 'FAILED', 'ABORTED', 'INTERRUPTED', 'INVALID']
   const statuses = new Set((runs.body?.data ?? []).map((r: any) => r.status))
-  for (const s of ['RUNNING', 'WAITING_CONFIRM', 'QUEUED', 'DONE', 'FAILED', 'ABORTED', 'INTERRUPTED']) {
+  for (const s of validStatuses) {
     // 不要求每种状态都出现，只要求接口本身通了；但状态值必须来自合法集合
-    expect([...statuses].filter(x => !['RUNNING', 'WAITING_CONFIRM', 'QUEUED', 'DONE', 'FAILED', 'ABORTED', 'INTERRUPTED'].includes(x)))
+    expect([...statuses].filter(x => !validStatuses.includes(x)))
       .toEqual([])
     void s
   }
