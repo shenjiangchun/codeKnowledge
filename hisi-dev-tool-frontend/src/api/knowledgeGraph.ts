@@ -695,24 +695,19 @@ export const knowledgeGraphApi = {
   // 写操作 — V1（保持 projectPath）
   // ============================================================
 
+  /**
+   * 增量刷新入队（2026-12-30 统一触发入口）：立即返回 { success, task }，进度由 /tasks/status 轮询。
+   * 与 /tasks/generate?buildMode=incremental 走同一条 KG 队列（严格串行、检查点校验、失败隔离）。
+   */
   incrementalGenerate(projectPath: string) {
-    return request.post<KnowledgeGraphTask>('/knowledge-graph/incremental', {
-      projectPath
-    })
+    return request.post<{ success: boolean; task?: KnowledgeGraphTask; error?: string }>(
+      '/knowledge-graph/incremental',
+      { projectPath },
+    )
   },
+  /** 同 incrementalGenerate（/refresh 现在也是入队语义，返回 { queued, task }）。 */
   refresh(projectPath: string) {
-    return request.post<{
-      projectPath: string
-      lastCommit: string
-      currentCommit: string
-      changedFiles: number
-      deletedNodes: number
-      rebuiltNodes: number
-      rebuiltEdges: number
-      rebuiltEntryPoints: number
-      vectorsGenerated: number
-      success: boolean
-    }>('/knowledge-graph/refresh', {
+    return request.post<{ queued: boolean; task?: KnowledgeGraphTask }>('/knowledge-graph/refresh', {
       projectPath
     })
   },

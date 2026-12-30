@@ -57,4 +57,13 @@ class SelfWatchdogAutoConfigTest {
         ApplicationContext ctx = mock(ApplicationContext.class);
         assertEquals(0, SelfWatchdogAutoConfig.resolvePort(new MockEnvironment(), ctx));
     }
+
+    @Test
+    @DisplayName("探针判活：收到响应（含 503 依赖 DOWN 的健康报告）算活着——防真机误杀；只有超时/连接异常才是死")
+    void anyHttpResponseCountsAsAlive() {
+        // 2026-12-30 真机误杀：Neo4j 认证失败时 /actuator/health 回 503，按 200 判活导致看门狗自退
+        org.junit.jupiter.api.Assertions.assertTrue(SelfWatchdogAutoConfig.isAliveStatus(200));
+        org.junit.jupiter.api.Assertions.assertTrue(SelfWatchdogAutoConfig.isAliveStatus(503),
+                "依赖 DOWN 的 503 是 HTTP 层正常响应，不能当作服务死亡");
+    }
 }

@@ -97,15 +97,28 @@ public class RpcContractScanner {
         /** 已登记契约的编译单元（父接口可能来自另一个文件） */
         public final List<CompilationUnit> units = new ArrayList<>();
         /**
-         * 跨项目的类声明注册表：类全限定名 → 声明。共享 API 常常是独立仓库（user-api / order-api），
-         * 提供方建图时父接口的源码不在本项目目录里；每次建图都把见过的声明登记进来，
-         * 全局重算时各项目的声明就都齐了。进程内存，重启后随各项目重建而重新累积。
+         * 本轮建图的类声明注册表：类全限定名 → 声明（+ 所在编译单元）。
+         *
+         * <p>2026-12-30 内存泄漏修复（L1）：此前是跨轮累积的 static 注册表，只增不减——
+         * 53 仓 × 每晚一轮 × 每轮全项目类声明（整棵 AST），进程存活期间永久驻留，是「多次触发
+         * → 内存溢出」的主因。现在改为「每轮建图作用域」：每轮开始由 {@link #clearGlobal()} 清空，
+         * 本轮内由预扫 / collectContracts / loadExternalDeclaration 重新登记；
+         * 跨项目查找（共享 API 父接口）由 loadExternalDeclaration 经图谱定位源文件现场解析兜底。</p>
          */
         public static final Map<String, ClassOrInterfaceDeclaration> GLOBAL_DECLARATIONS =
                 new java.util.concurrent.ConcurrentHashMap<>();
         /** 类全限定名 → 该声明所在编译单元（补映射注解时要回查 import / 包名） */
         public static final Map<String, CompilationUnit> GLOBAL_UNITS =
                 new java.util.concurrent.ConcurrentHashMap<>();
+
+        /**
+         * 每轮建图（全量/增量）开始时调用：清空跨轮类声明注册表。
+         * 必须与 {@code generationSemaphore} 互斥（同一时刻只有一轮建图在跑）。
+         */
+        public static void clearGlobal() {
+            GLOBAL_DECLARATIONS.clear();
+            GLOBAL_UNITS.clear();
+        }
         /** 「Feign 接口.方法名」→ 声明该方法的接口全限定名（方法在父接口上时是父接口） */
         public final Map<String, String> feignMethodOwner = new HashMap<>();
         /** Feign 接口全限定名 → 父接口全限定名 */
@@ -388,6 +401,14 @@ public class RpcContractScanner {
     private java.util.function.Function<String, java.nio.file.Path> externalSourceLocator;
     /** 本轮建图里已确认外部图谱查不到的类名缓存（避免对三方 jar 里的常量类反复查 Neo4j）。 */
     private final Set<String> externalLookupMisses = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+    /**
+     * 每轮建图开始时调用（与 {@link ContractIndex#clearGlobal()} 成对）：清掉跨轮临时缓存。
+     * 2026-12-30：miss 记录此前跨轮累积——某类本轮查不到（图谱未建好），下轮也永远不再查。
+     */
+    public void clearPerBuildCaches() {
+        externalLookupMisses.clear();
+    }
     /** 占位符键 → 项目自己配置里的值（@Value("${key}") 没有默认值时对回 application.yml 等）。静态绑定：本类是单例、建图串行，静态辅助方法直接用。 */
     private static java.util.function.Function<String, String> configValueResolver;
 

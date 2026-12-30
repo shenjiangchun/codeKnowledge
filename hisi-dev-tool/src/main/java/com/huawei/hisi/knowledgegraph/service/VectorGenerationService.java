@@ -90,6 +90,10 @@ public class VectorGenerationService {
     @Value("${vector.generation.progress-update-interval:10}")
     private int progressUpdateInterval;
 
+    /** 分页扫描页大小（2026-12-30 内存治理：方法节点分页加载，不再整仓装进内存）。 */
+    @Value("${vector.generation.scan-page-size:200}")
+    private int scanPageSize = 200;
+
     /** 2026-12-29 统一线程池管理：Spring 托管的批量池（AsyncConfig#vectorGenExecutor），容器统一关闭。 */
     private final org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor executorService;
 
@@ -255,144 +259,160 @@ public class VectorGenerationService {
         AtomicInteger failCount = new AtomicInteger(0);
 
         try {
-            // 1. 查询所有方法节点
-            fileLog("[向量生成] 从Neo4j查询方法节点...");
+            // 1. 统计待处理方法数（2026-12-30 内存治理：不再把全仓方法（含 methodBody）一次装进内存——
+            //    改为分页扫描，待处理数用 COUNT 查询得到；此前 findByProjectPathWithoutRelationships 一次性
+            //    返回全仓方法，大仓这一下就是几百 MB 常驻）
+            fileLog("[向量生成] 统计待处理方法数（分页扫描）...");
             long queryStartTime = System.currentTimeMillis();
-            List<MethodNode> allMethods = neo4jMethodNodeRepository.findByProjectPathWithoutRelationships(projectPath);
-            long queryTime = System.currentTimeMillis() - queryStartTime;
-            fileLog("[向量生成] 查询完成, 耗时: " + queryTime + "ms, 总数量: " + allMethods.size());
+            long pendingCount = neo4jMethodNodeRepository.countPendingVectors(projectPath);
+            fileLog("[向量生成] 统计完成, 耗时: " + (System.currentTimeMillis() - queryStartTime)
+                    + "ms, 待处理（缺描述或缺向量）数量: " + pendingCount);
 
-            // 2. 断点续传：待描述（description 空）与待向量（双向量任一为空）分开
-            List<MethodNode> methods = allMethods.stream()
-                    .filter(m -> (m.getDescription() == null || m.getDescription().isBlank())
-                            || m.getDescriptionEmbedding() == null || m.getCodeEmbedding() == null)
-                    .collect(Collectors.toList());
-            List<MethodNode> needDesc = methods.stream()
-                    .filter(m -> m.getDescription() == null || m.getDescription().isBlank())
-                    .collect(Collectors.toList());
-            List<MethodNode> needEmb = methods.stream()
-                    .filter(m -> m.getDescriptionEmbedding() == null || m.getCodeEmbedding() == null)
-                    .collect(Collectors.toList());
-            int skippedCount = allMethods.size() - methods.size();
-            fileLog("[向量生成] 断点续传: 总方法数={}, 跳过已处理={}, 待描述={}, 待向量={}",
-                    allMethods.size(), skippedCount, needDesc.size(), needEmb.size());
-
-            int totalMethods = methods.size();
+            int totalMethods = (int) pendingCount;
             task.setTotalCount(totalMethods);
             task.setProgress(0);
             fileLog("[向量生成] Saving initial task state - id={}, totalCount={}", task.getId(), totalMethods);
             taskRepository.save(task);
             fileLog("[向量生成] Initial task state saved");
 
-            // 3. 描述阶段（P3 拆写 ①：描述先落库；批量分片由 UnifiedTextService 输入预算负责）
-            if (!needDesc.isEmpty()) {
+            int pageSize = Math.max(1, scanPageSize);
+
+            // 2. 描述阶段（分页扫描：每页过滤「缺描述」的，按 batchSize 分批描述落库）
+            fileLog("[向量生成] 描述阶段：分页扫描待描述方法（pageSize={}）...", pageSize);
+            int descProcessed = 0;
+            {
                 String glossary = llmDescriptionService.buildGlossarySegmentFor(projectPath);
                 int batchSz = getBatchSize();
-                int descProcessed = 0;
-                for (int offset = 0; offset < needDesc.size(); offset += batchSz) {
-                    int end = Math.min(offset + batchSz, needDesc.size());
-                    List<MethodNode> batch = needDesc.subList(offset, end);
-                    try {
-                        List<String> descriptions =
-                                llmDescriptionService.generateDescriptionsBatch(batch, glossary);
-                        if (descriptions.size() != batch.size()) {
-                            throw new RuntimeException("批量描述数量不匹配: expected=" + batch.size()
-                                    + ", actual=" + descriptions.size());
-                        }
-                        for (int i = 0; i < batch.size(); i++) {
-                            try {
-                                neo4jMethodNodeRepository.updateDescription(
-                                        batch.get(i).getNodeId(), descriptions.get(i));
-                                successCount.incrementAndGet();
-                            } catch (Exception e) {
-                                failCount.incrementAndGet();
-                                fileLog("[ERROR] 描述落库失败: nodeId=" + batch.get(i).getNodeId()
-                                        + ", error=" + e.getMessage());
+                for (int skip = 0; ; ) {
+                    List<MethodNode> page = neo4jMethodNodeRepository.findByProjectPathWithoutRelationshipsPage(
+                            projectPath, skip, pageSize);
+                    if (page.isEmpty()) break;
+                    skip += page.size();
+                    List<MethodNode> needDescPage = page.stream()
+                            .filter(m -> m.getDescription() == null || m.getDescription().isBlank())
+                            .collect(Collectors.toList());
+                    for (int offset = 0; offset < needDescPage.size(); offset += batchSz) {
+                        int end = Math.min(offset + batchSz, needDescPage.size());
+                        List<MethodNode> batch = needDescPage.subList(offset, end);
+                        try {
+                            List<String> descriptions =
+                                    llmDescriptionService.generateDescriptionsBatch(batch, glossary);
+                            if (descriptions.size() != batch.size()) {
+                                throw new RuntimeException("批量描述数量不匹配: expected=" + batch.size()
+                                        + ", actual=" + descriptions.size());
+                            }
+                            for (int i = 0; i < batch.size(); i++) {
+                                try {
+                                    neo4jMethodNodeRepository.updateDescription(
+                                            batch.get(i).getNodeId(), descriptions.get(i));
+                                    successCount.incrementAndGet();
+                                } catch (Exception e) {
+                                    failCount.incrementAndGet();
+                                    fileLog("[ERROR] 描述落库失败: nodeId=" + batch.get(i).getNodeId()
+                                            + ", error=" + e.getMessage());
+                                }
+                            }
+                        } catch (Exception e) {
+                            fileLog("[ERROR] 批量描述失败: offset=" + offset + ", size=" + batch.size()
+                                    + ", error=" + e.getMessage());
+                            // 降级：逐条处理（描述+向量一体，兼容旧路径）
+                            for (MethodNode m : batch) {
+                                try {
+                                    processMethod(m, successCount, failCount);
+                                } catch (Exception ex) {
+                                    failCount.incrementAndGet();
+                                }
                             }
                         }
-                    } catch (Exception e) {
-                        fileLog("[ERROR] 批量描述失败: offset=" + offset + ", size=" + batch.size()
-                                + ", error=" + e.getMessage());
-                        // 降级：逐条处理（描述+向量一体，兼容旧路径）
-                        for (MethodNode m : batch) {
-                            try {
-                                processMethod(m, successCount, failCount);
-                            } catch (Exception ex) {
-                                failCount.incrementAndGet();
-                            }
+                        descProcessed += batch.size();
+                        if (descProcessed % (progressUpdateInterval * 5) == 0) {
+                            updateProgress(projectPath, Math.min(descProcessed, totalMethods),
+                                    totalMethods, successCount, failCount);
                         }
+                        fileLog("[向量生成] 描述批次完成: {}/{}, 批次大小={}",
+                                descProcessed, totalMethods, batch.size());
                     }
-                    descProcessed += batch.size();
-                    if (descProcessed % (progressUpdateInterval * 5) == 0 || descProcessed >= needDesc.size()) {
-                        updateProgress(projectPath, descProcessed, totalMethods, successCount, failCount);
-                    }
-                    fileLog("[向量生成] 描述批次完成: {}/{}, 批次大小={}",
-                            descProcessed, needDesc.size(), batch.size());
+                    if (page.size() < pageSize) break;
                 }
-                fileLog("[向量生成] 方法描述阶段完成: {} 个", needDesc.size());
-            } else {
-                fileLog("[向量生成] 没有需要生成描述的方法，跳到向量阶段...");
+                fileLog("[向量生成] 方法描述阶段完成: {} 个", descProcessed);
+                if (descProcessed > 0) {
+                    updateProgress(projectPath, Math.min(descProcessed, totalMethods),
+                            totalMethods, successCount, failCount);
+                }
             }
 
-            // 4. 向量阶段（P3 拆写 ②：向量后落库；批量 embedding + 120s 超时保护）
-            if (!needEmb.isEmpty()) {
+            // 3. 向量阶段（分页扫描：每页过滤「缺向量」的，批量 embedding + 120s 超时保护）
+            fileLog("[向量生成] 向量阶段：分页扫描待向量方法（pageSize={}）...", pageSize);
+            int embProcessed = 0;
+            {
                 int embBatch = Math.max(1, embeddingBatchSize);
-                int embProcessed = 0;
-                for (int offset = 0; offset < needEmb.size(); offset += embBatch) {
-                    int end = Math.min(offset + embBatch, needEmb.size());
-                    List<MethodNode> batch = needEmb.subList(offset, end);
-                    try {
-                        List<String> descTexts = batch.stream()
-                                .map(this::descriptionText)
-                                .toList();
-                        List<String> codeTexts = batch.stream()
-                                .map(this::buildCodeText)
-                                .toList();
+                for (int skip = 0; ; ) {
+                    List<MethodNode> page = neo4jMethodNodeRepository.findByProjectPathWithoutRelationshipsPage(
+                            projectPath, skip, pageSize);
+                    if (page.isEmpty()) break;
+                    skip += page.size();
+                    List<MethodNode> needEmbPage = page.stream()
+                            .filter(m -> m.getDescriptionEmbedding() == null || m.getCodeEmbedding() == null)
+                            .collect(Collectors.toList());
+                    for (int offset = 0; offset < needEmbPage.size(); offset += embBatch) {
+                        int end = Math.min(offset + embBatch, needEmbPage.size());
+                        List<MethodNode> batch = needEmbPage.subList(offset, end);
+                        try {
+                            List<String> descTexts = batch.stream()
+                                    .map(this::descriptionText)
+                                    .toList();
+                            List<String> codeTexts = batch.stream()
+                                    .map(this::buildCodeText)
+                                    .toList();
 
-                        CompletableFuture<List<float[]>> descEmbFuture = CompletableFuture.supplyAsync(
-                                () -> embeddingService.batchGenerateEmbeddings(descTexts), executorService);
-                        CompletableFuture<List<float[]>> codeEmbFuture = CompletableFuture.supplyAsync(
-                                () -> embeddingService.batchGenerateEmbeddings(codeTexts), executorService);
+                            CompletableFuture<List<float[]>> descEmbFuture = CompletableFuture.supplyAsync(
+                                    () -> embeddingService.batchGenerateEmbeddings(descTexts), executorService);
+                            CompletableFuture<List<float[]>> codeEmbFuture = CompletableFuture.supplyAsync(
+                                    () -> embeddingService.batchGenerateEmbeddings(codeTexts), executorService);
 
-                        List<float[]> descEmbs = descEmbFuture.get(120, TimeUnit.SECONDS);
-                        List<float[]> codeEmbs = codeEmbFuture.get(120, TimeUnit.SECONDS);
+                            List<float[]> descEmbs = descEmbFuture.get(120, TimeUnit.SECONDS);
+                            List<float[]> codeEmbs = codeEmbFuture.get(120, TimeUnit.SECONDS);
 
-                        for (int i = 0; i < batch.size(); i++) {
-                            try {
-                                neo4jMethodNodeRepository.updateEmbeddings(
-                                        batch.get(i).getNodeId(),
-                                        toDoubleList(descEmbs.get(i)),
-                                        toDoubleList(codeEmbs.get(i)));
-                                successCount.incrementAndGet();
-                            } catch (Exception e) {
-                                failCount.incrementAndGet();
-                                fileLog("[ERROR] 向量落库失败: nodeId=" + batch.get(i).getNodeId()
-                                        + ", error=" + e.getMessage());
+                            for (int i = 0; i < batch.size(); i++) {
+                                try {
+                                    neo4jMethodNodeRepository.updateEmbeddings(
+                                            batch.get(i).getNodeId(),
+                                            toDoubleList(descEmbs.get(i)),
+                                            toDoubleList(codeEmbs.get(i)));
+                                    successCount.incrementAndGet();
+                                } catch (Exception e) {
+                                    failCount.incrementAndGet();
+                                    fileLog("[ERROR] 向量落库失败: nodeId=" + batch.get(i).getNodeId()
+                                            + ", error=" + e.getMessage());
+                                }
+                            }
+                        } catch (Exception e) {
+                            fileLog("[ERROR] 批量向量失败: offset=" + offset + ", size=" + batch.size()
+                                    + ", error=" + e.getMessage());
+                            // 降级：逐条向量
+                            for (MethodNode m : batch) {
+                                try {
+                                    processEmbeddingsOnly(m, successCount, failCount);
+                                } catch (Exception ex) {
+                                    failCount.incrementAndGet();
+                                }
                             }
                         }
-                    } catch (Exception e) {
-                        fileLog("[ERROR] 批量向量失败: offset=" + offset + ", size=" + batch.size()
-                                + ", error=" + e.getMessage());
-                        // 降级：逐条向量
-                        for (MethodNode m : batch) {
-                            try {
-                                processEmbeddingsOnly(m, successCount, failCount);
-                            } catch (Exception ex) {
-                                failCount.incrementAndGet();
-                            }
+                        embProcessed += batch.size();
+                        if (embProcessed % progressUpdateInterval == 0) {
+                            updateProgress(projectPath, Math.min(descProcessed + embProcessed, totalMethods),
+                                    totalMethods, successCount, failCount);
                         }
+                        fileLog("[向量生成] 向量批次完成: {}/{}, 批次大小={}",
+                                embProcessed, totalMethods, batch.size());
                     }
-                    embProcessed += batch.size();
-                    if (embProcessed % progressUpdateInterval == 0 || embProcessed >= needEmb.size()) {
-                        updateProgress(projectPath, Math.min(needDesc.size() + embProcessed, totalMethods),
-                                totalMethods, successCount, failCount);
-                    }
-                    fileLog("[向量生成] 向量批次完成: {}/{}, 批次大小={}",
-                            embProcessed, needEmb.size(), batch.size());
+                    if (page.size() < pageSize) break;
                 }
-                fileLog("[向量生成] 方法向量阶段完成: {} 个", needEmb.size());
-            } else {
-                fileLog("[向量生成] 没有需要生成向量的方法，跳转到 SQL 向量生成...");
+                fileLog("[向量生成] 方法向量阶段完成: {} 个", embProcessed);
+                if (embProcessed > 0) {
+                    updateProgress(projectPath, Math.min(descProcessed + embProcessed, totalMethods),
+                            totalMethods, successCount, failCount);
+                }
             }
 
             // 5. 生成 SQL 向量

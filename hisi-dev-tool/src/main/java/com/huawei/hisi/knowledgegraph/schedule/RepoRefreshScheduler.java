@@ -1,5 +1,7 @@
 package com.huawei.hisi.knowledgegraph.schedule;
 
+import com.huawei.hisi.knowledgegraph.model.GenerationTask;
+import com.huawei.hisi.knowledgegraph.repository.GenerationTaskRepository;
 import com.huawei.hisi.neo4j.repository.Neo4jGenerationCheckpointRepository;
 import com.huawei.hisi.knowledgegraph.service.KgGenerationQueue;
 import com.huawei.hisi.knowledgegraph.util.KnowledgeGraphCommonUtils;
@@ -37,10 +39,19 @@ public class RepoRefreshScheduler {
     private final GitPullService gitPullService;
     private final KgGenerationQueue kgGenerationQueue;
     private final Neo4jGenerationCheckpointRepository checkpointRepository;
+    private final GenerationTaskRepository generationTaskRepository;
     private final TaskScheduler taskScheduler;
 
     @Value("${repo-kg-refresh.enabled:true}")
     private boolean enabled;
+
+    /**
+     * 向量失败退避（2026-12-30 治理）：某仓最近一次 VECTOR 任务 FAILED 且在退避窗口内（分钟）时，
+     * 本轮只做结构增量、跳过向量（不再每轮把失败仓重试拖满整轮）。0 = 关闭退避（总是重试）。
+     * 默认 720 分钟（12h）：同一天内重复触发不重试，次日轮次仍会重试。
+     */
+    @Value("${repo-kg-refresh.vector-failure-backoff-minutes:720}")
+    private int vectorFailureBackoffMinutes = 720;
 
     private final AtomicBoolean running = new AtomicBoolean(false);
     private volatile RunSummary lastRun;
@@ -49,11 +60,13 @@ public class RepoRefreshScheduler {
                                 GitPullService gitPullService,
                                 KgGenerationQueue kgGenerationQueue,
                                 Neo4jGenerationCheckpointRepository checkpointRepository,
+                                GenerationTaskRepository generationTaskRepository,
                                 TaskScheduler taskScheduler) {
         this.remoteProjectRepository = remoteProjectRepository;
         this.gitPullService = gitPullService;
         this.kgGenerationQueue = kgGenerationQueue;
         this.checkpointRepository = checkpointRepository;
+        this.generationTaskRepository = generationTaskRepository;
         this.taskScheduler = taskScheduler;
     }
 
@@ -139,15 +152,18 @@ public class RepoRefreshScheduler {
             }
             pulled++;
             try {
+                // 向量失败退避：最近一次 VECTOR 任务 FAILED 且还在窗口内 → 本轮只做结构增量、跳过向量
+                boolean generateVector = !vectorInFailureBackoff(normalized);
                 // 必须走增量专用入口：enqueueBatch 内部把 incremental 写死 false（全量入口），
                 // 全量入口又显式拒绝 INCREMENTAL——上一版这里调 enqueueBatch(INCREMENTAL) 导致
                 // 53 仓任务全部 FAILED（2026-12-29 远端复核问题 1，P0）。
-                kgGenerationQueue.enqueueIncremental(path);
+                kgGenerationQueue.enqueueIncremental(path, generateVector, true);
+                String vectorNote = generateVector ? "" : "（向量上次失败，退避中仅结构刷新）";
                 if (pull.changed()) {
-                    outcomes.add(new RepoOutcome(path, "refreshed", "拉取到新提交，已入队增量刷新"));
+                    outcomes.add(new RepoOutcome(path, "refreshed", "拉取到新提交，已入队增量刷新" + vectorNote));
                 } else {
                     noChange++;
-                    outcomes.add(new RepoOutcome(path, "noChange", "远端无新提交，已入队增量刷新（预期零差异）"));
+                    outcomes.add(new RepoOutcome(path, "noChange", "远端无新提交，已入队增量刷新（预期零差异）" + vectorNote));
                 }
             } catch (Exception e) {
                 refreshFailed++;
@@ -168,5 +184,27 @@ public class RepoRefreshScheduler {
     private static String resolvePath(RemoteProject project) {
         String full = project.getFullPath();
         return (full == null || full.isBlank()) ? project.getLocalPath() : full;
+    }
+
+    /** 该仓最近一次 VECTOR 任务是否 FAILED 且仍在退避窗口内（窗口内跳过向量刷新）。 */
+    private boolean vectorInFailureBackoff(String normalizedPath) {
+        if (vectorFailureBackoffMinutes <= 0) {
+            return false;
+        }
+        try {
+            var latest = generationTaskRepository.findLatestByProjectPathAndType(normalizedPath, "VECTOR");
+            if (latest.isEmpty()) {
+                return false;
+            }
+            GenerationTask t = latest.get();
+            if (!"FAILED".equals(t.getStatus()) || t.getFinishedAt() == null) {
+                return false;
+            }
+            long ageSeconds = Instant.now().getEpochSecond() - t.getFinishedAt();
+            return ageSeconds >= 0 && ageSeconds < vectorFailureBackoffMinutes * 60L;
+        } catch (Exception e) {
+            log.debug("[RepoRefresh] 查询最近向量任务失败（按不跳过处理）: {}", e.getMessage());
+            return false;
+        }
     }
 }

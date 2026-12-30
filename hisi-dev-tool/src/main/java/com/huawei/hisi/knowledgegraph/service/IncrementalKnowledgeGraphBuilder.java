@@ -135,6 +135,8 @@ public class IncrementalKnowledgeGraphBuilder {
             throw new IllegalStateException("知识图谱生成任务正在执行中，请稍后再试（同一时刻仅允许一个项目生成）");
         }
         try {
+            // 2026-12-30 L1 内存泄漏修复：每轮建图作用域——清空跨轮静态类声明注册表，本轮内重新登记
+            kgb.crossServiceFactService.beginBuildScope();
             return doIncrementalRefresh(projectPath, refreshDescription, refreshArchitecture);
         } finally {
             kgb.generationSemaphore.release();
@@ -234,9 +236,23 @@ public class IncrementalKnowledgeGraphBuilder {
         long startTime = System.currentTimeMillis();
         int totalChangedFiles = javaFiles.size() + pythonFiles.size();
 
-        // ── Phase A: Full scan to initialize GlobalAnalysisCache ──
-        log.info("[IncRefresh] Phase A: Initializing caches");
-        initializeCaches(projectPath);
+        // ── Phase A: 全量解析一次 —— 缓存初始化 + 跨服务契约登记（合并，2026-12-30 内存治理） ──
+        // 此前是两遍全量 parse（initializeCaches + 跨服务登记），且把整个项目的 CU 留在 xsAllUnits。
+        log.info("[IncRefresh] Phase A: Initializing caches + cross-service contract registration");
+        List<Path> sourceRoots = kgb.coreService.findSourceRoots(Paths.get(projectPath));
+        kgb.globalCache.setTypeSolver(kgb.buildSolver(sourceRoots));
+        JavaParser javaParser = kgb.coreService.createJavaParser(kgb.globalCache.getTypeSolver());
+
+        // ── 跨服务事实（增量）──
+        // 契约索引必须覆盖全项目：变更文件可能调用一个没改动的 Feign/Dubbo 接口，只扫变更文件会对不上。
+        // 所以契约登记对全部 Java 文件做（只解析，不重建节点），出站调用只对变更文件做。
+        final String xsProject = projectPath;
+        java.util.function.BiFunction<String, com.github.javaparser.ast.body.MethodDeclaration, String> xsNodeIdOf =
+            (classFqn, m) -> xsProject + ":" + classFqn + "." + m.getNameAsString() + "."
+                + kgb.signatureHash(m.getSignature().toString());
+        CrossServiceFactService.Session xsSession = kgb.crossServiceFactService.begin(
+                projectPath, kgb.globalCache.getTypeSolver(), xsNodeIdOf);
+        initializeCachesAndCollectContracts(projectPath, javaParser, xsSession);
 
         // Scan MyBatis XML (full scan — XML parsing is cheap)
         MyBatisXmlScanner.Neo4jScanResult myBatisResult =
@@ -249,6 +265,24 @@ public class IncrementalKnowledgeGraphBuilder {
         List<String> allChangedFiles = new ArrayList<>();
         allChangedFiles.addAll(javaFiles);
         allChangedFiles.addAll(pythonFiles);
+
+        // 2026-12-30 R4（Phase D 范围解析）：先查「未变更文件里调用了变更文件方法」的文件——
+        // 这些边会在 B2 删除变更节点时一并消失，必须重新解析重建；必须在删除之前查（删后边就没了）。
+        // null = 查询失败，Phase D 回退全量解析（正确性优先）。
+        List<String> incomingCallerFiles = null;
+        if (!javaFiles.isEmpty()) {
+            List<String> normalizedChanged = javaFiles.stream()
+                    .map(f -> PathUtils.normalize(Paths.get(projectPath, f).toString()))
+                    .collect(Collectors.toList());
+            try {
+                incomingCallerFiles = kgb.neo4jMethodNodeRepository
+                        .findCallerFilePathsByCalleeFilePaths(projectPath, normalizedChanged);
+                log.info("[IncRefresh] Phase D scope: {} changed + {} incoming caller files",
+                        normalizedChanged.size(), incomingCallerFiles.size());
+            } catch (Exception e) {
+                log.warn("[IncRefresh] 反向引用查询失败（Phase D 回退全量解析）: {}", e.getMessage());
+            }
+        }
 
         // Step B1: Delete entry points FIRST — their delete Cypher uses
         // EXISTS { MATCH (m:Method {nodeId: entry.methodNodeId}) } which
@@ -266,42 +300,12 @@ public class IncrementalKnowledgeGraphBuilder {
         // Delete dispatch-typed CALLS edges (will be rebuilt in Phase E)
         kgb.neo4jMethodNodeRepository.deleteDispatchCallsByProject(projectPath);
 
-        // Build TypeSolver
-        List<Path> sourceRoots = kgb.coreService.findSourceRoots(Paths.get(projectPath));
-        kgb.globalCache.setTypeSolver(kgb.buildSolver(sourceRoots));
-        JavaParser javaParser = kgb.coreService.createJavaParser(kgb.globalCache.getTypeSolver());
-
         // ── Phase C: Rebuild method nodes + entry points (changed files only) ──
         log.info("[IncRefresh] Phase C: Rebuilding nodes + entry points");
 
         List<MethodNode> allRebuiltNodes = new ArrayList<>();
         Set<String> rebuiltNodeIds = new HashSet<>();
         List<EntryPointNode> allEntryPoints = new ArrayList<>();
-
-        // ── 跨服务事实（增量）──
-        // 契约索引必须覆盖全项目：变更文件可能调用一个没改动的 Feign/Dubbo 接口，只扫变更文件会对不上。
-        // 所以契约登记对全部 Java 文件做（只解析，不重建节点），出站调用只对变更文件做。
-        final String xsProject = projectPath;
-        java.util.function.BiFunction<String, com.github.javaparser.ast.body.MethodDeclaration, String> xsNodeIdOf =
-            (classFqn, m) -> xsProject + ":" + classFqn + "." + m.getNameAsString() + "."
-                + kgb.signatureHash(m.getSignature().toString());
-        CrossServiceFactService.Session xsSession = kgb.crossServiceFactService.begin(
-                projectPath, kgb.globalCache.getTypeSolver(), xsNodeIdOf);
-        List<CompilationUnit> xsAllUnits = new ArrayList<>();
-        try {
-            for (File javaFile : kgb.coreService.findJavaFiles(projectPath, null)) {
-                CompilationUnit cu = kgb.coreService.parseFile(javaFile, javaParser);
-                if (cu == null) continue;
-                String fp = PathUtils.normalize(javaFile.getAbsolutePath());
-                kgb.crossServiceFactService.collect(xsSession, cu, fp);
-                xsAllUnits.add(cu);
-            }
-            for (int i = 0; i < xsAllUnits.size(); i++) {
-                kgb.crossServiceFactService.collectInherited(xsSession, xsAllUnits.get(i), "inherited");
-            }
-        } catch (Exception e) {
-            log.warn("[IncRefresh] 跨服务契约登记失败（不影响增量构建）: {}", e.getMessage());
-        }
 
         // Pre-load ALL existing nodeId mappings (needed for Phase D cross-file resolution)
         Map<String, String> methodSignatureToNodeId = new HashMap<>();
@@ -409,21 +413,43 @@ public class IncrementalKnowledgeGraphBuilder {
             }
         }
 
-        // ── Phase D: Call relations (full scan, filter to rebuiltNodeIds) ──
+        // ── Phase D: Call relations（2026-12-30 R4：只解析「变更文件 + 反向引用变更文件方法的未变更文件」）──
+        // 此前是整项目重新 parse（与变更范围无关）：零变更的仓也要全量解析，是每晚 53 仓风暴的来源之一。
         log.info("[IncRefresh] Phase D: Rebuilding call relations");
         List<Map<String, Object>> allCallRelations = new ArrayList<>();
 
         // Java call relations
         if (!javaFiles.isEmpty()) {
-            List<File> allJavaFiles = kgb.coreService.findJavaFiles(
-                    projectPath, Collections.emptyList());
-            for (File javaFile : allJavaFiles) {
+            Set<String> parseFilePaths = new LinkedHashSet<>();
+            for (String f : javaFiles) {
+                Path fp = Paths.get(projectPath, f);
+                if (Files.exists(fp)) {
+                    parseFilePaths.add(PathUtils.normalize(fp.toString()));
+                }
+            }
+            if (incomingCallerFiles != null) {
+                parseFilePaths.addAll(incomingCallerFiles);
+            } else {
+                // 反向引用查询失败：回退全量解析（正确性优先）
+                for (File javaFile : kgb.coreService.findJavaFiles(projectPath, Collections.emptyList())) {
+                    parseFilePaths.add(PathUtils.normalize(javaFile.getAbsolutePath()));
+                }
+            }
+            int parsed = 0;
+            for (String filePath : parseFilePaths) {
+                File javaFile = new File(filePath);
+                if (!javaFile.isFile()) continue;
                 CompilationUnit cu = kgb.coreService.parseFile(javaFile, javaParser);
                 if (cu == null) continue;
+                parsed++;
                 allCallRelations.addAll(kgb.scanCallRelationsWithCoreService(
                         cu, projectPath, methodSignatureToNodeId,
                         methodFullKeyToNodeId, javaParser));
             }
+            log.info("[IncRefresh] Phase D parsed {} files ({} changed + {} incoming callers{})",
+                    parsed, javaFiles.size(),
+                    incomingCallerFiles == null ? "?" : incomingCallerFiles.size(),
+                    incomingCallerFiles == null ? "，反向引用查询失败回退全量" : "");
         }
 
         // Python call relations
@@ -551,48 +577,43 @@ public class IncrementalKnowledgeGraphBuilder {
         }
 
         // F3. DataModel + USES_MODEL
+        // 2026-12-30 内存治理：此前 dmClassNames 与 USES_MODEL 各对全项目文件重新 parse 一次（共 2 遍全量解析）。
+        // 现在：dmClassNames 从 Neo4j 已有 DataModel 节点取（+ 变更文件新扫的）；USES_MODEL 的过滤条件是
+        // caller ∈ rebuiltNodeIds——只可能在变更文件里，所以只扫变更文件（复用本阶段已解析的 CU）。
         if (!javaFiles.isEmpty()) {
             List<DataModelNode> dataModels = new ArrayList<>();
+            List<CompilationUnit> changedUnits = new ArrayList<>();
             for (String file : javaFiles) {
                 Path fp = Paths.get(projectPath, file);
                 if (!Files.exists(fp)) continue;
                 CompilationUnit cu = kgb.coreService.parseFile(fp.toFile(), javaParser);
                 if (cu == null) continue;
+                changedUnits.add(cu);
                 dataModels.addAll(kgb.javaDataModelScanner.scanDataModels(
                         cu, PathUtils.normalize(fp.toString()), projectPath));
             }
 
-            // Build complete dmClassNames from ALL DataModel nodes in Neo4j
-            // (changed + unchanged). This ensures cross-file USES_MODEL edges
-            // from changed-file methods to unchanged DataModel classes are created.
-            List<File> allJavaFiles = kgb.coreService.findJavaFiles(
-                    projectPath, Collections.emptyList());
-            // Scan ALL files for DataModel class names (className extraction only — cheap)
+            // 完整的 DataModel 类名集合：Neo4j 里已有的（未变更文件的 DataModel）+ 变更文件新扫的。
+            // 这样变更文件方法指向未变更 DataModel 类的 USES_MODEL 边也能建出来。
             Set<String> dmClassNames = new HashSet<>();
+            try {
+                for (DataModelNode dm : kgb.neo4jDataModelNodeRepository.findByProjectPath(projectPath)) {
+                    if (dm.getClassName() != null) dmClassNames.add(dm.getClassName());
+                }
+            } catch (Exception e) {
+                log.warn("[IncRefresh] 读取已有 DataModel 类名失败（仅用变更文件类名）: {}", e.getMessage());
+            }
             for (DataModelNode dm : dataModels) {
                 dmClassNames.add(dm.getClassName());
-            }
-            // Also include unchanged DataModel class names from full scan
-            for (File javaFile : allJavaFiles) {
-                CompilationUnit cu = kgb.coreService.parseFile(javaFile, javaParser);
-                if (cu == null) continue;
-                for (DataModelNode dm : kgb.javaDataModelScanner.scanDataModels(
-                        cu, PathUtils.normalize(javaFile.getAbsolutePath()), projectPath)) {
-                    dmClassNames.add(dm.getClassName());
-                }
             }
 
             if (!dataModels.isEmpty()) {
                 kgb.neo4jDataModelNodeRepository.saveAll(dataModels);
             }
 
-            // USES_MODEL: full scan of ALL files, using complete dmClassNames.
-            // Filter: only save relations where the caller methodNodeId is in rebuiltNodeIds
-            // (unchanged-caller edges already survived Phase B).
+            // USES_MODEL: 只扫变更文件（caller ∈ rebuiltNodeIds 只可能在变更文件里；未变更调用方的边 Phase B 后仍在）
             List<Map<String, Object>> usesRelations = new ArrayList<>();
-            for (File javaFile : allJavaFiles) {
-                CompilationUnit cu = kgb.coreService.parseFile(javaFile, javaParser);
-                if (cu == null) continue;
+            for (CompilationUnit cu : changedUnits) {
                 List<Map<String, Object>> fileRelations =
                         kgb.javaDataModelScanner.scanUsesModelRelations(
                                 cu, projectPath, dmClassNames, methodSignatureToNodeId);
@@ -845,32 +866,60 @@ public class IncrementalKnowledgeGraphBuilder {
     // ==================== Helpers ====================
 
     /**
-     * Full scan to initialize GlobalAnalysisCache (implementationMap, extendMap, typeSolver,
-     * bridge endpoints).
+     * Phase A（2026-12-30 合并全量解析）：一次全量 parse 同时做——
+     * <ol>
+     *   <li>GlobalAnalysisCache 初始化（implementationMap / extendMap）；</li>
+     *   <li>跨服务契约登记（全部 Java 文件；只解析，不重建节点）；</li>
+     *   <li>继承收尾：只保留「有父类型（implements/extends）的类」的编译单元，其余 CU 即用即弃——
+     *       此前把整个项目的 CU 留在 xsAllUnits（全项目 AST 驻留 = 单仓内存峰值大头）；</li>
+     *   <li>桥接端点扫描（Feign/MQ/HTTP/Proxy）。</li>
+     * </ol>
      */
-    private void initializeCaches(String projectPath) {
+    private void initializeCachesAndCollectContracts(String projectPath, JavaParser javaParser,
+                                                     CrossServiceFactService.Session xsSession) {
         kgb.globalCache.clearAll();
-
-        List<Path> sourceRoots = kgb.coreService.findSourceRoots(Paths.get(projectPath));
-        kgb.globalCache.setTypeSolver(kgb.buildSolver(sourceRoots));
-        JavaParser javaParser = kgb.coreService.createJavaParser(kgb.globalCache.getTypeSolver());
 
         List<File> allJavaFiles = kgb.coreService.findJavaFiles(projectPath, Collections.emptyList());
         log.info("[IncRefresh] Cache init: {} Java files", allJavaFiles.size());
 
+        List<CompilationUnit> inheritedUnits = new ArrayList<>();
         for (File javaFile : allJavaFiles) {
             CompilationUnit cu = kgb.coreService.parseFile(javaFile, javaParser);
             if (cu == null) continue;
             kgb.coreService.buildImplementationMap(cu);
+            try {
+                kgb.crossServiceFactService.collect(xsSession, cu, PathUtils.normalize(javaFile.getAbsolutePath()));
+            } catch (Exception e) {
+                log.warn("[IncRefresh] 跨服务契约登记失败（不影响增量构建）: {}", e.getMessage());
+            }
+            if (hasInheritingClass(cu)) {
+                inheritedUnits.add(cu);
+            }
+        }
+        // 继承收尾：全部文件 collect 完之后一次（父接口可能来自后面的文件）
+        try {
+            kgb.crossServiceFactService.finishCollect(xsSession, inheritedUnits);
+        } catch (Exception e) {
+            log.warn("[IncRefresh] 跨服务继承契约收尾失败（不影响增量构建）: {}", e.getMessage());
         }
 
         List<Path> allFilePaths = allJavaFiles.stream()
                 .map(File::toPath).collect(Collectors.toList());
         kgb.scanBridgeEndpointsPublic(allFilePaths, projectPath);
 
-        log.info("[IncRefresh] Cache init complete: implMap={}, extendMap={}",
+        log.info("[IncRefresh] Cache init complete: implMap={}, extendMap={}, inheritedUnits={}",
                 kgb.globalCache.getImplementationMap().size(),
-                kgb.globalCache.getExtendMap().size());
+                kgb.globalCache.getExtendMap().size(), inheritedUnits.size());
+    }
+
+    /** 编译单元里是否有「非接口类 implements/extends 了父类型」——只有这类文件可能需要补继承来的 HTTP 入口。 */
+    private static boolean hasInheritingClass(CompilationUnit cu) {
+        for (ClassOrInterfaceDeclaration c : cu.findAll(ClassOrInterfaceDeclaration.class)) {
+            if (!c.isInterface() && (!c.getImplementedTypes().isEmpty() || !c.getExtendedTypes().isEmpty())) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**

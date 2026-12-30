@@ -270,6 +270,8 @@ public class KnowledgeGraphBuilder {
             throw new IllegalStateException("知识图谱生成任务正在执行中，请稍后再试（同一时刻仅允许一个项目生成）");
         }
         try {
+            // 2026-12-30 L1 内存泄漏修复：每轮建图作用域——清空跨轮静态类声明注册表，本轮内重新登记
+            crossServiceFactService.beginBuildScope();
             return doBuildKnowledgeGraph(projectPath, excludePaths, generateVector, buildMode);
         } finally {
             generationSemaphore.release();

@@ -1868,23 +1868,30 @@ const handleCancelQueuedKg = async (row: GitRepositoryInfo) => {
   }
 }
 
-// 图谱刷新 — 远端项目
+// 图谱刷新 — 远端项目（2026-12-30 统一触发入口：入队增量刷新，进度靠任务轮询）
 const handleRefreshProjectRemote = async (row: RemoteProject) => {
   try {
-    const res = await knowledgeGraphApi.refresh(row.localPath)
-    if (res.changedFiles === 0) {
-      ElMessage.info('无变更，图谱已是最新')
-    } else {
-      ElMessage.success(`刷新完成：${res.changedFiles} 个文件变更`)
+    const res = await knowledgeGraphApi.incrementalGenerate(row.localPath)
+    if (res?.success) {
+      const normalized = normalizePath(row.localPath)
+      if (res.task) {
+        knowledgeGraphTaskStatusMap.value = { ...knowledgeGraphTaskStatusMap.value, [normalized]: res.task }
+      }
+      ElMessage.success('已入队增量刷新，排队中...')
+      startKgPolling()
       await loadRemoteProjectTaskStatuses()
+    } else {
+      ElMessage.info('无变更，图谱已是最新')
     }
   } catch (e: unknown) {
-    if ((e as { response?: { status?: number } })?.response?.status === 412) {
-      ElMessage.warning('工作区不干净，请先提交所有改动')
-    } else if ((e as { response?: { status?: number } })?.response?.status === 409) {
-      ElMessage.warning('无检查点记录，请先全量生成图谱')
+    const status = (e as { response?: { status?: number } })?.response?.status
+    const msg = (e as { response?: { data?: { error?: string; message?: string } } })?.response?.data
+    if (status === 409) {
+      ElMessage.warning(msg?.error || msg?.message || '该项目已有刷新任务在队列中或正在执行')
+    } else if (status === 400) {
+      ElMessage.warning(msg?.error || msg?.message || '项目路径无效')
     } else {
-      ElMessage.error('图谱刷新失败')
+      ElMessage.error('图谱刷新入队失败')
     }
   }
 }
@@ -2374,21 +2381,27 @@ const doBatchGenerateKG = async () => {
 
 async function handleRefreshProject(project: { path: string }) {
   try {
-    const res = await knowledgeGraphApi.refresh(project.path)
-    if (res.changedFiles === 0) {
-      ElMessage.info('无变更，图谱已是最新')
-    } else {
-      ElMessage.success(`刷新完成：${res.changedFiles} 个文件变更，${res.deletedNodes} 个节点删除，${res.rebuiltNodes} 个节点重建`)
-      // 刷新后重新加载图谱状态
+    const res = await knowledgeGraphApi.incrementalGenerate(project.path)
+    if (res?.success) {
+      const normalized = normalizePath(project.path)
+      if (res.task) {
+        knowledgeGraphTaskStatusMap.value = { ...knowledgeGraphTaskStatusMap.value, [normalized]: res.task }
+      }
+      ElMessage.success('已入队增量刷新，排队中...')
+      startKgPolling()
       await loadAllKnowledgeGraphStatuses()
+    } else {
+      ElMessage.info('无变更，图谱已是最新')
     }
   } catch (e: unknown) {
-    if ((e as { response?: { status?: number } })?.response?.status === 412) {
-      ElMessage.warning('工作区不干净，请先提交所有改动')
-    } else if ((e as { response?: { status?: number } })?.response?.status === 409) {
-      ElMessage.warning('无检查点记录，请先全量生成图谱')
+    const status = (e as { response?: { status?: number } })?.response?.status
+    const msg = (e as { response?: { data?: { error?: string; message?: string } } })?.response?.data
+    if (status === 409) {
+      ElMessage.warning(msg?.error || msg?.message || '该项目已有刷新任务在队列中或正在执行')
+    } else if (status === 400) {
+      ElMessage.warning(msg?.error || msg?.message || '项目路径无效')
     } else {
-      ElMessage.error('图谱刷新失败')
+      ElMessage.error('图谱刷新入队失败')
     }
   }
 }

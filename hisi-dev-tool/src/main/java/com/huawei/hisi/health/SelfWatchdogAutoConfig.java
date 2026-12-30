@@ -94,7 +94,14 @@ public class SelfWatchdogAutoConfig {
         return 0;
     }
 
-    /** 真实 HTTP 探测：GET 健康端点，200 才算活着；连接/读超时、连接拒绝、非 200 一律失败。 */
+    /**
+     * 真实 HTTP 探测：GET 健康端点。
+     *
+     * <p>2026-12-30 修正（真机误杀事故）：「活着」的判据是<b>收到 HTTP 响应</b>（连接 + 读响应都在时限内完成），
+     * 而不是 200——看门狗防的是 Poller 僵尸（连接通但永不回包 → 读超时/异常失败）。
+     * {@code /actuator/health} 在依赖（Neo4j 等）DOWN 时会回 503，那是依赖健康度而不是 HTTP 服务死亡；
+     * 此前按 200 判定，Neo4j 认证失败时健康检查连回 503，3 次后看门狗把健康的演示后端自己 System.exit 了。</p>
+     */
     private static SelfWatchdog.Probe httpProbe(String url, int timeoutMs) {
         HttpClient client = HttpClient.newBuilder()
                 .connectTimeout(Duration.ofMillis(timeoutMs))
@@ -106,11 +113,16 @@ public class SelfWatchdogAutoConfig {
                         .GET()
                         .build();
                 HttpResponse<Void> response = client.send(request, HttpResponse.BodyHandlers.discarding());
-                return response.statusCode() == 200;
+                return isAliveStatus(response.statusCode());
             } catch (Exception e) {
                 return false;
             }
         };
+    }
+
+    /** 收到任何 HTTP 响应（含 503 依赖 DOWN 的健康报告）都算 HTTP 层活着；超时/连接异常才是失败。 */
+    static boolean isAliveStatus(int statusCode) {
+        return statusCode > 0;
     }
 
     @EventListener(ApplicationReadyEvent.class)

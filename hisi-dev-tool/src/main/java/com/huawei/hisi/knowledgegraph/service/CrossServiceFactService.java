@@ -77,6 +77,15 @@ public class CrossServiceFactService {
     }
 
     /**
+     * 每轮建图（全量/增量）开始、拿到 generationSemaphore 之后调用：清空跨轮静态类声明注册表
+     * 与扫描器临时缓存（2026-12-30 L1 内存泄漏修复——此前只增不减，跨轮累积全项目 AST）。
+     */
+    public void beginBuildScope() {
+        RpcContractScanner.ContractIndex.clearGlobal();
+        contractScanner.clearPerBuildCaches();
+    }
+
+    /**
      * 本项目没有的类在别的项目里的源文件：优先查图谱里 `:Class` 节点的 filePath（纯常量类没有方法，只有 `:Class` 节点），
      * 找不到再回退查 `:Method` 节点的 filePath（兼容未建 `:Class` 的历史图谱）。
      * 图谱是持久的，所以后端重启后只重建实现方或消费方，也还能找到共享 API / 常量仓库里的源文件。
@@ -142,6 +151,30 @@ public class CrossServiceFactService {
                     cu, session.projectPath, filePath, session.nodeIdOf, session.index));
         } catch (Exception e) {
             log.warn("[XService] 继承 HTTP 入口补全失败 {}: {}", filePath, e.getMessage());
+        }
+    }
+
+    /**
+     * 阶段一收尾（2026-12-30 合并全量解析）：Feign 继承契约解析一次 + 只对「含父类型的类」的编译单元
+     * 补继承 HTTP 入口。取代此前对全部文件各调一次 {@link #collectInherited} 的写法——那要求把整个项目
+     * 的编译单元全部留在内存里（xsAllUnits），是单仓内存峰值的大头之一。
+     */
+    public void finishCollect(Session session, List<CompilationUnit> inheritedUnits) {
+        try {
+            contractScanner.collectInheritedFeignContracts(null, session.projectPath, "inherited", session.index);
+        } catch (Exception e) {
+            log.warn("[XService] 继承契约登记失败: {}", e.getMessage());
+        }
+        if (inheritedUnits == null) {
+            return;
+        }
+        for (CompilationUnit cu : inheritedUnits) {
+            try {
+                session.inheritedEntries.addAll(contractScanner.inheritedHttpEntries(
+                        cu, session.projectPath, "inherited", session.nodeIdOf, session.index));
+            } catch (Exception e) {
+                log.warn("[XService] 继承 HTTP 入口补全失败: {}", e.getMessage());
+            }
         }
     }
 

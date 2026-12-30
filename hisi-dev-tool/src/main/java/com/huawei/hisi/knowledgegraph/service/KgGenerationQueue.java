@@ -74,6 +74,9 @@ public class KgGenerationQueue {
     /** 「大仓」判定：上次 KG 建图耗时超过这个分钟数。 */
     @org.springframework.beans.factory.annotation.Value("${hisi.kg.queue.heavy-duration-minutes:30}")
     private int heavyDurationMinutes = 30;
+    /** 队列深度上限（2026-12-30 治理）：排队数达到上限后拒绝新入队，防止反复触发把队列堆到几小时。 */
+    @org.springframework.beans.factory.annotation.Value("${hisi.kg.queue.max-size:200}")
+    int maxQueueSize = 200;
 
     private final LinkedBlockingQueue<QueueItem> queue = new LinkedBlockingQueue<>();
     /** 2026-12-29 统一线程池管理：消费者线程由 Spring 托管池（AsyncConfig#kgQueueExecutor）承载。 */
@@ -192,6 +195,15 @@ public class KgGenerationQueue {
         // 前置校验
         validateProjectPath(projectPath);
 
+        // 2026-12-30 治理：buildMode=INCREMENTAL 必须走增量入口（此前 enqueue/enqueueBatch 把 incremental
+        // 写死 false → 全量入口显式拒绝 INCREMENTAL → 任务全 FAILED：/tasks/generate?buildMode=incremental 也中招）
+        boolean incrementalMode = incremental || buildMode == BuildMode.INCREMENTAL;
+
+        // 队列深度上限：反复触发（手动 + 定时）不再无限堆积
+        if (queue.size() >= maxQueueSize) {
+            throw new IllegalStateException("KG 队列已满（" + maxQueueSize + " 个任务在排队），请稍后再试");
+        }
+
         // 检查是否已在队列中或正在执行
         if (projectPath.equals(currentProcessing.get())) {
             throw new IllegalStateException("该项目正在生成中: " + projectPath);
@@ -217,9 +229,9 @@ public class KgGenerationQueue {
                 .build();
         genTask = taskRepository.insert(genTask);
 
-        queue.offer(new QueueItem(projectPath, excludePaths, genTask.getId(), incremental, generateVector, generateArchitecture, buildMode, linkScope));
-        log.info("[KG Queue] Enqueued: projectPath={}, taskId={}, queueSize={}",
-                projectPath, genTask.getId(), queue.size());
+        queue.offer(new QueueItem(projectPath, excludePaths, genTask.getId(), incrementalMode, generateVector, generateArchitecture, buildMode, linkScope));
+        log.info("[KG Queue] Enqueued: projectPath={}, taskId={}, queueSize={}, incremental={}",
+                projectPath, genTask.getId(), queue.size(), incrementalMode);
 
         KnowledgeGraphTask task = toKnowledgeGraphTask(genTask);
         task.setQueuePosition(positionAfterEnqueue(genTask.getId()));
@@ -232,7 +244,20 @@ public class KgGenerationQueue {
      * @return 创建的 KG 任务（PENDING 状态）
      */
     public KnowledgeGraphTask enqueueIncremental(String rawProjectPath) {
-        return enqueueInternal(rawProjectPath, null, true, true, BuildMode.INCREMENTAL, true, null);
+        return enqueueIncremental(rawProjectPath, true, true);
+    }
+
+    /**
+     * 增量刷新入队 + 可选后处理（2026-12-30：统一触发入口——/incremental、kg_schedule 调度、仓库刷新调度器
+     * 全部经此入队，不再有绕过队列的同步直调路径）。
+     *
+     * @param generateVector      是否在结构增量后刷新语义&向量
+     * @param generateArchitecture 是否做架构现状聚合（由队列在向量完成后串行执行）
+     */
+    public KnowledgeGraphTask enqueueIncremental(String rawProjectPath, boolean generateVector,
+                                                 boolean generateArchitecture) {
+        return enqueueInternal(rawProjectPath, null, generateVector, generateArchitecture,
+                BuildMode.INCREMENTAL, true, null);
     }
 
     /**
@@ -465,7 +490,11 @@ public class KgGenerationQueue {
                     .findLatestByProjectPathAndType(item.projectPath(), VECTOR_TASK_TYPE)
                     .map(GenerationTask::getId)
                     .orElse(0L);
-            refreshResult = incrementalBuilder.incrementalRefresh(item.projectPath());
+            // 2026-12-30：增量分支不再在 incrementalRefresh 内跑 FULL 聚合（那是「向量完成后由队列统一执行」的
+            // 增量聚合的重复：FULL 全图重归域 + 向量未完成就聚合，顺序也不对）。只传 generateVector，
+            // 聚合由本方法下面的 INCREMENTAL 聚合段在 waitForVectorCompletion 之后串行执行。
+            refreshResult = incrementalBuilder.incrementalRefresh(item.projectPath(),
+                    item.generateVector(), false);
             if (refreshResult.success()) {
                 // R6（2026-12-29 远端事故）：区分「无变更文件」与「有变更但实际零差异」——
                 // 后者真实跑过一遍 rebuild，调度器不能拿「秒级 no changes」蒙混

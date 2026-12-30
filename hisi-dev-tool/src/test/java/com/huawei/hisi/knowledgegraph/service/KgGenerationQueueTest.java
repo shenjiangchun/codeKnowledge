@@ -35,6 +35,8 @@ import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * B2 回归：KG 生成队列的启动恢复。
@@ -273,7 +275,7 @@ class KgGenerationQueueTest {
         });
         when(taskRepository.findLatestByProjectPathAndType(anyString(), eq("KG"))).thenReturn(Optional.empty());
         when(taskRepository.findLatestByProjectPathAndType(anyString(), eq("VECTOR"))).thenReturn(Optional.empty());
-        when(incrementalBuilder.incrementalRefresh(eq(proj))).thenReturn(
+        when(incrementalBuilder.incrementalRefresh(eq(proj), eq(true), eq(false))).thenReturn(
                 new IncrementalKnowledgeGraphBuilder.RefreshResult(proj, "c0", "c1", 0, 0, 0, 0, 0, 0,
                         true, java.util.List.of(), java.util.List.of()));
 
@@ -281,7 +283,7 @@ class KgGenerationQueueTest {
         queue.enqueueIncremental(proj);
 
         // 走了增量入口，而不是全量入口
-        verify(incrementalBuilder, timeout(5000)).incrementalRefresh(eq(proj));
+        verify(incrementalBuilder, timeout(5000)).incrementalRefresh(eq(proj), eq(true), eq(false));
         verify(knowledgeGraphBuilder, never()).buildKnowledgeGraph(anyString(), any(), anyBoolean(), any());
         // 任务最终 COMPLETED（无变更 → 零差异完成）
         // 增量分支 builtProgress/builtTotal 保持 0：updateCompleted(id, 0, 0, 0, 0)
@@ -329,4 +331,56 @@ class KgGenerationQueueTest {
         return GenerationTask.builder().id(id).taskType("VECTOR")
                 .projectPath(projectPath).status(status).build();
     }
+
+    /**
+     * 2026-12-30 治理：/tasks/generate?buildMode=incremental（enqueue 传 BuildMode.INCREMENTAL）必须
+     * 走增量入口——此前 enqueue/enqueueBatch 把 incremental 写死 false，全量入口又显式拒绝 INCREMENTAL，
+     * 任务必然 FAILED。这里锁住 buildMode=INCREMENTAL 的路由。
+     */
+    @Test
+    void enqueueWithIncrementalBuildModeRoutesToIncrementalBuilder(@TempDir Path tempDir) throws Exception {
+        String proj = KnowledgeGraphCommonUtils.normalizePath(java.nio.file.Files.createDirectories(tempDir.resolve("proj")).toString());
+        java.util.concurrent.atomic.AtomicLong ids = new java.util.concurrent.atomic.AtomicLong();
+        when(taskRepository.insert(any(GenerationTask.class))).thenAnswer(inv -> {
+            GenerationTask t = inv.getArgument(0);
+            return GenerationTask.builder().id(ids.incrementAndGet())
+                    .taskType("KG").projectPath(t.getProjectPath()).status("PENDING").build();
+        });
+        when(taskRepository.findLatestByProjectPathAndType(anyString(), eq("KG"))).thenReturn(Optional.empty());
+        when(taskRepository.findLatestByProjectPathAndType(anyString(), eq("VECTOR"))).thenReturn(Optional.empty());
+        when(incrementalBuilder.incrementalRefresh(eq(proj), eq(true), eq(false))).thenReturn(
+                new IncrementalKnowledgeGraphBuilder.RefreshResult(proj, "c0", "c1", 0, 0, 0, 0, 0, 0,
+                        true, java.util.List.of(), java.util.List.of()));
+
+        queue.init();
+        queue.enqueue(proj, null, true, true, BuildMode.INCREMENTAL);
+
+        verify(incrementalBuilder, timeout(5000)).incrementalRefresh(eq(proj), eq(true), eq(false));
+        verify(knowledgeGraphBuilder, never()).buildKnowledgeGraph(anyString(), any(), anyBoolean(), any());
+    }
+
+    /**
+     * 2026-12-30 治理：队列深度上限——反复触发不再无限堆积（达到 hisi.kg.queue.max-size 拒绝入队）。
+     */
+    @Test
+    void queueDepthLimitRejectsOverflow(@TempDir Path tempDir) throws Exception {
+        String a = KnowledgeGraphCommonUtils.normalizePath(java.nio.file.Files.createDirectories(tempDir.resolve("a")).toString());
+        String b = KnowledgeGraphCommonUtils.normalizePath(java.nio.file.Files.createDirectories(tempDir.resolve("b")).toString());
+        java.util.concurrent.atomic.AtomicLong ids = new java.util.concurrent.atomic.AtomicLong();
+        when(taskRepository.insert(any(GenerationTask.class))).thenAnswer(inv -> {
+            GenerationTask t = inv.getArgument(0);
+            return GenerationTask.builder().id(ids.incrementAndGet())
+                    .taskType("KG").projectPath(t.getProjectPath()).status("PENDING").build();
+        });
+        when(taskRepository.findLatestByProjectPathAndType(anyString(), eq("KG"))).thenReturn(Optional.empty());
+
+        queue.maxQueueSize = 1;
+        // 不调 queue.init()：消费线程不启动，队列保持堆积
+        queue.enqueue(a, null, false, false, BuildMode.REUSE);
+        IllegalStateException ex = assertThrows(IllegalStateException.class,
+                () -> queue.enqueue(b, null, false, false, BuildMode.REUSE));
+        assertTrue(ex.getMessage().contains("KG 队列已满"), "应提示队列已满: " + ex.getMessage());
+    }
 }
+
+

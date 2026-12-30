@@ -1,13 +1,13 @@
 package com.huawei.hisi.scheduler.service;
 
 import com.huawei.hisi.knowledgegraph.service.BuildMode;
-import com.huawei.hisi.knowledgegraph.service.IncrementalKnowledgeGraphBuilder;
+import com.huawei.hisi.knowledgegraph.service.KgGenerationQueue;
 import com.huawei.hisi.scheduler.model.KgSchedule;
 import com.huawei.hisi.scheduler.repository.KgScheduleRepository;
 import com.huawei.hisi.service.KnowledgeGraphTaskService;
 import jakarta.annotation.PostConstruct;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
+import org.springframework.scheduling.TaskScheduler;
 import org.springframework.scheduling.support.CronTrigger;
 import org.springframework.stereotype.Service;
 
@@ -25,21 +25,20 @@ import java.util.concurrent.TimeUnit;
 public class KgSchedulerService {
 
     private final KgScheduleRepository repository;
-    private final ThreadPoolTaskScheduler taskScheduler;
+    /** 2026-12-30 统一线程池管理：不再自建 ThreadPoolTaskScheduler，用容器托管的 hisiTaskScheduler。 */
+    private final TaskScheduler taskScheduler;
     private final KnowledgeGraphTaskService knowledgeGraphTaskService;
-    private final IncrementalKnowledgeGraphBuilder incrementalBuilder;
+    private final KgGenerationQueue kgGenerationQueue;
     private final Map<Long, ScheduledFuture<?>> activeTasks = new ConcurrentHashMap<>();
 
     public KgSchedulerService(KgScheduleRepository repository,
                               KnowledgeGraphTaskService knowledgeGraphTaskService,
-                              IncrementalKnowledgeGraphBuilder incrementalBuilder) {
+                              KgGenerationQueue kgGenerationQueue,
+                              TaskScheduler taskScheduler) {
         this.repository = repository;
         this.knowledgeGraphTaskService = knowledgeGraphTaskService;
-        this.incrementalBuilder = incrementalBuilder;
-        this.taskScheduler = new ThreadPoolTaskScheduler();
-        this.taskScheduler.setPoolSize(2);
-        this.taskScheduler.setThreadNamePrefix("kg-scheduler-");
-        this.taskScheduler.initialize();
+        this.kgGenerationQueue = kgGenerationQueue;
+        this.taskScheduler = taskScheduler;
     }
 
     @PostConstruct
@@ -86,7 +85,9 @@ public class KgSchedulerService {
             }
             BuildMode buildMode = BuildMode.fromString(schedule.getBuildMode());
             if (BuildMode.INCREMENTAL.equals(buildMode)) {
-                incrementalBuilder.incrementalRefresh(schedule.getProjectPath(),
+                // 2026-12-30 统一触发入口：kg_schedule 的增量任务也走 KG 队列（与全量共享严格串行队列），
+                // 不再在调度线程里直调 incrementalRefresh（那会绕过队列与队列消费者抢 generationSemaphore）
+                kgGenerationQueue.enqueueIncremental(schedule.getProjectPath(),
                         schedule.isRefreshDescription(), schedule.isRefreshArchitecture());
             } else {
                 // REUSE / WIPE：走全量生成，refreshDescription→generateVector，refreshArchitecture→generateArchitecture

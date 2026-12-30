@@ -21,12 +21,10 @@ import com.huawei.hisi.knowledgegraph.model.EntryPointType;
 import com.huawei.hisi.knowledgegraph.model.GitStatus;
 import com.huawei.hisi.knowledgegraph.model.GraphEdge;
 import com.huawei.hisi.knowledgegraph.model.GraphNode;
-import com.huawei.hisi.knowledgegraph.model.IncrementalUpdateResult;
 import com.huawei.hisi.knowledgegraph.model.GenerationTask;
 import com.huawei.hisi.knowledgegraph.repository.GenerationTaskRepository;
 import com.huawei.hisi.knowledgegraph.scanner.MyBatisXmlScanner;
 import com.huawei.hisi.knowledgegraph.service.GitStatusService;
-import com.huawei.hisi.knowledgegraph.service.IncrementalUpdateService;
 import com.huawei.hisi.knowledgegraph.service.ArchitectureAnalysisService;
 import com.huawei.hisi.knowledgegraph.service.DtoSchemaResolver;
 import com.huawei.hisi.knowledgegraph.service.KgGenerationQueue;
@@ -105,7 +103,6 @@ public class KnowledgeGraphController implements KnowledgeGraphQueries {
     private final Neo4jDataModelNodeRepository neo4jDataModelNodeRepository;
 
     private final GitStatusService gitStatusService;
-    private final IncrementalUpdateService incrementalUpdateService;
     private final GenerationTaskRepository generationTaskRepository;
 
     // MyBatis Scanner
@@ -370,17 +367,18 @@ public class KnowledgeGraphController implements KnowledgeGraphQueries {
     }
 
     /**
-     * 执行增量生成 (V1 - 已废弃)
+     * 执行增量生成（统一入口，2026-12-30 治理）
      * POST /api/knowledge-graph/incremental
      *
-     * @deprecated Use POST /api/knowledge-graph/refresh instead (IncrementalRefreshService V2)
+     * <p>此前走 V1 旧实现（IncrementalUpdateService：逐文件 new JavaParser 全量重扫、无锁、逐条同步调 LLM），
+     * 与队列/同步刷新并行存在、可同时触发；现已下线，统一改走 KG 队列的增量入口——与全量构建共享
+     * 严格串行队列、检查点校验、失败隔离（与 /tasks/generate?buildMode=incremental 同一条链路）。</p>
+     *
      * @param request 请求体，包含 projectPath
-     * @return 增量更新结果
+     * @return 入队结果（task 为 PENDING 任务，前端轮询 /tasks/status 看进度）
      */
-    @Deprecated(since = "5.0")
     @PostMapping("/incremental")
     public ResponseEntity<Map<String, Object>> incrementalGenerate(@RequestBody Map<String, String> request) {
-        log.warn("[DEPRECATED] /incremental endpoint is deprecated. Use /refresh instead.");
         String projectPath = request.get("projectPath");
         Map<String, Object> result = new HashMap<>();
 
@@ -391,19 +389,9 @@ public class KnowledgeGraphController implements KnowledgeGraphQueries {
         }
 
         try {
-            IncrementalUpdateResult updateResult = incrementalUpdateService.incrementalUpdate(projectPath);
-
-            result.put("success", updateResult.isSuccess());
-            result.put("newMethods", updateResult.getNewMethods());
-            result.put("updatedMethods", updateResult.getUpdatedMethods());
-            result.put("deletedMethods", updateResult.getDeletedMethods());
-            result.put("costTimeMs", updateResult.getCostTimeMs());
-            result.put("oldCommitHash", updateResult.getOldCommitHash());
-            result.put("newCommitHash", updateResult.getNewCommitHash());
-            result.put("branch", updateResult.getBranch());
-            result.put("totalMethods", updateResult.getTotalMethods());
-            result.put("changedFiles", updateResult.getChangedFiles());
-
+            KnowledgeGraphTask task = kgGenerationQueue.enqueueIncremental(projectPath);
+            result.put("success", true);
+            result.put("task", task);
             return ResponseEntity.ok(result);
         } catch (IllegalArgumentException e) {
             log.warn("增量生成参数错误: {}", e.getMessage());
@@ -414,10 +402,9 @@ public class KnowledgeGraphController implements KnowledgeGraphQueries {
             log.warn("增量生成状态错误: {}", e.getMessage());
             result.put("success", false);
             result.put("error", e.getMessage());
-            result.put("needsFullGeneration", true);
             return ResponseEntity.status(409).body(result);
         } catch (Exception e) {
-            log.error("增量生成失败: {}", projectPath, e);
+            log.error("增量生成入队失败: {}", projectPath, e);
             result.put("success", false);
             result.put("error", e.getMessage());
             return ResponseEntity.internalServerError().body(result);

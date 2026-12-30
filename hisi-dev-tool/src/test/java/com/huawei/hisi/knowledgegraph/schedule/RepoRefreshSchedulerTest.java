@@ -1,5 +1,7 @@
 package com.huawei.hisi.knowledgegraph.schedule;
 
+import com.huawei.hisi.knowledgegraph.model.GenerationTask;
+import com.huawei.hisi.knowledgegraph.repository.GenerationTaskRepository;
 import com.huawei.hisi.neo4j.model.GenerationCheckpointNode;
 import com.huawei.hisi.neo4j.repository.Neo4jGenerationCheckpointRepository;
 import com.huawei.hisi.knowledgegraph.service.KgGenerationQueue;
@@ -13,6 +15,7 @@ import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
 import org.springframework.scheduling.TaskScheduler;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -21,7 +24,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -30,7 +34,7 @@ import static org.mockito.Mockito.when;
 
 /**
  * 仓库刷新调度器（2026-12-29 收编）：一轮跑 = 遍历 CLONED 仓 → pull → 逐仓入队。
- * 无检查点跳过、pull 失败隔离、防重入，都在这里锁住。
+ * 无检查点跳过、pull 失败隔离、防重入、向量失败退避，都在这里锁住。
  */
 @DisplayName("仓库刷新调度器")
 class RepoRefreshSchedulerTest {
@@ -44,6 +48,8 @@ class RepoRefreshSchedulerTest {
     @Mock
     private Neo4jGenerationCheckpointRepository checkpointRepository;
     @Mock
+    private GenerationTaskRepository generationTaskRepository;
+    @Mock
     private TaskScheduler taskScheduler;
 
     private RepoRefreshScheduler scheduler;
@@ -52,7 +58,7 @@ class RepoRefreshSchedulerTest {
     void setUp() {
         MockitoAnnotations.openMocks(this);
         scheduler = new RepoRefreshScheduler(remoteProjectRepository, gitPullService,
-                kgGenerationQueue, checkpointRepository, taskScheduler);
+                kgGenerationQueue, checkpointRepository, generationTaskRepository, taskScheduler);
     }
 
     private static RemoteProject repo(String name, String fullPath) {
@@ -86,10 +92,10 @@ class RepoRefreshSchedulerTest {
         assertEquals(1, summary.noCheckpoint());
         assertEquals(1, summary.pullFailed());
         assertEquals(0, summary.refreshFailed());
-        // 只有 b 入队（单仓批量、增量模式）
-        verify(kgGenerationQueue).enqueueIncremental("/proj/b");
-        verify(kgGenerationQueue, never()).enqueueIncremental("/proj/a");
-        verify(kgGenerationQueue, never()).enqueueIncremental("/proj/c");
+        // 只有 b 入队（增量模式、带向量）
+        verify(kgGenerationQueue).enqueueIncremental("/proj/b", true, true);
+        verify(kgGenerationQueue, never()).enqueueIncremental(eq("/proj/a"), anyBoolean(), anyBoolean());
+        verify(kgGenerationQueue, never()).enqueueIncremental(eq("/proj/c"), anyBoolean(), anyBoolean());
     }
 
     @Test
@@ -102,7 +108,44 @@ class RepoRefreshSchedulerTest {
         RepoRefreshScheduler.RunSummary summary = scheduler.runNow();
 
         assertEquals(1, summary.noChange());
-        verify(kgGenerationQueue).enqueueIncremental("/proj/a");
+        verify(kgGenerationQueue).enqueueIncremental("/proj/a", true, true);
+    }
+
+    @Test
+    @DisplayName("向量失败退避：最近 VECTOR 任务 FAILED 且在窗口内 → 本轮只做结构刷新（generateVector=false）")
+    void vectorFailureBackoffSkipsVector() {
+        when(remoteProjectRepository.findAll()).thenReturn(List.of(repo("a", "/proj/a")));
+        when(checkpointRepository.findByProjectPath(any())).thenReturn(Optional.of(mock(GenerationCheckpointNode.class)));
+        when(gitPullService.pull("/proj/a")).thenReturn(pull(true));
+        GenerationTask failed = GenerationTask.builder()
+                .id(9L).taskType("VECTOR").projectPath("/proj/a").status("FAILED")
+                .finishedAt(Instant.now().getEpochSecond() - 60) // 1 分钟前失败，在 720 分钟窗口内
+                .build();
+        when(generationTaskRepository.findLatestByProjectPathAndType("/proj/a", "VECTOR"))
+                .thenReturn(Optional.of(failed));
+
+        RepoRefreshScheduler.RunSummary summary = scheduler.runNow();
+
+        assertEquals(1, summary.pulled());
+        verify(kgGenerationQueue).enqueueIncremental("/proj/a", false, true);
+    }
+
+    @Test
+    @DisplayName("向量失败退避：失败已过窗口（>12h）→ 照常重试向量")
+    void vectorFailureOutsideBackoffRetries() {
+        when(remoteProjectRepository.findAll()).thenReturn(List.of(repo("a", "/proj/a")));
+        when(checkpointRepository.findByProjectPath(any())).thenReturn(Optional.of(mock(GenerationCheckpointNode.class)));
+        when(gitPullService.pull("/proj/a")).thenReturn(pull(true));
+        GenerationTask failed = GenerationTask.builder()
+                .id(9L).taskType("VECTOR").projectPath("/proj/a").status("FAILED")
+                .finishedAt(Instant.now().getEpochSecond() - 13 * 3600) // 13 小时前
+                .build();
+        when(generationTaskRepository.findLatestByProjectPathAndType("/proj/a", "VECTOR"))
+                .thenReturn(Optional.of(failed));
+
+        scheduler.runNow();
+
+        verify(kgGenerationQueue).enqueueIncremental("/proj/a", true, true);
     }
 
     @Test
