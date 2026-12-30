@@ -17,6 +17,8 @@ import jakarta.annotation.PostConstruct;
  *   <li>{@code workbench_fix_run}：一次 SDD 自动修复运行，与待办一对一（同时只允许一个）。</li>
  * </ul>
  */
+// 2026-12-30 REL-8：启动顺序显式化——基础库表/PRAGMA 先由 SQLiteSchemaInitializer 建好，再跑本模块建表
+@org.springframework.context.annotation.DependsOn("SQLiteSchemaInitializer")
 @Component
 public class WorkbenchSchemaInitializer {
 

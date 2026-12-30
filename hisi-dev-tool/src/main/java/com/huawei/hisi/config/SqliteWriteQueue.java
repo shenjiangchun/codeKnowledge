@@ -24,9 +24,17 @@ public class SqliteWriteQueue {
         return t;
     });
 
+    /** 2026-12-30 REL-7：单写者卡住时调用方不再无限等（之前 get() 无超时）。 */
+    @org.springframework.beans.factory.annotation.Value("${hisi.sqlite.write-timeout-ms:30000}")
+    long writeTimeoutMs = 30_000L;
+
     public <T> T write(Supplier<T> action) {
+        java.util.concurrent.Future<T> future = writer.submit(action::get);
         try {
-            return writer.submit(action::get).get();
+            return future.get(writeTimeoutMs, TimeUnit.MILLISECONDS);
+        } catch (java.util.concurrent.TimeoutException e) {
+            future.cancel(true);
+            throw new IllegalStateException("SQLite 写队列等待超时（" + writeTimeoutMs + "ms），单写者可能被阻塞", e);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new IllegalStateException("写队列被中断", e);

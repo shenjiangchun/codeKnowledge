@@ -1,14 +1,17 @@
 package com.huawei.hisi.llmgateway;
 
+import com.huawei.hisi.config.ProxyConfig;
 import jakarta.annotation.PostConstruct;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
+import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.client.ResourceAccessException;
@@ -16,6 +19,7 @@ import org.springframework.web.client.ResponseExtractor;
 import org.springframework.web.client.RestClientResponseException;
 import org.springframework.web.client.RestTemplate;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -26,6 +30,7 @@ import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.util.Enumeration;
 import java.util.Locale;
+import java.util.concurrent.TimeUnit;
 
 /**
  * pi 子进程的模型出口代理：把 pi 的 anthropic-messages 请求（永远流式 SSE）转到
@@ -49,6 +54,11 @@ public class LlmProxyController {
     private static final Logger log = LoggerFactory.getLogger(LlmProxyController.class);
     /** 请求映射路径：pi 的拼接规则是 baseUrl + "/v1/messages?beta=true"。 */
     private static final String MESSAGES_PATH = "/v1/messages";
+    /** 2026-12-30 REL-1：上游转发必须有超时与上限，否则卡流会永久占住 Tomcat 线程与在途许可。 */
+    static final int DEFAULT_CONNECT_TIMEOUT_MS = 10_000;
+    static final int DEFAULT_READ_TIMEOUT_MS = 120_000;
+    static final long DEFAULT_MAX_BODY_BYTES = 16L * 1024 * 1024;
+    static final long DEFAULT_MAX_STREAM_MS = 10 * 60 * 1000L;
 
     private final LlmGateway gateway;
     private final LlmGatewayProperties properties;
@@ -56,30 +66,86 @@ public class LlmProxyController {
     private final String upstreamUrl;
     private final String upstreamApiKey;
     private final byte[] proxyToken;
+    /** 单次请求体读取上限（超过返回 413）——防止无界 readAllBytes 打爆堆。测试可反射调小。 */
+    long maxRequestBodyBytes = DEFAULT_MAX_BODY_BYTES;
+    /** 单次流式转发的总时长上限（毫秒）——防止上游慢速滴流无限占用线程。 */
+    long maxStreamDurationMs = DEFAULT_MAX_STREAM_MS;
 
     @Autowired
     public LlmProxyController(LlmGateway gateway,
                               LlmGatewayProperties properties,
                               @Value("${piagent.model-base-url:}") String piModelBaseUrl,
                               @Value("${anthropic.base-url:}") String anthropicBaseUrl,
-                              @Value("${anthropic.api-key:}") String anthropicApiKey) {
+                              @Value("${anthropic.api-key:}") String anthropicApiKey,
+                              ObjectProvider<ProxyConfig> proxyConfigProvider,
+                              @Value("${llm.proxy.connect-timeout-ms:10000}") int connectTimeoutMs,
+                              @Value("${llm.proxy.read-timeout-ms:120000}") int readTimeoutMs,
+                              @Value("${llm.proxy.max-body-bytes:16777216}") long maxRequestBodyBytes,
+                              @Value("${llm.proxy.max-stream-seconds:600}") long maxStreamSeconds) {
+        this(gateway, properties, piModelBaseUrl, anthropicBaseUrl, anthropicApiKey,
+                proxyConfigProvider == null ? null : proxyConfigProvider.getIfAvailable(),
+                connectTimeoutMs, readTimeoutMs, maxRequestBodyBytes, maxStreamSeconds * 1000L);
+    }
+
+    /** 供单测使用的四参构造器（无代理配置，使用默认超时/上限）。 */
+    LlmProxyController(LlmGateway gateway,
+                       LlmGatewayProperties properties,
+                       String anthropicBaseUrl,
+                       String anthropicApiKey) {
+        this(gateway, properties, "", anthropicBaseUrl, anthropicApiKey, (ProxyConfig) null,
+                DEFAULT_CONNECT_TIMEOUT_MS, DEFAULT_READ_TIMEOUT_MS, DEFAULT_MAX_BODY_BYTES, DEFAULT_MAX_STREAM_MS);
+    }
+
+    /** 供单测使用的五参构造器（piagent.model-base-url 优先语义测试）。 */
+    LlmProxyController(LlmGateway gateway,
+                       LlmGatewayProperties properties,
+                       String piModelBaseUrl,
+                       String anthropicBaseUrl,
+                       String anthropicApiKey) {
+        this(gateway, properties, piModelBaseUrl, anthropicBaseUrl, anthropicApiKey, (ProxyConfig) null,
+                DEFAULT_CONNECT_TIMEOUT_MS, DEFAULT_READ_TIMEOUT_MS, DEFAULT_MAX_BODY_BYTES, DEFAULT_MAX_STREAM_MS);
+    }
+
+    /** 供单测验证代理配置复用路径。 */
+    LlmProxyController(LlmGateway gateway,
+                       LlmGatewayProperties properties,
+                       String piModelBaseUrl,
+                       String anthropicBaseUrl,
+                       String anthropicApiKey,
+                       ProxyConfig proxyConfig) {
+        this(gateway, properties, piModelBaseUrl, anthropicBaseUrl, anthropicApiKey, proxyConfig,
+                DEFAULT_CONNECT_TIMEOUT_MS, DEFAULT_READ_TIMEOUT_MS, DEFAULT_MAX_BODY_BYTES, DEFAULT_MAX_STREAM_MS);
+    }
+
+    private LlmProxyController(LlmGateway gateway,
+                               LlmGatewayProperties properties,
+                               String piModelBaseUrl,
+                               String anthropicBaseUrl,
+                               String anthropicApiKey,
+                               ProxyConfig proxyConfig,
+                               int connectTimeoutMs,
+                               int readTimeoutMs,
+                               long maxRequestBodyBytes,
+                               long maxStreamDurationMs) {
         this.gateway = gateway;
         this.properties = properties;
         this.upstreamApiKey = anthropicApiKey == null ? "" : anthropicApiKey;
-        this.restTemplate = new RestTemplate();
+        // REL-1：复用 ProxyConfig 的代理/SSL 逻辑并设置连接/读超时（原 new RestTemplate() 无任何超时）
+        if (proxyConfig != null) {
+            this.restTemplate = proxyConfig.buildRestTemplate(connectTimeoutMs, readTimeoutMs);
+        } else {
+            SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
+            factory.setConnectTimeout(connectTimeoutMs);
+            factory.setReadTimeout(readTimeoutMs);
+            this.restTemplate = new RestTemplate(factory);
+        }
+        this.maxRequestBodyBytes = Math.max(1L, maxRequestBodyBytes);
+        this.maxStreamDurationMs = Math.max(1_000L, maxStreamDurationMs);
         // 与 PiAgentInstaller 保持同一配置口径：优先 piagent.model-base-url，为空再回退 anthropic.base-url
         String configuredUrl = (piModelBaseUrl != null && !piModelBaseUrl.isBlank())
                 ? piModelBaseUrl : anthropicBaseUrl;
         this.upstreamUrl = resolveUpstream(configuredUrl);
         this.proxyToken = randomToken();
-    }
-
-    /** 供单测使用的四参构造器。 */
-    LlmProxyController(LlmGateway gateway,
-                       LlmGatewayProperties properties,
-                       String anthropicBaseUrl,
-                       String anthropicApiKey) {
-        this(gateway, properties, "", anthropicBaseUrl, anthropicApiKey);
     }
 
     /** pi 进程要用作 {@code HISI_LLM_KEY} 的代理令牌（不落盘，只经子进程环境传递）。 */
@@ -106,7 +172,10 @@ public class LlmProxyController {
 
         byte[] body;
         try {
-            body = req.getInputStream().readAllBytes();
+            body = readBodyLimited(req.getInputStream(), maxRequestBodyBytes);
+        } catch (BodyTooLargeException e) {
+            error(resp, 413, "request_too_large", "请求体超过上限（" + maxRequestBodyBytes + " 字节）");
+            return;
         } catch (IOException e) {
             error(resp, 400, "invalid_request_error", "读取请求体失败");
             return;
@@ -158,6 +227,7 @@ public class LlmProxyController {
 
     /** 流式转发：逐块写输出并 flush；客户端断开（写出 IOException）即中止上游读取。 */
     private void forward(byte[] body, HttpHeaders headers, HttpServletResponse resp, String query) {
+        long streamDeadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(maxStreamDurationMs);
         restTemplate.execute(upstreamUrl + query, HttpMethod.POST, request -> {
             HttpHeaders h = new HttpHeaders();
             headers.forEach((k, v) -> h.put(k, new java.util.ArrayList<>(v)));
@@ -175,12 +245,37 @@ public class LlmProxyController {
                 byte[] buf = new byte[8192];
                 int n;
                 while ((n = in.read(buf)) != -1) {
+                    if (System.nanoTime() > streamDeadlineNanos) {
+                        throw new IOException("上游流式响应超过最长转发时限 " + maxStreamDurationMs + "ms");
+                    }
                     out.write(buf, 0, n);
                     out.flush();
                 }
             }
             return null;
         });
+    }
+
+    /** 请求体读取器：超过 maxBytes 直接抛 {@link BodyTooLargeException}，不把超限正文装进内存。 */
+    static byte[] readBodyLimited(InputStream in, long maxBytes) throws IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        byte[] buf = new byte[8192];
+        long total = 0;
+        int n;
+        while ((n = in.read(buf)) != -1) {
+            total += n;
+            if (total > maxBytes) {
+                throw new BodyTooLargeException();
+            }
+            out.write(buf, 0, n);
+        }
+        return out.toByteArray();
+    }
+
+    static final class BodyTooLargeException extends IOException {
+        BodyTooLargeException() {
+            super("request body too large");
+        }
     }
 
     private HttpHeaders copyHeaders(HttpServletRequest req) {

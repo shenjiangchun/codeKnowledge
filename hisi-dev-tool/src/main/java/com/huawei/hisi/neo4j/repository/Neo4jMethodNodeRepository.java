@@ -105,9 +105,40 @@ public interface Neo4jMethodNodeRepository extends Neo4jRepository<MethodNode, S
     long countPendingVectors(@Param("projectPath") String projectPath);
 
     /**
-     * 根据服务名查询所有方法节点
+     * 根据服务名查询所有方法节点（2026-12-30 PERF-2：字段投影排除 descriptionEmbedding/codeEmbedding，
+     * 原派生查询 RETURN m 会把 4096 维向量一并拉回 Java，命中数千方法时放大到数百 MB 堆）。
      */
-    List<MethodNode> findByServiceName(String serviceName);
+    @Query("""
+        MATCH (m:Method)
+        WHERE m.serviceName = $serviceName
+        RETURN m.nodeId as nodeId, m.className as className, m.methodName as methodName,
+               m.signature as signature, m.filePath as filePath, m.startLine as startLine,
+               m.endLine as endLine, m.complexity as complexity, m.thrownExceptions as thrownExceptions,
+               m.caughtExceptions as caughtExceptions, m.methodBody as methodBody, m.projectPath as projectPath,
+               m.language as language, m.framework as framework, m.serviceName as serviceName,
+               m.comment as comment, m.description as description, m.codeHash as codeHash,
+               m.packageName as packageName, m.inDegree as inDegree, m.outDegree as outDegree,
+               m.communityId as communityId, m.riskScore as riskScore
+        """)
+    List<MethodNode> findByServiceName(@Param("serviceName") String serviceName);
+
+    /** 2026-12-30 PERF-2：按项目范围 + 服务名（过滤下推到 Cypher；投影不含向量）。 */
+    @Query("""
+        MATCH (m:Method)
+        WHERE m.projectPath IN $projectPaths AND m.serviceName = $serviceName
+        RETURN m.nodeId as nodeId, m.className as className, m.methodName as methodName,
+               m.signature as signature, m.filePath as filePath, m.startLine as startLine,
+               m.endLine as endLine, m.complexity as complexity, m.thrownExceptions as thrownExceptions,
+               m.caughtExceptions as caughtExceptions, m.methodBody as methodBody, m.projectPath as projectPath,
+               m.language as language, m.framework as framework, m.serviceName as serviceName,
+               m.comment as comment, m.description as description, m.codeHash as codeHash,
+               m.packageName as packageName, m.inDegree as inDegree, m.outDegree as outDegree,
+               m.communityId as communityId, m.riskScore as riskScore
+        """)
+    List<MethodNode> findByProjectPathsAndServiceName(
+        @Param("projectPaths") List<String> projectPaths,
+        @Param("serviceName") String serviceName
+    );
 
     /**
      * 根据类名查询方法节点
@@ -373,12 +404,20 @@ public interface Neo4jMethodNodeRepository extends Neo4jRepository<MethodNode, S
     List<MethodNode> findMethodsByEntryPoint(@Param("entryId") String entryId);
 
     /**
-     * 根据方法名模糊查询
+     * 根据方法名模糊查询（2026-12-30 PERF-2：投影排除向量；跨项目范围请优先用
+     * {@link #findByProjectPathsAndMethodNameContaining} 把项目过滤下推到 Cypher）。
      */
     @Query("""
         MATCH (m:Method)
         WHERE m.methodName CONTAINS $keyword
-        RETURN m
+        RETURN m.nodeId as nodeId, m.className as className, m.methodName as methodName,
+               m.signature as signature, m.filePath as filePath, m.startLine as startLine,
+               m.endLine as endLine, m.complexity as complexity, m.thrownExceptions as thrownExceptions,
+               m.caughtExceptions as caughtExceptions, m.methodBody as methodBody, m.projectPath as projectPath,
+               m.language as language, m.framework as framework, m.serviceName as serviceName,
+               m.comment as comment, m.description as description, m.codeHash as codeHash,
+               m.packageName as packageName, m.inDegree as inDegree, m.outDegree as outDegree,
+               m.communityId as communityId, m.riskScore as riskScore
         """)
     List<MethodNode> findByMethodNameContaining(@Param("keyword") String keyword);
 
@@ -1085,7 +1124,11 @@ public interface Neo4jMethodNodeRepository extends Neo4jRepository<MethodNode, S
     /**
      * [批量聚合] 按多项目路径列表统计入口点可达的方法数（Cypher IN）。
      * 调用方需先用 PathUtils.normalize 把所有路径规范化为正斜杠格式。
+     *
+     * @deprecated 2026-12-30 PERF-1：{@code CALLS*0..50} 在环图上会指数级展开路径，
+     * 请改用 {@code CallChainReachability.countReachableMethods}（按层 BFS + visited 去重）。
      */
+    @Deprecated
     @Query("""
         MATCH (ep:EntryPoint)
         WHERE ep.projectPath IN $projectPaths
@@ -1602,13 +1645,21 @@ public interface Neo4jMethodNodeRepository extends Neo4jRepository<MethodNode, S
     );
 
     /**
-     * 按项目路径列表 + 方法名模糊匹配
+     * 按项目路径列表 + 方法名模糊匹配（2026-12-30 PERF-2：projectPath 过滤下推到 Cypher，
+     * 投影排除 descriptionEmbedding/codeEmbedding——原 RETURN m 会把 4096 维向量一起拉回 Java）
      */
     @Query("""
         MATCH (m:Method)
         WHERE m.projectPath IN $projectPaths
           AND m.methodName CONTAINS $methodName
-        RETURN m
+        RETURN m.nodeId as nodeId, m.className as className, m.methodName as methodName,
+               m.signature as signature, m.filePath as filePath, m.startLine as startLine,
+               m.endLine as endLine, m.complexity as complexity, m.thrownExceptions as thrownExceptions,
+               m.caughtExceptions as caughtExceptions, m.methodBody as methodBody, m.projectPath as projectPath,
+               m.language as language, m.framework as framework, m.serviceName as serviceName,
+               m.comment as comment, m.description as description, m.codeHash as codeHash,
+               m.packageName as packageName, m.inDegree as inDegree, m.outDegree as outDegree,
+               m.communityId as communityId, m.riskScore as riskScore
         """)
     List<MethodNode> findByProjectPathsAndMethodNameContaining(
         @Param("projectPaths") List<String> projectPaths,
@@ -1659,14 +1710,21 @@ public interface Neo4jMethodNodeRepository extends Neo4jRepository<MethodNode, S
     );
 
     /**
-     * 按项目路径列表搜索注解/装饰器
+     * 按项目路径列表搜索注解/装饰器（2026-12-30 PERF-2：投影排除向量，原 RETURN m 会拉回 4096 维向量）
      */
     @Query("""
         MATCH (m:Method)
         WHERE m.projectPath IN $projectPaths
           AND ((m.methodBody IS NOT NULL AND m.methodBody CONTAINS $annotation)
                OR (m.comment IS NOT NULL AND m.comment CONTAINS $annotation))
-        RETURN m
+        RETURN m.nodeId as nodeId, m.className as className, m.methodName as methodName,
+               m.signature as signature, m.filePath as filePath, m.startLine as startLine,
+               m.endLine as endLine, m.complexity as complexity, m.thrownExceptions as thrownExceptions,
+               m.caughtExceptions as caughtExceptions, m.methodBody as methodBody, m.projectPath as projectPath,
+               m.language as language, m.framework as framework, m.serviceName as serviceName,
+               m.comment as comment, m.description as description, m.codeHash as codeHash,
+               m.packageName as packageName, m.inDegree as inDegree, m.outDegree as outDegree,
+               m.communityId as communityId, m.riskScore as riskScore
         """)
     List<MethodNode> findByProjectPathsAndAnnotation(
         @Param("projectPaths") List<String> projectPaths,
@@ -1674,14 +1732,21 @@ public interface Neo4jMethodNodeRepository extends Neo4jRepository<MethodNode, S
     );
 
     /**
-     * 按项目路径列表搜索异常类型
+     * 按项目路径列表搜索异常类型（2026-12-30 PERF-2：投影排除向量）
      */
     @Query("""
         MATCH (m:Method)
         WHERE m.projectPath IN $projectPaths
           AND (any(ex IN m.thrownExceptions WHERE ex CONTAINS $exceptionType)
                OR any(ex IN m.caughtExceptions WHERE ex CONTAINS $exceptionType))
-        RETURN m
+        RETURN m.nodeId as nodeId, m.className as className, m.methodName as methodName,
+               m.signature as signature, m.filePath as filePath, m.startLine as startLine,
+               m.endLine as endLine, m.complexity as complexity, m.thrownExceptions as thrownExceptions,
+               m.caughtExceptions as caughtExceptions, m.methodBody as methodBody, m.projectPath as projectPath,
+               m.language as language, m.framework as framework, m.serviceName as serviceName,
+               m.comment as comment, m.description as description, m.codeHash as codeHash,
+               m.packageName as packageName, m.inDegree as inDegree, m.outDegree as outDegree,
+               m.communityId as communityId, m.riskScore as riskScore
         """)
     List<MethodNode> findByProjectPathsAndExceptionType(
         @Param("projectPaths") List<String> projectPaths,

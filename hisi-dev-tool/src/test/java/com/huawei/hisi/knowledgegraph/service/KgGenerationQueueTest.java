@@ -381,6 +381,35 @@ class KgGenerationQueueTest {
                 () -> queue.enqueue(b, null, false, false, BuildMode.REUSE));
         assertTrue(ex.getMessage().contains("KG 队列已满"), "应提示队列已满: " + ex.getMessage());
     }
+
+    /**
+     * REL-2（2026-12-30）：建图过程抛出 Error（OOM/StackOverflow）时消费循环不能死——
+     * 任务标 FAILED 后必须继续消费下一个任务。
+     */
+    @Test
+    void errorInProcessItemIsMarkedFailedAndConsumerKeepsGoing(@TempDir Path tempDir) throws Exception {
+        String boom = KnowledgeGraphCommonUtils.normalizePath(java.nio.file.Files.createDirectories(tempDir.resolve("boom")).toString());
+        String ok = KnowledgeGraphCommonUtils.normalizePath(java.nio.file.Files.createDirectories(tempDir.resolve("ok")).toString());
+        java.util.concurrent.atomic.AtomicLong ids = new java.util.concurrent.atomic.AtomicLong();
+        when(taskRepository.insert(any(GenerationTask.class))).thenAnswer(inv -> {
+            GenerationTask t = inv.getArgument(0);
+            return GenerationTask.builder().id(ids.incrementAndGet())
+                    .taskType("KG").projectPath(t.getProjectPath()).status("PENDING").build();
+        });
+        when(taskRepository.findLatestByProjectPathAndType(anyString(), eq("KG"))).thenReturn(Optional.empty());
+        when(taskRepository.findLatestByProjectPathAndType(anyString(), eq("VECTOR"))).thenReturn(Optional.empty());
+        when(knowledgeGraphBuilder.buildKnowledgeGraph(eq(boom), any(), anyBoolean(), any()))
+                .thenThrow(new OutOfMemoryError("simulated-oom"));
+        when(knowledgeGraphBuilder.buildKnowledgeGraph(eq(ok), any(), anyBoolean(), any()))
+                .thenReturn(Map.of("methodNodeCount", 1));
+
+        queue.init();
+        queue.enqueue(boom, null, false, false, BuildMode.REUSE);
+        queue.enqueue(ok, null, false, false, BuildMode.REUSE);
+
+        verify(taskRepository, timeout(5000)).updateFailed(eq(1L), contains("simulated-oom"));
+        verify(taskRepository, timeout(5000)).updateCompleted(eq(2L), eq(100), eq(1), eq(1), eq(0));
+    }
 }
 
 

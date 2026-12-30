@@ -81,6 +81,13 @@ public class KnowledgeGraphController implements KnowledgeGraphQueries {
     private static final int CHAIN_GRAPH_MAX_NODES = 600;
     private static final int CHAIN_GRAPH_MAX_EDGES = 1500;
 
+    /**
+     * 2026-12-30 PERF-1：/status 的可达方法数按路径缓存 60 秒——BFS 已把环图上的指数路径枚举
+     * 降为线性，但前端轮询/多标签页仍会重复触发；建图/刷新后最长 60s 自动失效（不引入失效回调）。
+     */
+    private static final long CALL_CHAIN_CACHE_TTL_MS = 60_000L;
+    private final Map<String, Object[]> callChainCountCache = new java.util.concurrent.ConcurrentHashMap<>();
+
     /** 遍历预算：节点/边达到上限即截断（truncated=true），保证查询有界。 */
     private static final class ChainBudget {
         boolean truncated;
@@ -416,6 +423,26 @@ public class KnowledgeGraphController implements KnowledgeGraphQueries {
     // 且前端无调用方）。生成统一走 /tasks/generate 异步队列。
     // ============================================================
 
+    /** PERF-1：可达方法数按路径集合缓存 60s；未命中时走有界 BFS（CallChainReachability）。 */
+    private long cachedCallChainCount(List<String> paths) {
+        String key = String.join("|", new TreeSet<>(paths));
+        long now = System.currentTimeMillis();
+        Object[] hit = callChainCountCache.get(key);
+        if (hit != null && now - (Long) hit[1] < CALL_CHAIN_CACHE_TTL_MS) {
+            return (Long) hit[0];
+        }
+        long count;
+        try (Session session = neo4jDriver.session(neo4jSessionConfig)) {
+            count = com.huawei.hisi.knowledgegraph.service.CallChainReachability
+                    .countReachableMethods(session, paths, 50);
+        }
+        if (callChainCountCache.size() > 64) {
+            callChainCountCache.clear();
+        }
+        callChainCountCache.put(key, new Object[]{count, now});
+        return count;
+    }
+
     /**
      * 获取知识图谱状态（包含任务状态）
      */
@@ -458,8 +485,8 @@ public class KnowledgeGraphController implements KnowledgeGraphQueries {
                 Map.of("paths", paths)
             ).single().get("cnt").asInt();
         }
-        // 使用 Neo4j 计算调用链覆盖的方法数量（IN 批量查询）
-        long callChainCount = neo4jMethodNodeRepository.countReachableMethodsFromEntryPointsByProjectPaths(paths);
+        // 使用 Neo4j 计算调用链覆盖的方法数量（PERF-1：有界 BFS + 60s 缓存，替代 CALLS*0..50 全路径枚举）
+        long callChainCount = cachedCallChainCount(paths);
         // 使用 Neo4j 统计入口点数量
         long entryCount = neo4jEntryPointNodeRepository.countByProjectPaths(paths);
         log.info("[KG Status] Neo4j counts: interfaceImpls={}", interfaceImplCount);

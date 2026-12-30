@@ -152,6 +152,36 @@ class LlmProxyControllerTest {
     }
 
     @Test
+    @DisplayName("REL-1：请求体超过上限返回 413，不进入转发放大内存")
+    void requestBodyTooLargeRejected() throws Exception {
+        ReflectionTestUtils.setField(controller, "maxRequestBodyBytes", 8L);
+        MockHttpServletRequest req = request();
+        MockHttpServletResponse resp = new MockHttpServletResponse();
+        controller.messages(req, resp);
+        assertThat(resp.getStatus()).isEqualTo(413);
+        assertThat(resp.getContentAsString(java.nio.charset.StandardCharsets.UTF_8)).contains("请求体超过上限");
+    }
+
+    @Test
+    @DisplayName("REL-1：上游转发默认带 connect/read 超时（不再是 new RestTemplate() 无限等）")
+    void upstreamRestTemplateHasTimeouts() throws Exception {
+        LlmGatewayProperties props = new LlmGatewayProperties();
+        LlmProxyController withProxy = new LlmProxyController(
+                gateway, props, "", "http://upstream.example/v1", "k", new com.huawei.hisi.config.ProxyConfig());
+        RestTemplate rt = (RestTemplate) ReflectionTestUtils.getField(withProxy, "restTemplate");
+        org.springframework.http.client.SimpleClientHttpRequestFactory factory =
+                (org.springframework.http.client.SimpleClientHttpRequestFactory) rt.getRequestFactory();
+        java.lang.reflect.Field connect = org.springframework.http.client.SimpleClientHttpRequestFactory.class
+                .getDeclaredField("connectTimeout");
+        java.lang.reflect.Field read = org.springframework.http.client.SimpleClientHttpRequestFactory.class
+                .getDeclaredField("readTimeout");
+        connect.setAccessible(true);
+        read.setAccessible(true);
+        assertThat(((Number) connect.get(factory)).intValue()).isEqualTo(LlmProxyController.DEFAULT_CONNECT_TIMEOUT_MS);
+        assertThat(((Number) read.get(factory)).intValue()).isEqualTo(LlmProxyController.DEFAULT_READ_TIMEOUT_MS);
+    }
+
+    @Test
     @DisplayName("上游地址优先级：piagent.model-base-url 优先于 anthropic.base-url")
     void piModelBaseUrlTakesPrecedenceOverAnthropicBaseUrl() {
         LlmGatewayProperties props = new LlmGatewayProperties();

@@ -4,10 +4,15 @@
     <include resource="org/springframework/boot/logging/logback/defaults.xml"/>
     <include resource="org/springframework/boot/logging/logback/console-appender.xml"/>
 
-    <!-- 控制台输出 -->
+    <!-- 2026-12-30 REL-5：模块日志级别跟随 Spring 配置（application-dev.yml 为 debug，其余 INFO）；
+         此前这里写死 DEBUG，application.yml 里调级别无效 -->
+    <springProperty scope="context" name="kgLogLevel" source="logging.level.com.huawei.hisi.knowledgegraph" defaultValue="INFO"/>
+    <springProperty scope="context" name="neo4jLogLevel" source="logging.level.com.huawei.hisi.neo4j" defaultValue="INFO"/>
+
+    <!-- 控制台输出（REL-5：带 MDC reqId，空时显示 -） -->
     <appender name="CONSOLE" class="ch.qos.logback.core.ConsoleAppender">
         <encoder>
-            <pattern>%d{yyyy-MM-dd HH:mm:ss.SSS} [%thread] %-5level %logger{36} - %msg%n</pattern>
+            <pattern>%d{yyyy-MM-dd HH:mm:ss.SSS} [%thread] %-5level %logger{36} [%X{reqId:--}] - %msg%n</pattern>
         </encoder>
     </appender>
 
@@ -21,18 +26,18 @@
             <totalSizeCap>10GB</totalSizeCap>
         </rollingPolicy>
         <encoder>
-            <pattern>%d{yyyy-MM-dd HH:mm:ss.SSS} [%thread] %-5level %logger{36} - %msg%n</pattern>
+            <pattern>%d{yyyy-MM-dd HH:mm:ss.SSS} [%thread] %-5level %logger{36} [%X{reqId:--}] - %msg%n</pattern>
         </encoder>
     </appender>
 
-    <!-- 知识图谱构建模块详细日志 -->
-    <logger name="com.huawei.hisi.knowledgegraph" level="DEBUG" additivity="false">
+    <!-- 知识图谱构建模块详细日志（级别来自配置，dev=debug） -->
+    <logger name="com.huawei.hisi.knowledgegraph" level="${kgLogLevel}" additivity="false">
         <appender-ref ref="CONSOLE"/>
         <appender-ref ref="FILE"/>
     </logger>
 
-    <!-- Neo4j 相关日志 -->
-    <logger name="com.huawei.hisi.neo4j" level="DEBUG" additivity="false">
+    <!-- Neo4j 相关日志（级别来自配置，dev=debug） -->
+    <logger name="com.huawei.hisi.neo4j" level="${neo4jLogLevel}" additivity="false">
         <appender-ref ref="CONSOLE"/>
         <appender-ref ref="FILE"/>
     </logger>

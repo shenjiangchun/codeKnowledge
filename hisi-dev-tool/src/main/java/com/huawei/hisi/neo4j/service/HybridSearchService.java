@@ -1108,10 +1108,10 @@ public class HybridSearchService {
             return searchBySqlWithRelaxedThreshold(projectPaths, embedding, limit);
         }
 
-        // 尝试关键词搜索
+        // 尝试关键词搜索（PERF-2：项目过滤下推到 Cypher，且查询投影不含向量）
         try {
-            List<MethodNode> results = methodNodeRepository.findByMethodNameContaining(query).stream()
-                    .filter(m -> matchesProjectPaths(m, projectPaths))
+            List<MethodNode> results = methodNodeRepository
+                    .findByProjectPathsAndMethodNameContaining(projectPaths, query).stream()
                     .limit(limit)
                     .collect(Collectors.toList());
             return new VectorSearchResult<>(results, Collections.emptyMap());
@@ -1341,30 +1341,26 @@ public class HybridSearchService {
         final List<String> effectiveProjectPaths = resolveProjectPaths(projectPath, projectPaths);
         List<MethodNode> results = new ArrayList<>();
 
+        // 2026-12-30 PERF-2：项目过滤下推到 Cypher（按 effectiveProjectPaths），投影不含向量——
+        // 之前是全库 CONTAINS 查完再在 Java 过滤（且 RETURN m 把两个 4096 维向量一起拉回）。
         if (intent.getMethodType() != null && !intent.getMethodType().isEmpty()) {
             List<MethodNode> byMethodName = methodNodeRepository
-                    .findByMethodNameContaining(intent.getMethodType());
-            results.addAll(byMethodName.stream()
-                    .filter(m -> matchesProjectPaths(m, effectiveProjectPaths))
-                    .collect(Collectors.toList()));
+                    .findByProjectPathsAndMethodNameContaining(effectiveProjectPaths, intent.getMethodType());
+            results.addAll(byMethodName);
         }
 
         if (intent.getServiceName() != null && !intent.getServiceName().isEmpty()) {
             List<MethodNode> byServiceName = methodNodeRepository
-                    .findByServiceName(intent.getServiceName());
-            results.addAll(byServiceName.stream()
-                    .filter(m -> matchesProjectPaths(m, effectiveProjectPaths))
-                    .collect(Collectors.toList()));
+                    .findByProjectPathsAndServiceName(effectiveProjectPaths, intent.getServiceName());
+            results.addAll(byServiceName);
         }
 
         if (intent.getKeywords() != null) {
             for (String keyword : intent.getKeywords()) {
                 if (keyword != null && !keyword.isEmpty()) {
                     List<MethodNode> byKeyword = methodNodeRepository
-                            .findByMethodNameContaining(keyword);
-                    results.addAll(byKeyword.stream()
-                            .filter(m -> matchesProjectPaths(m, effectiveProjectPaths))
-                            .collect(Collectors.toList()));
+                            .findByProjectPathsAndMethodNameContaining(effectiveProjectPaths, keyword);
+                    results.addAll(byKeyword);
                 }
             }
         }

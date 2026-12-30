@@ -43,6 +43,15 @@ public class SQLiteSchemaInitializer {
         // hiapm 多仓团队方案（2026-12-22）：关系表带外键，启用级联；服务层仍保留兜底清理
         jdbcTemplate.execute("PRAGMA foreign_keys = ON");
 
+        // 2026-12-30 REL-8：迁移版本表——记录已执行的一次性数据迁移（runMigrationOnce），
+        // 已记录的迁移后续启动不再重复执行（失败不记录，下次启动重试）。
+        jdbcTemplate.execute("""
+            CREATE TABLE IF NOT EXISTS schema_migration (
+                id         TEXT PRIMARY KEY,
+                applied_at INTEGER DEFAULT (strftime('%s','now'))
+            )
+            """);
+
         jdbcTemplate.execute("""
             CREATE TABLE IF NOT EXISTS app_config (
                 key        TEXT PRIMARY KEY,
@@ -78,6 +87,11 @@ public class SQLiteSchemaInitializer {
                 created_at    INTEGER DEFAULT (strftime('%s','now'))
             )
             """);
+
+        // 2026-12-30 REL-7：generation_task 以前没有任何索引——按 (project_path, task_type) 查最新任务、
+        // 按 (task_type, status) 收孤儿任务都是全表扫描/排序；补两枚复合索引。
+        jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_generation_task_project_type ON generation_task(project_path, task_type, id)");
+        jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_generation_task_type_status ON generation_task(task_type, status)");
 
         jdbcTemplate.execute("""
             CREATE TABLE IF NOT EXISTS log_analysis_report (
@@ -171,8 +185,11 @@ public class SQLiteSchemaInitializer {
             )
             """);
 
-        // 迁移：旧表使用 wrong_term/correct_term，重命名为 term/synonym
-        migrateGlossaryColumns(jdbcTemplate);
+        // 迁移：旧表使用 wrong_term/correct_term，重命名为 term/synonym（REL-8：按迁移版本只跑一次）
+        runMigrationOnce("sqlite-2026-12-glossary-column-rename", () -> {
+            migrateGlossaryColumns(jdbcTemplate);
+            return true;
+        });
 
         jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_glossary_project ON glossary_term(project_path)");
 
@@ -261,7 +278,10 @@ public class SQLiteSchemaInitializer {
 
         // build_mode 迁移：老库 task_type(FULL/INCREMENTAL) → build_mode(REUSE/INCREMENTAL)
         addColumnIfAbsent("kg_schedule", "build_mode", "TEXT DEFAULT 'REUSE'");
-        migrateKgScheduleBuildMode();
+        runMigrationOnce("sqlite-2026-12-kg-schedule-build-mode", () -> {
+            migrateKgScheduleBuildMode();
+            return true;
+        });
 
         // 建图任务的阶段说明：图谱主体建完后任务保持 RUNNING，这里写明当前在跑向量还是架构现状聚合
         addColumnIfAbsent("generation_task", "current_step", "TEXT");
@@ -330,6 +350,8 @@ public class SQLiteSchemaInitializer {
 
         // hiapm 多仓团队方案（2026-12-22）：旧项目按 canonical_root 回填一条兼容主仓（幂等）。
         // 必须在 sys_project_repository 建表之后跑——旧库首启该表尚不存在，提前跑只会失败延后一次启动。
+        // 兼容主仓回填保持每次启动执行：语句幂等且只扫 sys_project（轻量），
+        // 可覆盖「旧版本又创建了旧格式项目」的场景（T12 启动迁移幂等测试锁住该行为）。
         migrateProjectRepositories(jdbcTemplate);
         jdbcTemplate.execute("""
             CREATE TABLE IF NOT EXISTS sys_project_member (
@@ -878,9 +900,52 @@ public class SQLiteSchemaInitializer {
         log.info("[SQLite] Schema initialization complete - 18 tables ensured");
     }
 
-    /** 幂等加列：列不存在才 ALTER TABLE ADD COLUMN */
-    private void addColumnIfAbsent(String table, String column, String definition) {
+    // ==================== 迁移版本（REL-8，2026-12-30） ====================
+
+    /** 该迁移是否已执行并记录。 */
+    boolean isMigrationApplied(String id) {
         try {
+            Integer count = jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM schema_migration WHERE id = ?", Integer.class, id);
+            return count != null && count > 0;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /** 记录迁移已执行。 */
+    void markMigrationApplied(String id) {
+        try {
+            jdbcTemplate.update("INSERT OR IGNORE INTO schema_migration(id) VALUES (?)", id);
+        } catch (Exception e) {
+            log.warn("[SQLite] 记录迁移版本失败: {}", id);
+        }
+    }
+
+    /**
+     * 一次性迁移按版本守卫：已记录过则跳过；执行返回 true 才记录版本（返回 false/抛异常则下次启动重试）。
+     */
+    void runMigrationOnce(String id, java.util.function.BooleanSupplier migration) {
+        if (isMigrationApplied(id)) {
+            log.debug("[SQLite] 迁移 {} 已执行过，跳过", id);
+            return;
+        }
+        boolean ok;
+        try {
+            ok = migration.getAsBoolean();
+        } catch (Exception e) {
+            log.warn("[SQLite] 迁移 {} 异常（下次启动重试）: {}", id, e.getMessage());
+            ok = false;
+        }
+        if (ok) {
+            markMigrationApplied(id);
+        } else {
+            log.warn("[SQLite] 迁移 {} 未完成，下次启动重试", id);
+        }
+    }
+
+    /** 幂等加列：列不存在才 ALTER TABLE ADD COLUMN */
+    private void addColumnIfAbsent(String table, String column, String definition) {        try {
             Integer count = jdbcTemplate.queryForObject(
                 "SELECT count(*) FROM pragma_table_info(?) WHERE name = ?",
                 Integer.class, table, column);
@@ -898,7 +963,7 @@ public class SQLiteSchemaInitializer {
      * repository_key = 规范化 canonical_root 的 SHA-256（稳定、不依赖展示名），重复启动不产生重复记录；
      * 只回填「旧字段非空且关系表里还没有该项目记录」的项目，不自动把 project_group 绑到同名团队（避免误关联）。
      */
-    private void migrateProjectRepositories(JdbcTemplate jdbcTemplate) {
+    private boolean migrateProjectRepositories(JdbcTemplate jdbcTemplate) {
         try {
             List<Map<String, Object>> legacy = jdbcTemplate.queryForList(
                     "SELECT id, name, codehub_url, canonical_root, git_branch_default FROM sys_project "
@@ -925,8 +990,10 @@ public class SQLiteSchemaInitializer {
             if (backfilled > 0) {
                 log.info("[SQLite] 多仓团队迁移：旧单仓项目回填兼容主仓 {} 条", backfilled);
             }
+            return true;
         } catch (Exception e) {
             log.warn("[SQLite] 多仓团队迁移失败（下次启动重试）: {}", e.getMessage());
+            return false;
         }
     }
 

@@ -19,7 +19,11 @@ vi.mock('@/App.vue', () => ({ default: { name: 'App' } }))
 vi.mock('@/router', () => ({ default: { name: 'router-stub' } }))
 vi.mock('@/stores', () => ({ default: { name: 'pinia-stub' } }))
 vi.mock('@/directives/write', () => ({ createWriteDirective: vi.fn(() => ({})) }))
-vi.mock('@element-plus/icons-vue', () => ({ Menu: { name: 'Menu' }, Search: { name: 'Search' } }))
+// 2026-12-30 PERF-3：main.ts 改为按需具名导入图标（不再 import *），mock 需要保留真实导出供具名导入解析
+vi.mock('@element-plus/icons-vue', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@element-plus/icons-vue')>()
+  return { ...actual }
+})
 
 describe('应用入口（main.ts）', () => {
   it('Element Plus 全局装的是中文语言包：表格空状态、分页、弹框按钮不再是英文', async () => {

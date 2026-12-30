@@ -13,6 +13,8 @@ import jakarta.annotation.PostConstruct;
  * Follows the same pattern as
  * {@code com.huawei.hisi.ram.config.RamSchemaInitializer}.
  */
+// 2026-12-30 REL-8：启动顺序显式化——基础库表/PRAGMA 先由 SQLiteSchemaInitializer 建好，再跑本模块建表
+@org.springframework.context.annotation.DependsOn("SQLiteSchemaInitializer")
 @Component
 public class FixSchemaInitializer {
 

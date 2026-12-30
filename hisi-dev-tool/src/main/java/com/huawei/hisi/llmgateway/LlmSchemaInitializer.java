@@ -11,6 +11,8 @@ import jakarta.annotation.PostConstruct;
  * LLM 网关的 SQLite 建表（照 {@code WorkbenchSchemaInitializer} 的模块化写法）。
  * 每日清理由 {@code LlmCallLogCleaner} 负责。
  */
+// 2026-12-30 REL-8：启动顺序显式化——基础库表/PRAGMA 先由 SQLiteSchemaInitializer 建好，再跑本模块建表
+@org.springframework.context.annotation.DependsOn("SQLiteSchemaInitializer")
 @Component
 public class LlmSchemaInitializer {
 

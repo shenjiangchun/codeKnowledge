@@ -17,6 +17,8 @@ import jakarta.annotation.PostConstruct;
  *   <li>{@code eval_candidate}：从历史会话挑出的黄金集候选（人工确认后才转成用例）</li>
  * </ul>
  */
+// 2026-12-30 REL-8：启动顺序显式化——基础库表/PRAGMA 先由 SQLiteSchemaInitializer 建好，再跑本模块建表
+@org.springframework.context.annotation.DependsOn("SQLiteSchemaInitializer")
 @Component
 public class EvalSchemaInitializer {
 

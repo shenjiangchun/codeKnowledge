@@ -3,7 +3,13 @@ package com.huawei.hisi.agentcli;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 
@@ -55,5 +61,47 @@ class CommandRunnerTest {
                 List.of("node", "-e", "setTimeout(()=>{}, 60000)"), null,
                 null, Map.of(), 30_000, () -> true, null);
         assertTrue(outcome.durationMs() < 10_000, "取消立即生效 duration=" + outcome.durationMs());
+    }
+
+    @Test
+    @DisplayName("REL-4：字节按 1 字节分块到达时仍按完整行交付（含中文跨块不截断、CRLF 去 \\r）")
+    void pumpDeliversCompleteLinesEvenWhenBytesSplit() throws Exception {
+        byte[] raw = "{\"a\":\"中文\"}\n{\"b\":2}\r\n{\"tail\":true}".getBytes(StandardCharsets.UTF_8);
+        InputStream oneByteAtATime = new InputStream() {
+            int pos = 0;
+
+            @Override
+            public int read() {
+                return pos < raw.length ? (raw[pos++] & 0xFF) : -1;
+            }
+
+            @Override
+            public int read(byte[] b, int off, int len) {
+                if (pos >= raw.length) {
+                    return -1;
+                }
+                b[off] = raw[pos++];
+                return 1;
+            }
+        };
+        List<String> lines = Collections.synchronizedList(new ArrayList<>());
+        ByteArrayOutputStream sink = new ByteArrayOutputStream();
+        Thread t = runner.pump(oneByteAtATime, sink, lines::add);
+        t.join(3000);
+        assertEquals(List.of("{\"a\":\"中文\"}", "{\"b\":2}", "{\"tail\":true}"), lines);
+        assertEquals(new String(raw, StandardCharsets.UTF_8), sink.toString(StandardCharsets.UTF_8));
+    }
+
+    @Test
+    @DisplayName("REL-4：stdout 采集有上限（超出丢弃），行监听不受采集上限影响")
+    void stdoutCaptureIsCapped() throws Exception {
+        byte[] raw = "0123456789ABCDEF\n".getBytes(StandardCharsets.UTF_8);
+        CommandRunner small = new CommandRunner(Map.of(), 8);
+        ByteArrayOutputStream sink = new ByteArrayOutputStream();
+        List<String> lines = new ArrayList<>();
+        Thread t = small.pump(new ByteArrayInputStream(raw), sink, lines::add);
+        t.join(3000);
+        assertEquals(8, sink.size(), "采集应封顶 8 字节");
+        assertEquals(List.of("0123456789ABCDEF"), lines);
     }
 }

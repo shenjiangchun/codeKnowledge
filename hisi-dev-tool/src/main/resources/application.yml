@@ -183,9 +183,20 @@ logging:
     # 抑制 Neo4j id() 弃用警告（Spring Data Neo4j 内部使用）
     org.springframework.data.neo4j.cypher.deprecation: error
     org.springframework.data.neo4j.cypher.unrecognized: error
-    # 只对关键模块开启debug
-    com.huawei.hisi.neo4j: debug
-    com.huawei.hisi.knowledgegraph: debug
+    # 2026-12-30 REL-5：knowledgegraph/neo4j 的 DEBUG 已挪到 application-dev.yml（dev profile 默认激活），
+    # 生产/远端不再常开 DEBUG，避免大仓构建时放大日志 IO 与磁盘占用
+
+# ==================== 可观测性（REL-5，2026-12-30） ====================
+# 只暴露 health/metrics/prometheus；/actuator/health 继续匿名供看门狗与探针，
+# metrics/prometheus 由 AdminOnlyInterceptor 限制为仅管理员可读。
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,metrics,prometheus
+  endpoint:
+    health:
+      show-details: never
 
 # 日志云配置
 logcloud:

@@ -93,4 +93,23 @@ class SqliteWalAndWriteQueueTest {
         assertEquals(threads * perThread, total, "计数必须精确（无丢写）");
         ds.close();
     }
+
+    @Test
+    @DisplayName("REL-7：单写者卡住时 write 有超时（不再无限 get()），抛出明确异常")
+    void writeTimesOutWhenWriterStuck() {
+        queue.writeTimeoutMs = 80;
+        long start = System.currentTimeMillis();
+        IllegalStateException ex = org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class,
+                () -> queue.write(() -> {
+                    try {
+                        Thread.sleep(300);
+                    } catch (InterruptedException ignored) {
+                        // cancel(true) 会打断这里
+                    }
+                    return 1;
+                }));
+        long elapsed = System.currentTimeMillis() - start;
+        assertTrue(ex.getMessage().contains("写队列等待超时"), "应提示写队列超时: " + ex.getMessage());
+        assertTrue(elapsed < 2000, "超时应尽快返回 elapsed=" + elapsed);
+    }
 }

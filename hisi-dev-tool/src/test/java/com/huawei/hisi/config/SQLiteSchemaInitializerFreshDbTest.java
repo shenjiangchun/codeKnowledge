@@ -67,4 +67,35 @@ class SQLiteSchemaInitializerFreshDbTest {
         assertTrue(String.valueOf(repos.get(0).get("repository_key")).matches("[0-9a-f]{64}"),
                 "repository_key 应为 64 位小写十六进制（规范化路径 SHA-256）");
     }
+
+    @Test
+    void migrationVersionRecordedAndGenerationTaskIndexesExist() {
+        // REL-8（2026-12-30）：一次性迁移执行后写入 schema_migration，后续启动按版本跳过
+        SingleConnectionDataSource dataSource =
+                new SingleConnectionDataSource("jdbc:sqlite::memory:", "", "", true);
+        dataSource.setDriverClassName("org.sqlite.JDBC");
+        JdbcTemplate jdbc = new JdbcTemplate(dataSource);
+        SQLiteSchemaInitializer initializer = new SQLiteSchemaInitializer(jdbc, new BCryptPasswordEncoder(), "");
+
+        initializer.initialize();
+
+        List<String> applied = jdbc.queryForList("SELECT id FROM schema_migration", String.class);
+        assertTrue(applied.contains("sqlite-2026-12-glossary-column-rename"), "术语列改名迁移应记录版本，实际: " + applied);
+        assertTrue(applied.contains("sqlite-2026-12-kg-schedule-build-mode"), "kg_schedule 回填迁移应记录版本");
+        assertTrue(initializer.isMigrationApplied("sqlite-2026-12-glossary-column-rename"));
+        // 第二次调用 initialize：已记录迁移直接跳过（不重复执行）
+        initializer.initialize();
+        Integer after = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM schema_migration WHERE id = ?", Integer.class,
+                "sqlite-2026-12-glossary-column-rename");
+        assertEquals(1, after, "迁移版本应只有一条");
+
+        // REL-7：generation_task 复合索引存在
+        List<String> indexes = jdbc.queryForList(
+                "SELECT name FROM pragma_index_list('generation_task')", String.class);
+        assertTrue(indexes.contains("idx_generation_task_project_type"),
+                "generation_task(project_path, task_type, id) 索引缺失，实际: " + indexes);
+        assertTrue(indexes.contains("idx_generation_task_type_status"),
+                "generation_task(task_type, status) 索引缺失，实际: " + indexes);
+    }
 }

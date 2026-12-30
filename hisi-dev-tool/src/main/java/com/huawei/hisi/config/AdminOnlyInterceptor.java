@@ -242,6 +242,12 @@ public class AdminOnlyInterceptor implements HandlerInterceptor {
         if (uri.equals("/api/git/commits")) {
             return true;
         }
+        // 2026-12-30 REL-5：可观测面（/actuator/metrics、/actuator/prometheus 等）仅管理员可读；
+        // /actuator/health 保持匿名（看门狗与外部探针依赖）。
+        if (uri.equals("/actuator") || uri.startsWith("/actuator/")) {
+            boolean healthProbe = uri.equals("/actuator/health") || uri.startsWith("/actuator/health/");
+            return !healthProbe;
+        }
         // 拍板（2026-12-19）：技术债发现放行负责人/成员——架构快照持久化（persist 默认 true）不再仅管理员：
         // 登录即可调用（登录闸见 isLoginRequiredReadGet），快照归属与数据范围由控制器按项目裁决
         return false;

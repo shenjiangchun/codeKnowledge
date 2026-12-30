@@ -2,7 +2,8 @@
 import { onMounted, onUnmounted, ref, nextTick } from 'vue'
 import { ElCard, ElDrawer, ElRadioGroup, ElRadioButton, ElEmpty, ElTag, ElMessage } from 'element-plus'
 import { knowledgeGraphApi, type LayerDomainClass } from '@/api/knowledgeGraph'
-import * as echarts from 'echarts'
+import * as echarts from 'echarts/core'
+import '@/utils/echartsSetup'
 import { chartColors } from '@/constants/chartColors'
 
 const props = defineProps<{ projectPaths: string[] }>()

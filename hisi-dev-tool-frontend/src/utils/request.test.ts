@@ -330,7 +330,7 @@ describe('request.ts 响应拦截器', () => {
       }))
     })
 
-    test('最终轮 #14：请求超时要说「2 分钟没返回」，停留更久、可以手动关，不再和断连混成一句话', async () => {
+    test('最终轮 #14：请求超时给出明确提示并停留更久、可手动关（A4 起文案不再写死 2 分钟）', async () => {
       const error = {
         request: {},
         code: 'ECONNABORTED',
@@ -342,7 +342,8 @@ describe('request.ts 响应拦截器', () => {
       const { ElMessage } = await import('element-plus')
       expect(ElMessage).toHaveBeenCalledWith(expect.objectContaining({
         type: 'error',
-        message: '请求超时：服务端 2 分钟内没有返回结果。分析量可能太大，请缩小范围后重试',
+        // 2026-12-30 对齐 cb9595dc（A4）：超时文案不再写死「2 分钟」，改为说明后端未在限定时间内返回及处置建议
+        message: '请求超时：后端没有在限定时间内返回结果。可能正在重启、任务过重，或服务已失去响应（稍后可重试；仍不行请联系管理员重启后端）',
         duration: 8000,
         showClose: true,
       }))

@@ -18,10 +18,22 @@ public class CommandRunner {
 
     public record CommandOutcome(int exitCode, String stdout, String stderr, boolean timedOut, long durationMs) {}
 
+    /** stdout/stderr 采集上限（默认 16MB，超出部分丢弃）——防止子进程无限输出把堆打爆。 */
+    public static final int DEFAULT_MAX_CAPTURE_BYTES = 16 * 1024 * 1024;
+    /** 单行字节上限（默认 8MB）：超长无换行输出不无限堆积在行缓冲里。 */
+    static final int MAX_LINE_BYTES = 8 * 1024 * 1024;
+
     private final Map<String, String> baseEnv;
+    private final int maxCaptureBytes;
 
     public CommandRunner(Map<String, String> baseEnv) {
+        this(baseEnv, DEFAULT_MAX_CAPTURE_BYTES);
+    }
+
+    /** 测试用：可调小采集上限/行长上限。 */
+    CommandRunner(Map<String, String> baseEnv, int maxCaptureBytes) {
         this.baseEnv = baseEnv;
+        this.maxCaptureBytes = Math.max(1, maxCaptureBytes);
     }
 
     /** 探测：短超时跑 --version 类命令。 */
@@ -126,16 +138,41 @@ public class CommandRunner {
         }
     }
 
-    private Thread pump(InputStream in, ByteArrayOutputStream sink, java.util.function.Consumer<String> lineListener) {
+    /**
+     * 2026-12-30 REL-4：stdout 按行交付——{@code read()} 的块边界与行边界无关，之前把任意字节块当一行交给
+     * NDJSON 解析（一块含多条 JSON 或一条被拆两块都会静默丢事件，多字节 UTF-8 跨块还会乱码）。
+     * 现在缓冲到换行符才解码交付完整一行（去掉行尾 \r），EOF 时交付残留的最后一行；
+     * 采集总量与单行长度都有上限，防止无界输出占满堆。
+     */
+    Thread pump(InputStream in, ByteArrayOutputStream sink, java.util.function.Consumer<String> lineListener) {
         Thread t = new Thread(() -> {
             byte[] buf = new byte[8192];
+            ByteArrayOutputStream lineBuf = lineListener != null ? new ByteArrayOutputStream() : null;
+            long captured = 0;
             int n;
             try {
                 while ((n = in.read(buf)) != -1) {
-                    sink.write(buf, 0, n);
-                    if (lineListener != null) {
-                        lineListener.accept(new String(buf, 0, n, StandardCharsets.UTF_8));
+                    if (captured < maxCaptureBytes) {
+                        int room = (int) Math.min(n, maxCaptureBytes - captured);
+                        sink.write(buf, 0, room);
+                        captured += room;
                     }
+                    if (lineListener != null) {
+                        int start = 0;
+                        for (int i = 0; i < n; i++) {
+                            if (buf[i] == '\n') {
+                                appendLineBytes(lineBuf, buf, start, i - start);
+                                emitLine(lineBuf, lineListener);
+                                start = i + 1;
+                            }
+                        }
+                        if (start < n) {
+                            appendLineBytes(lineBuf, buf, start, n - start);
+                        }
+                    }
+                }
+                if (lineListener != null && lineBuf.size() > 0) {
+                    emitLine(lineBuf, lineListener);
                 }
             } catch (IOException ignored) {
                 // 进程被强杀时流关闭属正常
@@ -144,6 +181,28 @@ public class CommandRunner {
         t.setDaemon(true);
         t.start();
         return t;
+    }
+
+    /** 追加一行的字节到行缓冲（不超过 MAX_LINE_BYTES，超出丢弃）。 */
+    private void appendLineBytes(ByteArrayOutputStream lineBuf, byte[] buf, int off, int len) {
+        if (len <= 0) {
+            return;
+        }
+        int room = MAX_LINE_BYTES - lineBuf.size();
+        if (room > 0) {
+            lineBuf.write(buf, off, Math.min(room, len));
+        }
+    }
+
+    /** 交付完整一行（去行尾 \r，不跨多字节字符切分——整行一次 UTF-8 解码）。 */
+    private static void emitLine(ByteArrayOutputStream lineBuf, java.util.function.Consumer<String> listener) {
+        byte[] raw = lineBuf.toByteArray();
+        lineBuf.reset();
+        int len = raw.length;
+        if (len > 0 && raw[len - 1] == '\r') {
+            len--;
+        }
+        listener.accept(new String(raw, 0, len, StandardCharsets.UTF_8));
     }
 
     /** 便捷：默认环境（继承 + baseEnv）。 */

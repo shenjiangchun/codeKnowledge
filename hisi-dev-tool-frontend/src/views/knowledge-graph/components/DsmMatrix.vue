@@ -2,7 +2,8 @@
 import { onMounted, onUnmounted, ref, watch, nextTick, computed } from 'vue'
 import { knowledgeGraphApi, type DsmData } from '@/api/knowledgeGraph'
 import { ElSkeleton, ElEmpty, ElAlert, ElTag, ElSelect, ElOption, ElButton, ElMessage } from 'element-plus'
-import * as echarts from 'echarts'
+import * as echarts from 'echarts/core'
+import '@/utils/echartsSetup'
 import { chartColors } from '@/constants/chartColors'
 
 /** 全量类调用图（快照离线类级下钻数据源） */

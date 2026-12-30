@@ -12,7 +12,8 @@ import {
 } from '@/api/knowledgeGraph'
 import LayerDomainDiff from './LayerDomainDiff.vue'
 import DsmMatrix from './DsmMatrix.vue'
-import * as echarts from 'echarts'
+import * as echarts from 'echarts/core'
+import '@/utils/echartsSetup'
 import { chartColors } from '@/constants/chartColors'
 
 const props = defineProps<{ projectPaths: string[]; language?: string }>()

@@ -488,7 +488,8 @@
 <script setup lang="ts">
 import { ref, computed, watch, nextTick } from 'vue'
 import { ElMessage } from 'element-plus'
-import * as echarts from 'echarts'
+import * as echarts from 'echarts/core'
+import '@/utils/echartsSetup'
 import { chartColors } from '@/constants/chartColors'
 import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'

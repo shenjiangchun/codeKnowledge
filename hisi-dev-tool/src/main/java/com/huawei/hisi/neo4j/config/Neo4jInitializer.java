@@ -46,7 +46,9 @@ public class Neo4jInitializer {
         "CREATE CONSTRAINT component_componentId_unique IF NOT EXISTS FOR (c:Component) REQUIRE c.componentId IS UNIQUE",
         "CREATE CONSTRAINT apiClient_apiClientId_unique IF NOT EXISTS FOR (a:ApiClient) REQUIRE a.apiClientId IS UNIQUE",
         "CREATE CONSTRAINT frontendRoute_frontendRouteId_unique IF NOT EXISTS FOR (r:FrontendRoute) REQUIRE r.frontendRouteId IS UNIQUE",
-        "CREATE CONSTRAINT aggCheckpoint_checkpointId_unique IF NOT EXISTS FOR (a:AggregationCheckpoint) REQUIRE a.checkpointId IS UNIQUE"
+        "CREATE CONSTRAINT aggCheckpoint_checkpointId_unique IF NOT EXISTS FOR (a:AggregationCheckpoint) REQUIRE a.checkpointId IS UNIQUE",
+        // 2026-12-30 REL-8：迁移版本记录节点（见 initialize 里的 BACKFILL 按版本守卫）
+        "CREATE CONSTRAINT schemaMigration_id_unique IF NOT EXISTS FOR (m:SchemaMigration) REQUIRE m.id IS UNIQUE"
     );
 
     /**
@@ -178,6 +180,27 @@ public class Neo4jInitializer {
         "MATCH (mod:ModuleNode) WHERE mod.layerRole = 'MAPPER' SET mod.layerRole = 'REPOSITORY'"
     );
 
+    /** 与 {@link #BACKFILL_STATEMENTS} 一一对应的迁移版本 id（写入 :SchemaMigration 节点）。 */
+    static final List<String> BACKFILL_MIGRATION_IDS = List.of(
+        "neo4j-backfill-remove-publicProjectPath",
+        "neo4j-backfill-module-layerRole-DATA-to-MODEL",
+        "neo4j-backfill-module-layerRole-MAPPER-to-REPOSITORY"
+    );
+
+    /** REL-8：该迁移是否已执行并记录（:SchemaMigration 节点存在）。 */
+    private static boolean isMigrationRecorded(Session session, String migrationId) {
+        return session.run(
+                "MATCH (m:SchemaMigration {id: $id}) RETURN count(m) AS cnt",
+                Map.of("id", migrationId)).single().get("cnt").asLong() > 0;
+    }
+
+    /** REL-8：记录迁移已执行。 */
+    private static void recordMigration(Session session, String migrationId) {
+        session.run(
+                "MERGE (m:SchemaMigration {id: $id}) SET m.appliedAt = datetime()",
+                Map.of("id", migrationId)).consume();
+    }
+
     /**
      * 应用启动完成后执行初始化
      */
@@ -258,15 +281,23 @@ public class Neo4jInitializer {
                 }
             }
 
-            // 执行一次性数据回填（幂等）
-            log.info("执行数据回填语句...");
-            for (String cypher : BACKFILL_STATEMENTS) {
+            // 执行一次性数据回填（REL-8：按 SchemaMigration 版本记录守卫——首次启动执行一次并记录，
+            // 之后每次启动跳过，不再每启全图 MATCH(n) 回填；执行失败则不记录，下次启动重试）
+            log.info("执行数据回填语句（按迁移版本守卫）...");
+            for (int i = 0; i < BACKFILL_STATEMENTS.size(); i++) {
+                String cypher = BACKFILL_STATEMENTS.get(i);
+                String migrationId = i < BACKFILL_MIGRATION_IDS.size() ? BACKFILL_MIGRATION_IDS.get(i) : "backfill-" + i;
                 try {
+                    if (isMigrationRecorded(session, migrationId)) {
+                        log.debug("回填迁移 {} 已执行过，跳过", migrationId);
+                        continue;
+                    }
                     session.run(cypher).consume();
+                    recordMigration(session, migrationId);
                     successCount++;
-                    log.debug("成功执行回填语句: {}", cypher);
+                    log.debug("成功执行回填语句: {}", migrationId);
                 } catch (Exception e) {
-                    log.warn("执行回填语句失败: {} - {}", cypher, e.getMessage());
+                    log.warn("执行回填语句失败: {} - {}", migrationId, e.getMessage());
                     failCount++;
                 }
             }

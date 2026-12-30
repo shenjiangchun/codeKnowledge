@@ -48,6 +48,10 @@ public class GenerationTaskRepository {
 
     /**
      * Insert a new task. Returns the task with its generated id.
+     *
+     * <p>2026-12-30 REL-7：优先用 JDBC 生成键（{@code RETURN_GENERATED_KEYS}）取新 id，
+     * 不再每次 insert 都回查 {@code ORDER BY id DESC LIMIT 1}（长年运行 generation_task 变大后是全表排序）；
+     * 驱动拿不到生成键时才回退旧查询。</p>
      */
     public GenerationTask insert(GenerationTask task) {
         String sql = """
@@ -55,20 +59,40 @@ public class GenerationTaskRepository {
                 success_count, fail_count, error_message, started_at, finished_at)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """;
-        jdbcTemplate.update(sql,
-            task.getTaskType(),
-            task.getProjectPath(),
-            task.getStatus() != null ? task.getStatus() : "PENDING",
-            task.getProgress() != null ? task.getProgress() : 0,
-            task.getTotalCount() != null ? task.getTotalCount() : 0,
-            task.getSuccessCount() != null ? task.getSuccessCount() : 0,
-            task.getFailCount() != null ? task.getFailCount() : 0,
-            task.getErrorMessage(),
-            task.getStartedAt(),
-            task.getFinishedAt()
-        );
+        org.springframework.jdbc.support.GeneratedKeyHolder keyHolder =
+                new org.springframework.jdbc.support.GeneratedKeyHolder();
+        jdbcTemplate.update(connection -> {
+            java.sql.PreparedStatement ps = connection.prepareStatement(sql, java.sql.Statement.RETURN_GENERATED_KEYS);
+            ps.setString(1, task.getTaskType());
+            ps.setString(2, task.getProjectPath());
+            ps.setString(3, task.getStatus() != null ? task.getStatus() : "PENDING");
+            ps.setInt(4, task.getProgress() != null ? task.getProgress() : 0);
+            ps.setInt(5, task.getTotalCount() != null ? task.getTotalCount() : 0);
+            ps.setInt(6, task.getSuccessCount() != null ? task.getSuccessCount() : 0);
+            ps.setInt(7, task.getFailCount() != null ? task.getFailCount() : 0);
+            ps.setString(8, task.getErrorMessage());
+            ps.setObject(9, task.getStartedAt());
+            ps.setObject(10, task.getFinishedAt());
+            return ps;
+        }, keyHolder);
 
-        // Retrieve the generated task by querying the latest for this project and type
+        Number generatedId = null;
+        try {
+            generatedId = keyHolder.getKey();
+        } catch (Exception ignored) {
+            // 某些驱动返回多列/空键；走回退查询
+        }
+        if (generatedId != null) {
+            long id = generatedId.longValue();
+            Optional<GenerationTask> byId = findById(id);
+            if (byId.isPresent()) {
+                return byId.get();
+            }
+            task.setId(id);
+            return task;
+        }
+
+        // Fallback: Retrieve the generated task by querying the latest for this project and type
         Optional<GenerationTask> insertedTask = findLatestByProjectPathAndType(task.getProjectPath(), task.getTaskType());
         if (insertedTask.isPresent()) {
             return insertedTask.get();
@@ -313,5 +337,19 @@ public class GenerationTaskRepository {
     public void deleteByProjectPath(String projectPath) {
         String sql = "DELETE FROM generation_task WHERE project_path = ?";
         jdbcTemplate.update(sql, projectPath);
+    }
+
+    /**
+     * 2026-12-30 REL-7：保留期清理——删除 cutoff 之前已结束（COMPLETED/FAILED）的任务行。
+     * 此前 generation_task 只增不减，长年运行后按 project_path/type 的轮询查询越来越慢。
+     *
+     * @param cutoffEpochSeconds 以秒为单位的截止时间（created_at < cutoff 的行被删除）
+     * @return 删除行数
+     */
+    public int deleteFinishedBefore(long cutoffEpochSeconds) {
+        return jdbcTemplate.update(
+                "DELETE FROM generation_task WHERE status IN ('COMPLETED','FAILED') "
+                        + "AND created_at IS NOT NULL AND created_at < ?",
+                cutoffEpochSeconds);
     }
 }

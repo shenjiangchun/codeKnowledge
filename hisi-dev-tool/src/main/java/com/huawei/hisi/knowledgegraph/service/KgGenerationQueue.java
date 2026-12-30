@@ -77,6 +77,9 @@ public class KgGenerationQueue {
     /** 队列深度上限（2026-12-30 治理）：排队数达到上限后拒绝新入队，防止反复触发把队列堆到几小时。 */
     @org.springframework.beans.factory.annotation.Value("${hisi.kg.queue.max-size:200}")
     int maxQueueSize = 200;
+    /** 2026-12-30 REL-7：generation_task 历史任务保留天数（<=0 关闭）；启动时清理更早的 COMPLETED/FAILED 行。 */
+    @org.springframework.beans.factory.annotation.Value("${hisi.kg.task-retention-days:30}")
+    int taskRetentionDays = 30;
 
     private final LinkedBlockingQueue<QueueItem> queue = new LinkedBlockingQueue<>();
     /** 2026-12-29 统一线程池管理：消费者线程由 Spring 托管池（AsyncConfig#kgQueueExecutor）承载。 */
@@ -119,9 +122,47 @@ public class KgGenerationQueue {
     @PostConstruct
     public void init() {
         recoverOrphanTasks();
+        purgeOldTasks();
         // 2026-12-29 统一线程池管理：消费者不再自建线程，交给 Spring 托管池（kgQueueExecutor，core=1）
-        consumerExecutor.execute(this::consumeLoop);
+        // 2026-12-30 REL-2：外包一层守护——即使 Error（OOM/StackOverflow）逃出消费循环，也会重新拉起消费者，
+        // 避免队列永久停在 PENDING 无人消费。
+        consumerExecutor.execute(this::consumeLoopGuarded);
         log.info("[KG Queue] Consumer started on managed executor");
+    }
+
+    /** REL-7：清理超过保留期的已结束任务（COMPLETED/FAILED），防止 generation_task 只增不减。 */
+    private void purgeOldTasks() {
+        if (taskRetentionDays <= 0) {
+            return;
+        }
+        try {
+            long cutoff = System.currentTimeMillis() / 1000L - taskRetentionDays * 86400L;
+            int deleted = taskRepository.deleteFinishedBefore(cutoff);
+            if (deleted > 0) {
+                log.info("[KG Queue] 保留期清理：删除 {} 天前的已结束任务 {} 条", taskRetentionDays, deleted);
+            }
+        } catch (Exception e) {
+            log.warn("[KG Queue] 保留期清理失败（忽略，不影响启动）: {}", e.getMessage());
+        }
+    }
+
+    /** 消费循环守护：循环异常退出（含 Error）时重新提交；正常退出（running=false）不再重启。 */
+    private void consumeLoopGuarded() {
+        try {
+            consumeLoop();
+        } catch (Throwable t) {
+            log.error("[KG Queue] 消费循环异常退出（running={}），5 秒后重新拉起", running, t);
+            if (running) {
+                sleepQuietly(5000);
+                if (running) {
+                    try {
+                        consumerExecutor.execute(this::consumeLoopGuarded);
+                    } catch (Throwable again) {
+                        log.error("[KG Queue] 消费循环重新拉起失败", again);
+                    }
+                }
+            }
+        }
     }
 
     /**
@@ -437,10 +478,16 @@ public class KgGenerationQueue {
 
                 try {
                     processItem(item);
-                } catch (Exception e) {
+                } catch (Throwable t) {
+                    // REL-2：之前只 catch Exception——OOM/StackOverflow 等 Error 逃出后消费循环线程消失，
+                    // 队列永久停摆且无告警。这里兜住所有 Throwable：标 FAILED（截断消息）后继续消费下一个。
                     log.error("[KG Queue] Failed: projectPath={}, error={}",
-                            item.projectPath(), e.getMessage(), e);
-                    taskRepository.updateFailed(item.taskId(), e.getMessage());
+                            item.projectPath(), t.getMessage(), t);
+                    try {
+                        taskRepository.updateFailed(item.taskId(), truncateForTaskError(t));
+                    } catch (Throwable ignored) {
+                        log.error("[KG Queue] 标记任务失败时再次异常（继续消费）: taskId={}", item.taskId(), ignored);
+                    }
                 } finally {
                     // 图谱可能已变（成败都算）：路径翻译层的已收录路径目录下次访问重新加载
                     graphPathCatalog.evictAll();
@@ -724,6 +771,15 @@ public class KgGenerationQueue {
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }
+    }
+
+    /** 任务失败消息截断到 500 字：Error 的 message 可能为 null/超长，避免写库异常或把日志写爆。 */
+    static String truncateForTaskError(Throwable t) {
+        String msg = t == null ? null : t.getMessage();
+        if (msg == null || msg.isBlank()) {
+            msg = t == null ? "未知错误" : t.getClass().getSimpleName();
+        }
+        return msg.length() > 500 ? msg.substring(0, 500) : msg;
     }
 
     private KnowledgeGraphTask toKnowledgeGraphTask(GenerationTask gt) {

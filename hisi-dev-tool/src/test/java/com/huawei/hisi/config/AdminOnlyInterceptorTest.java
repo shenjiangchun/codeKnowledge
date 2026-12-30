@@ -370,4 +370,23 @@ class AdminOnlyInterceptorTest {
                     .as(req[0] + " " + req[1]).isTrue();
         }
     }
+
+    @Test
+    @DisplayName("REL-5：可观测面 /actuator/metrics、/actuator/prometheus 仅管理员可读；/actuator/health 保持匿名")
+    void actuatorMetricsAreAdminOnlyAndHealthStaysAnonymous() throws Exception {
+        // /actuator/health 匿名放行（看门狗与探针依赖）
+        assertThat(interceptor.preHandle(request("GET", "/actuator/health", null), response(), new Object())).isTrue();
+        // metrics/prometheus：匿名 401，成员 403，管理员 200
+        for (String uri : List.of("/actuator/metrics", "/actuator/metrics/hisi.kg.queue.depth", "/actuator/prometheus")) {
+            HttpServletResponse anon = response();
+            assertThat(interceptor.preHandle(request("GET", uri, null), anon, new Object())).as("anon " + uri).isFalse();
+            verify(anon).setStatus(401);
+            HttpServletResponse memberResp = response();
+            assertThat(interceptor.preHandle(request("GET", uri, new SecurityContext("alice", "MEMBER")), memberResp, new Object()))
+                    .as("member " + uri).isFalse();
+            verify(memberResp).setStatus(403);
+            assertThat(interceptor.preHandle(request("GET", uri, new SecurityContext("root", "ADMIN")), response(), new Object()))
+                    .as("admin " + uri).isTrue();
+        }
+    }
 }

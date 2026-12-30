@@ -1,0 +1,7 @@
+# 开发环境（application.yml 默认激活 dev,local；远端可用 SPRING_PROFILES_ACTIVE 覆盖）
+# 2026-12-30 REL-5：knowledgegraph / neo4j 的 DEBUG 从基础 application.yml 挪到这里——
+# 生产/远端默认 INFO，避免大仓构建时 DEBUG 日志放大 IO 与磁盘占用；本地开发仍保持详细日志。
+logging:
+  level:
+    com.huawei.hisi.neo4j: debug
+    com.huawei.hisi.knowledgegraph: debug
