@@ -112,8 +112,14 @@ public class MergeAnalysisController {
 
     @GetMapping("/branches")
     public ApiResponse<List<String>> listBranches(@RequestParam String projectPath) {
-        List<String> branches = diffExtractService.listBranches(projectPath);
-        return ApiResponse.success(branches);
+        // 2026-12-31 探索：非 git 路径/不存在路径原本抛 RuntimeException → 全局 500「服务内部错误」；
+        // 这是调用方给错路径，属于输入错误，转成 400 并保留简短原因。
+        try {
+            List<String> branches = diffExtractService.listBranches(projectPath);
+            return ApiResponse.success(branches);
+        } catch (RuntimeException e) {
+            return ApiResponse.error(400, "无法读取仓库分支：" + e.getMessage());
+        }
     }
 
     /** 冲突预检（F3）：只做三方合并探测，不解析 diff；开始分析前可以先问一句「这两个分支能不能自动合并」。 */
@@ -121,14 +127,22 @@ public class MergeAnalysisController {
     public ApiResponse<DiffResult.MergeConflict> detectConflict(@RequestParam String projectPath,
                                                                @RequestParam String sourceBranch,
                                                                @RequestParam String targetBranch) {
-        return ApiResponse.success(diffExtractService.detectMergeConflict(projectPath, sourceBranch, targetBranch));
+        try {
+            return ApiResponse.success(diffExtractService.detectMergeConflict(projectPath, sourceBranch, targetBranch));
+        } catch (RuntimeException e) {
+            return ApiResponse.error(400, "无法读取仓库做冲突预检：" + e.getMessage());
+        }
     }
 
     @PostMapping("/diff")
     public ApiResponse<DiffResult> getDiff(@RequestBody DiffRequest request) {
-        DiffResult result = diffExtractService.extractDiff(
-                request.projectPath(), request.sourceBranch(), request.targetBranch());
-        return ApiResponse.success(result);
+        try {
+            DiffResult result = diffExtractService.extractDiff(
+                    request.projectPath(), request.sourceBranch(), request.targetBranch());
+            return ApiResponse.success(result);
+        } catch (RuntimeException e) {
+            return ApiResponse.error(400, "无法提取分支差异：" + e.getMessage());
+        }
     }
 
     @PostMapping("/sessions")

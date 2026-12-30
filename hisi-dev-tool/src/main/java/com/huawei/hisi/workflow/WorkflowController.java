@@ -59,8 +59,13 @@ public class WorkflowController {
     protected final AgentEventRepository eventRepository;
     protected final DagExecutor dagExecutor;
 
-    @Value("${ram.sse.timeout-ms:300000}")
-    private long sseTimeoutMs = 300_000;
+    /**
+     * SSE 流总时长：默认 30 分钟（原 5 分钟）。2026-12-31 探索：架构深度分析真机跑 4.9 分钟时就贴上 5 分钟上限，
+     * 终态事件/RUN_COMPLETED 的推送与超时收尾竞态，页面「运行中」标签迟迟不更新（e2e-real 02 整条用例耗 15.3 分钟，
+     * 循环耗尽后才通过）。与 RamController/合入分析 SSE 的 30 分钟对齐。
+     */
+    @Value("${ram.sse.timeout-ms:1800000}")
+    private long sseTimeoutMs = 1_800_000;
 
     @Value("${ram.sse.poll-interval-ms:3000}")
     private long ssePollIntervalMs = 3_000;

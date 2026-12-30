@@ -56,4 +56,16 @@ describe('computeDagLayout', () => {
     const ad = out.edges.find((e) => e.from === 'A' && e.to === 'D')!
     expect(ad.dashed).toBe(true)
   })
+
+  it('empty graph falls back to the given canvas size instead of non-finite width/height', () => {
+    // 2026-12-31 探索：/ram/graph/:sid 直接刷新时 store 为空 → 空图 → 原实现返回 -Infinity，
+    // SVG viewBox="0 0 -Infinity -Infinity" 触发浏览器控制台错误。
+    const out = computeDagLayout({ width: 800, height: 500, seeds: [], edges: [] })
+    expect(out.nodes).toEqual([])
+    expect(out.edges).toEqual([])
+    expect(Number.isFinite(out.width)).toBe(true)
+    expect(Number.isFinite(out.height)).toBe(true)
+    expect(out.width).toBe(800)
+    expect(out.height).toBe(500)
+  })
 })

@@ -116,6 +116,19 @@ class ArchitectureDiagnosisControllerTest {
     }
 
     @Test
+    @DisplayName("快照历史：scope/projectPath 都缺时返回 400（修复前 List.of(null) NPE → HTTP 500）")
+    void getSnapshots_missingScopeReturns400() {
+        var controller = controller();
+
+        var resp = controller.getSnapshots(null, null, 20);
+
+        assertThat(resp.isSuccess()).isFalse();
+        assertThat(resp.getCode()).isEqualTo(400);
+        verify(snapshotRepository, org.mockito.Mockito.never())
+                .listTrendByScope(anyString(), org.mockito.ArgumentMatchers.anyInt());
+    }
+
+    @Test
     @DisplayName("诊断入口路径口径：remote_project 的裸名/相对路径扩成 clone 全路径，与 Neo4j projectPath 一致")
     void getReport_expandsBareNamesToFullPaths() {
         when(remoteProjectService.list()).thenReturn(List.of(

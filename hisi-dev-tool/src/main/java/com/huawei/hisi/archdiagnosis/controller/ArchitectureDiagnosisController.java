@@ -99,9 +99,15 @@ public class ArchitectureDiagnosisController {
             @RequestParam(required = false) String scope,
             @RequestParam(required = false) String projectPath,
             @RequestParam(defaultValue = "20") int limit) {
+        // 2026-12-31 探索：scope/projectPath 都缺时 List.of(null) 先抛 NPE → HTTP 500，下面的 400 检查是死代码。
+        // 先判空再构造 List。
+        String rawScope = (scope != null && !scope.isBlank()) ? scope : projectPath;
+        if (rawScope == null || rawScope.isBlank()) {
+            return ApiResponse.error(400, "scope or projectPath required");
+        }
         RemotePathIndex idx = remotePathIndex();
         String resolvedScope = ProjectPathResolver.expandToFullPaths(
-                        List.of(scope != null ? scope : projectPath), idx.fullByLocal(), idx.fullPaths())
+                        List.of(rawScope), idx.fullByLocal(), idx.fullPaths())
                 .stream().findFirst().orElse("");
         if (resolvedScope == null || resolvedScope.isBlank()) {
             return ApiResponse.error(400, "scope or projectPath required");

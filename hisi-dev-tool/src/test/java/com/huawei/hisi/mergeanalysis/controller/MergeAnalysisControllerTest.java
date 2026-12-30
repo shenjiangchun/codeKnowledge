@@ -184,6 +184,30 @@ class MergeAnalysisControllerTest {
     }
 
     @Test
+    @DisplayName("分支列表：非法仓库路径返回 400 而不是 500（探索发现原为未捕获 RuntimeException → 500）")
+    void branchesInvalidRepoReturns400() throws Exception {
+        when(diffExtractService.listBranches("/not-a-repo"))
+                .thenThrow(new RuntimeException("Failed to list branches: repository not found"));
+
+        mockMvc.perform(get("/api/merge-analysis/branches").param("projectPath", "/not-a-repo"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(400));
+    }
+
+    @Test
+    @DisplayName("diff 提取：非法仓库路径返回 400 而不是 500")
+    void diffInvalidRepoReturns400() throws Exception {
+        when(diffExtractService.extractDiff("/not-a-repo", "a", "b"))
+                .thenThrow(new RuntimeException("Failed to extract diff: repository not found"));
+
+        mockMvc.perform(post("/api/merge-analysis/diff")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"projectPath\":\"/not-a-repo\",\"sourceBranch\":\"a\",\"targetBranch\":\"b\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(400));
+    }
+
+    @Test
     @DisplayName("冲突预检（F3）：只调探测服务，原样返回结论")
     void conflictPrecheckReturnsTheVerdict() throws Exception {
         when(diffExtractService.detectMergeConflict("/repo", "feature", "master"))

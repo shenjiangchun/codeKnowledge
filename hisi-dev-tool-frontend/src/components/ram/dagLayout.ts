@@ -129,11 +129,16 @@ export function computeDagLayout(input: DagInput): DagOutput {
     }
   })
 
+  // 2026-12-31 探索：空图（没有 seeds/edges，例如直接刷新 /ram/graph/:sid，store 尚未装载）时
+  // dagre 的 graphInfo.width/height 不是有限数值 → viewBox 变成 "0 0 -Infinity -Infinity"（浏览器控制台报错）。
+  // 非有限尺寸一律回落到入参画布尺寸。
   const graphInfo = g.graph()
+  const width = Number.isFinite(graphInfo.width) ? (graphInfo.width as number) : input.width
+  const height = Number.isFinite(graphInfo.height) ? (graphInfo.height as number) : input.height
   return {
     nodes,
     edges,
-    width: graphInfo.width ?? input.width,
-    height: graphInfo.height ?? input.height
+    width,
+    height
   }
 }

@@ -70,6 +70,11 @@ public class ImpactPredictionController {
      */
     @PostMapping("/testcases")
     public ResponseEntity<List<TestCase>> generateTestCases(@RequestBody ImpactReport report) {
+        // 2026-12-31 探索：空 body {} 时 reportId 为空，服务层抛异常后被下面 catch 转成 HTTP 500 空响应；
+        // 这属于调用方输入不完整，按 400 返回。
+        if (report == null || report.getReportId() == null || report.getReportId().isBlank()) {
+            return ResponseEntity.badRequest().build();
+        }
         log.info("Received test case generation request for report: {}", report.getReportId());
 
         try {

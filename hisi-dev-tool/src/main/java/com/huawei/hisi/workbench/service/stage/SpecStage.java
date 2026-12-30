@@ -75,6 +75,9 @@ public class SpecStage implements StageHandler {
                   capture 只用来把这一步响应里的 id 记下来（对象里的 id，列表接口的数组里取不到），而且只在其后的步骤或用例用同名占位符时才写，
                   例如 {"target":"POST /api/rooms","capture":"roomId"} → GET /api/rooms/{roomId}；只是先发一个请求的步骤不要写 capture；
                   setup 的路径同样只能取自接口清单；
+                  注意：api 用例自身的请求体写在用例的 body 字段，不要写进 setup；setup 只放「为了让主请求能成功执行而必须先创建的其它数据」，
+                  每一步都必须成功（2xx）；不要把主请求本身（相同 target / 请求体）写进 setup（否则前置步骤会按 2xx 校验而失败）；
+                  期望 4xx 的负向用例通常不需要 setup，直接对 target 发请求并在 verify 写期望状态码；
                 - api 用例是黑盒请求：对真实启动的服务直接发请求、断言可观察的结果（状态码、响应体字段）；
                   不能靠 mock、@MockBean、测试替身或测试上下文预设内部状态，这类场景写成 unit 用例；
                   同一路径的不同用例要靠请求本身区分（不同的 id、参数、请求体），通过标准必须是真实服务在这些请求上的实际行为；
@@ -158,6 +161,11 @@ public class SpecStage implements StageHandler {
                 log.warn("[WorkbenchFix] Spec 生成失败 runId={} attempt={}: {}", ctx.run().getId(), attempt, e.getMessage());
                 payload = null;
                 continue;
+            }
+            // 2026-12-31 探索：模型偶发把主请求的 body 写进 setup（同 target 步骤）、主请求本身无 body，
+            // 导致 E2E 前置步骤按 2xx 校验而必败（wb-r28 真机：负向用例 POST /users email=null 被放进 setup → 400 → “前置步骤未通过”）。先确定性归位再校验。
+            if (normalizeApiCases(payload)) {
+                log.info("[WorkbenchFix] Spec 规范化：把 setup 中与主请求同 target 的请求体归位到用例 body runId={}", ctx.run().getId());
             }
             problems = problemsOf(payload, mappings, serviceE2e, projectStartable,
                     unionMappings(mappings, setupMappings));
@@ -312,6 +320,17 @@ public class SpecStage implements StageHandler {
                             }
                         }
                     }
+                    // 2026-12-31：主请求 body 为空、setup 却有同 target 的步骤 → 模型把主请求放进了 setup（E2E 前置步骤按 2xx 校验必败）
+                    if (request != null && blank(testCase.get("body"))) {
+                        for (Object step : setupSteps) {
+                            if (step instanceof Map<?, ?> setupMap
+                                    && sameRequest(parseRequest(String.valueOf(setupMap.get("target"))), request)) {
+                                problems.add("api 用例「" + testCase.get("name") + "」把主请求写进了 setup：主请求的请求体应写在用例自身的 body，"
+                                        + "setup 只放其它造数接口（且每一步必须成功返回 2xx）");
+                                break;
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -324,6 +343,57 @@ public class SpecStage implements StageHandler {
             problems.add("项目有 HTTP 接口，至少需要 1 条 api 或 e2e 用例");
         }
         return problems;
+    }
+
+    /**
+     * 2026-12-31 探索（wb-r28 真机）：模型偶发把主请求的请求体放进 setup（同 method+path 的步骤）、主请求自身无 body，
+     * 前置步骤要求成功（2xx），负向用例（期望 4xx）因此必败。这里做一次确定性归位：把同 target 的 setup 步骤的 body
+     * 提回用例自身的 body 并移除该步骤（只处理无 capture 的步骤；带 capture 的留给校验报错让模型修）。
+     *
+     * @return 是否发生了改动
+     */
+    @SuppressWarnings("unchecked")
+    static boolean normalizeApiCases(Map<String, Object> payload) {
+        if (payload == null || !(payload.get("testCases") instanceof List<?> cases)) {
+            return false;
+        }
+        boolean changed = false;
+        for (Object item : cases) {
+            if (!(item instanceof Map<?, ?>)) {
+                continue;
+            }
+            Map<String, Object> testCase = (Map<String, Object>) item;
+            if (!"api".equalsIgnoreCase(String.valueOf(testCase.get("type"))) || !blank(testCase.get("body"))) {
+                continue;
+            }
+            String[] main = parseRequest(String.valueOf(testCase.getOrDefault("target", "")));
+            if (main == null || !(testCase.get("setup") instanceof List<?> setup)) {
+                continue;
+            }
+            List<Object> kept = new ArrayList<>();
+            boolean caseChanged = false;
+            for (Object step : setup) {
+                if (step instanceof Map<?, ?> rawStep) {
+                    Map<String, Object> setupMap = (Map<String, Object>) rawStep;
+                    if (sameRequest(parseRequest(String.valueOf(setupMap.getOrDefault("target", ""))), main)
+                            && !blank(setupMap.get("body")) && blank(setupMap.get("capture"))) {
+                        testCase.put("body", String.valueOf(setupMap.get("body")).trim());
+                        caseChanged = true;
+                        continue;
+                    }
+                }
+                kept.add(step);
+            }
+            if (caseChanged) {
+                testCase.put("setup", kept);
+                changed = true;
+            }
+        }
+        return changed;
+    }
+
+    private static boolean sameRequest(String[] a, String[] b) {
+        return a != null && b != null && a[0].equals(b[0]) && a[1].equals(b[1]);
     }
 
     /**

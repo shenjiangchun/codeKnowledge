@@ -737,4 +737,40 @@ class StageGuardsTest {
         assertTrue(Files.exists(classes.resolve("A.class")), "只清报告，不动编译产物");
         TestsStage.deleteSurefireReports(worktree.resolve("missing"));
     }
+
+    @Test
+    void normalizeApiCasesHoistsMainBodyOutOfSetup() {
+        // 2026-12-31 探索（wb-r28 真机）：模型把主请求 body 写进了同 target 的 setup、主请求本身无 body
+        Map<String, Object> apiCase = testCase("api", "POST email 为 null 返回 4xx", "POST /users", "返回 400");
+        Map<String, Object> setupStep = new LinkedHashMap<>();
+        setupStep.put("target", "POST /users");
+        setupStep.put("body", "{\"name\":\"空邮箱用户\",\"email\":null}");
+        apiCase.put("setup", new ArrayList<>(List.of(setupStep)));
+        Map<String, Object> spec = specOf(
+                testCase("unit", "空邮箱抛 IllegalArgumentException", "com.a.UserServiceTest", "断言异常"),
+                apiCase);
+
+        assertTrue(SpecStage.normalizeApiCases(spec));
+
+        assertEquals("{\"name\":\"空邮箱用户\",\"email\":null}", apiCase.get("body"));
+        assertTrue(((List<?>) apiCase.get("setup")).isEmpty(), "同 target 的 setup 步骤应被移除");
+        assertTrue(SpecStage.problemsOf(spec, List.of("POST /users"), true, true, List.of("POST /users")).isEmpty());
+    }
+
+    @Test
+    void apiCaseWithMainRequestStillInSetupIsRejected() {
+        Map<String, Object> apiCase = testCase("api", "POST email 为 null 返回 4xx", "POST /users", "返回 400");
+        Map<String, Object> setupStep = new LinkedHashMap<>();
+        setupStep.put("target", "POST /users");
+        setupStep.put("body", "{}");
+        setupStep.put("capture", "x"); // 有 capture，规范化不归位 → 校验必须报错
+        apiCase.put("setup", new ArrayList<>(List.of(setupStep)));
+        Map<String, Object> spec = specOf(
+                testCase("unit", "空邮箱抛 IllegalArgumentException", "com.a.UserServiceTest", "断言异常"),
+                apiCase);
+
+        assertFalse(SpecStage.normalizeApiCases(spec));
+        assertTrue(SpecStage.problemsOf(spec, List.of("POST /users"), true, true, List.of("POST /users"))
+                .stream().anyMatch(p -> p.contains("把主请求写进了 setup")));
+    }
 }
