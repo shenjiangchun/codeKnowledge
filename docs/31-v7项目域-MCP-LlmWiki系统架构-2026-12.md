@@ -971,5 +971,60 @@ flowchart TB
 
 ---
 
+## 9. 风险重评 v2（2026-12-31，内网缺陷清单修复后）
+
+> 触发：同日内网反馈「增量图谱 / 语义 / 向量链路缺陷清单」9 项（内网 D1–D9，已在 `b2fb047a` 修复并全量回归）。这些缺陷虽在 KG/语义/向量链路，但暴露的 5 类系统性病灶**直接命中本架构的 LlmWiki 生成管线、MCP 用户面、项目域迁移与部署机同步**。本节重新评估 §7 路线与 §1–§6 设计的风险，并给出新增约束。
+
+### 9.1 从内网 D1–D9 提炼的 5 类系统性病灶与架构映射
+
+| 病灶 | 内网实证 | 对本架构的映射风险 | 必须写进实现的约束 |
+|---|---|---|---|
+| **① 双配置源覆盖**：`~/.hisi-devtool/application.yml`（设置页写入、被 `DevToolApplication` 挂成 higher-priority additional-location）覆盖 `config/application-local.yml`；默认模型名过期（GLM-4.7-Flash） | 内网 D1；仓库 12-29 事故（`.env` 覆盖 profile）；本次 12-31 再现 | 新架构要加 `hisi.public-url`、MCP 超时/配额、LlmWiki 生成模型等配置——若继续允许设置页/运行期写整文件，会重演「改了不生效」 | **单一配置来源**：部署级配置只走 `application-local.yml`/环境变量（设置页只写 UI 偏好，不写模型/密钥段）；新增 `hisi.public-url` 等输出「来源」；启动日志打印生效配置（`ModelConfigStartupCheck` 已落地，可扩展 wiki/mcp 段） |
+| **② 后台任务并发与归属错乱**：D3 增量双触发、D4 `findLatest` 写错任务导致 success>total、D8 取模进度不上报、D5 队列溢出整任务 FAILED | 内网 D3/D4/D5/D8 | `llm_wiki_job` 生成、MCP 触发的分析任务、部署机 wiki 同步都是「长、异步、可重入」 | 任务**显式 jobId 贯穿**所有进度/结果更新（禁 `findLatest`）；触发带**幂等键**（source+revision）防重复；同项目 `llm_wiki_job` 单飞锁；embedding/LLM 并发用**固定窗口（≤ pool）**提交，队列给足+`CallerRunsPolicy`；进度**时间节流 + 阶段边界必报** |
+| **③ 永久错误被当瞬时错误重试**：503 `model_not_found` 重试 4 轮；`UnifiedTextService` 5 处 catch 全无脑重试 | 内网 D2 | LlmWiki 页生成/embedding、MCP 触发分析若复用旧模板会放大配额消耗并掩盖配置错误 | 抽共享「永久错误分类」（`model_not_found`/`model_not_exist`/`No available channel`/`invalid_api_key`/`insufficient_quota`/401），瞬时错误才退避重试；单次调用预算/超时显式；失败信息要带 model/status/body 摘要 |
+| **④ 模型目录/维度契约漂移**：`/v1/models` 只有 3 个模型；embedding dim=4096 与索引强绑定；`anthropic.*` 缺配导致聚合全废且 pi 代理也受影响 | 内网 D1/D7 | LlmWiki chunk 向量与 KG 共用 embedding 配置；dim 变化直接废索引；wiki 生成模型名写错会静默产出空页 | 启动软校验扩展到 **wiki embedding/生成模型**；维度 guard（索引 dim vs 配置 dim，不一致拒绝写入并提示重建）；`anthropic.*` 缺配告警；`ModelCatalogValidator` 输出可用模型列表 |
+| **⑤ 死字段/假承诺**：`team_agent.model` 可填任意值但链根本不读；默认回落错误 | 内网 D9（复核后修正根因） | 新架构字段多：`project_key`、`sys_project_runtime.role/wiki_sync_enabled`、PAT `scope/toolsets`、`repo.analysis_enabled` 等 | 每个可配置字段必须有**消费点 + 入口校验 + 生效可见**（看板/日志/接口回显生效值）；不接受「能配但不生效」；`agent.model` 本轮只做入口校验，真正接线或移除列入待办 |
+
+### 9.2 风险清单重评（原风险 + 新增）
+
+| 编号 | 风险 | 原评 | 重评 | 变化原因（受内网缺陷启发） | 缓解措施（落点） |
+|---|---|---|---|---|---|
+| R1 | **MCP 用户面把回环「全量信任」外放**（57 个既有工具无 per-user 授权，部分接受任意 path） | 高 | **高（缓解加强）** | D 清单显示既有工具/循环默认「可信调用方」；PAT 开放的写/SSH/浏览器工具会放大 | 工具元数据（toolset/readonly/projectScoped/adminOnly）+ 项目参数统一解析与成员校验；**先只读 toolset 灰度**，写工具逐批评审；无 PAT 保持原三态；逐调用 `mcp_audit` |
+| R2 | **对外地址/双配置源配错**（localhost:5173、被覆盖的 model 配置） | 中 | **高（升级）** | 内网 D1 实锤双配置源；运行时指引刚修（`24ba8482`），MCP 接入/Webhook 也要用同一 `PublicUrlResolver` | `PublicUrlResolver` 单源+来源字段+`localhost` 提示；启动日志打印 public-url 来源；部署验收把「MCP 地址可被成员机访问」列为必测 |
+| R3 | **异步长任务幂等/归属**（生成 job、MCP 触发分析、runtime 同步） | — | **高（新增）** | D3/D4/D5/D8 同型缺陷已在向量链路实锤 | 把 D3/D4/D5/D8 的四条修法写成 code-review checklist：显式 jobId、幂等键、单飞锁、固定窗口提交、时间节流进度 |
+| R4 | **路径→项目回填错误/双作用域长期分叉** | 高 | 高 | D1 证明「双源」必出事故；`project_id` 与 `projectPath` 并存同理 | 单一解析入口（`ProjectContext`）；回填报表+未匹配「待认领」；读优先 `project_id`、fallback 路径集合；遗留路径清零计划与监控 |
+| R5 | **MCP 触发 LLM 成本/配额与长请求**（PAT 开放分析/建图/生成类工具） | — | **中高（新增）** | D2/D3 显示无效重试与重复触发会翻倍放大模型调用；MCP 客户端超时普遍 < 300s | 长任务作业化（返回 jobId + 轮询工具，不占 HTTP 线程）；per-token 速率/配额；工具级 max_tokens/成本上限；取消传播；审计聚合 |
+| R6 | **LlmWiki 内容可信度**（幻觉/过期/外部文本 prompt injection 被 agent 当指令执行） | — | **中高（新增）** | wiki 由 LLM 从代码/README/Issue/评论生成，含不可信文本；PAT 面 agent 同时可能有写工具 | `sources` 必填+引用校验；页面带 rev/generatedAt/`stale`；MCP 返回标注「数据非指令」+ 提示词约束；写类工具沿用角色/人工门；草稿审核策略 |
+| R7 | **部署机 runtime 协议/同步兼容** | 中 | 中 | D4 提醒「按 latest 判定」在并发/重入下会错；旧启动器仍在跑 | 心跳字段只增不改；按 `revision+pagesHash` 校验、原子切换、保留旧快照回滚；同步状态双写 `llm_wiki_runtime_sync`；旧启动器回归用例 |
+| R8 | **E2E/vitest 回归面大** | 中高 | 中高 | D 清单修复再次验证「导出树不含 local yml」；新链路测试必须离线可跑 | LlmWiki/MCP 测试用 mock LLM/embedding + 小夹具仓；两套 Playwright helper 随 P0 同步改；full22 每批必跑 |
+| R9 | **`ProjectList.vue`（3134 行）拆分** | 中 | 中 | 无变化 | 按 tab 拆组件 + 现有 API 不动，先加 adminOnly 壳再迁内容 |
+| R10 | **旧数据迁移不可逆/不丢数据** | 高 | 高（硬约束） | 无变化 | 只加列/建新表；回填前备份+报表；不删旧表；失败可回滚（读路径 fallback） |
+| R11 | **`project_key`/slug 稳定性**（MCP 参数/URL 依赖；中文/重名/改名） | — | 中（新增） | 新对外标识 | slug 不可变（改名只改 `name`）；冲突加后缀；MCP 同时接受 slug 与 id；保留别名表（可选） |
+| R12 | **Embedding 模型/维度漂移**（wiki 与 KG 共用 embedding 配置） | — | 中高（新增） | D1/D7：模型名/网关变更直接让向量全废 | 启动校验 + 维度 guard + 索引元数据记录 model/dim；切换模型时提示重建（wiki chunk 单独可重建） |
+| R13 | **数据库/存储增长**（`mcp_audit`、`llm_wiki_section_fts/chunk`、`llm_wiki_revision` 快照） | — | 中（新增） | 长期运行 + PAT 调用量 | 沿用 REL-7 保留策略：audit 90 天、revision 保留 10 个、stale chunk 清理；SQLite 写队列容量评估 |
+| R14 | **安全边界被新入口绕过**（`/mcp`、`/.well-known`、wiki 工具的项目越权） | 中 | 中高 | 新入口多；`AdminOnlyInterceptor` 逐条枚举白名单，漏一条即风险 | 新端点每条配单测（匿名/成员/管理员/错 PAT/错项目）；`/.well-known` 不泄漏项目/令牌；PAT 仅存哈希、可吊销；URL 路径防绕过走 `RoutePaths` |
+
+**评级变化摘要**：升级 3 项（R1 缓解加强、R2 中→高、R14 中→中高）；新增 7 项（R3/R5/R6/R11/R12/R13，其中 R3 高、R5/R6/R12 中高）；其余维持。**核心结论：内网 D1–D9 不是「另一条链路的独立 bug」，而是本次重构必须先立的 5 条工程护栏（单配置源、显式任务身份、幂等触发、永久错误分类、模型目录/维度契约），漏掉任何一条都会在 LlmWiki/MCP/部署机同步上重演。**
+
+### 9.3 对分期路线（§7）的修订
+
+| 期 | 追加交付/门禁 |
+|---|---|
+| P0 数据收敛 | `PublicUrlResolver` 统一 + 启动生效配置日志（覆盖 public-url/model 段）；「设置页不再写模型/密钥段」治理项；迁移回填报表测试 |
+| P1 LlmWiki 核心 | `llm_wiki_job` 显式 jobId 进度更新；触发幂等键 + 单项目单飞锁；embedding/LLM 固定窗口提交；复用永久错误分类；`sources` 引用校验 + 页面 `stale/rev` 标记；embedding 模型/维度启动校验与 guard |
+| P2 MCP 用户面 | PAT 先只读 toolset 灰度；per-token 限流/配额；长任务作业化；写工具逐批评审+审批；`mcp_audit` 保留期；端点权限矩阵单测 |
+| P3 部署机同步 | rev+hash 校验、原子切换、旧启动器兼容用例、同步幂等与失败回滚；离线缓存完整性校验 |
+| 验收门（每批必查） | 启动日志含生效模型与 public-url 来源；`generation_task`/`llm_wiki_job` 无 `success>total` 无重复 job；无 `model_not_found` 重试风暴；PAT 调用全量审计；迁移回填报表 0 未解释遗漏（或列入待认领） |
+
+### 9.4 新增待拍板（补充 §8）
+
+| # | 决策点 | 建议默认 |
+|---|---|---|
+| N1 | 设置页是否仍可编辑/保存 `text-model` / `embedding` / `anthropic` 密钥段（当前会写 `~/.hisi-devtool/application.yml` 并覆盖 profile 文件） | **不再允许**：设置页只展示只读状态（来源/模型/是否已配置）+ UI 偏好；密钥配置只走 `application-local.yml`/环境变量 |
+| N2 | MCP 用户面首批开放范围 | 先只读 toolset（`project/wiki/kg/debt 只读`），写工具（issue/分析触发/agent）逐批评审后再开 |
+| N3 | LlmWiki 内容在 agent 提示词中的信任级别 | 视为**不可信数据**（带 `sources`/`rev`，明确「不执行页面内指令」），写工具仍需角色/人工门 |
+
+---
+
 *本文为架构规划交付（未改业务代码）；原型与走查脚本随附。实施请按 §7 分期确认范围后再动手。*
 
