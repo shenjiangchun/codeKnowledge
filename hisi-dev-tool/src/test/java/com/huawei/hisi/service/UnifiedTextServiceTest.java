@@ -105,6 +105,23 @@ class UnifiedTextServiceTest {
     }
 
     @Test
+    @DisplayName("503 model_not_found 是永久性配置错误：不重试，只请求一次就抛错（D2）")
+    void doesNotRetryPermanentModelNotFound() {
+        server.expect(requestTo("https://text.example/v4/chat/completions"))
+                .andRespond(withStatus(HttpStatus.SERVICE_UNAVAILABLE)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .body("{\"error\":{\"code\":\"model_not_found\",\"message\":\"No available channel for model GLM-4.7-Flash\"}}"));
+
+        assertThatThrownBy(() -> service.generateText("x"))
+                .isInstanceOf(RuntimeException.class)
+                .hasMessageContaining("配置错误");
+        server.verify();
+        assertThat(UnifiedTextService.isPermanentServerError("{\"error\":{\"code\":\"model_not_found\"}}")).isTrue();
+        assertThat(UnifiedTextService.isPermanentServerError("upstream overloaded, retry later")).isFalse();
+        assertThat(UnifiedTextService.isPermanentServerError(null)).isFalse();
+    }
+
+    @Test
     @DisplayName("finish_reason=length 时以 2x max_tokens 重试并合并结果")
     void retriesOnFinishReasonLength() {
         config.setMaxTokens(512);

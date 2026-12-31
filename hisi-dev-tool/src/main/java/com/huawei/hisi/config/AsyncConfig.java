@@ -61,12 +61,18 @@ public class AsyncConfig implements AsyncConfigurer {
      */
     @Bean(name = "vectorGenExecutor")
     public ThreadPoolTaskExecutor vectorGenExecutor(
-            @Value("${vector.generation.concurrency:6}") int concurrency) {
+            @Value("${vector.generation.concurrency:6}") int concurrency,
+            @Value("${vector.generation.queue-capacity:0}") int queueCapacity) {
+        int pool = Math.max(1, concurrency);
         ThreadPoolTaskExecutor executor = new ThreadPoolTaskExecutor();
-        executor.setCorePoolSize(Math.max(1, concurrency));
-        executor.setMaxPoolSize(Math.max(1, concurrency));
-        executor.setQueueCapacity(Math.max(1, concurrency) * 2);
+        executor.setCorePoolSize(pool);
+        executor.setMaxPoolSize(pool);
+        // 2026-12-31 内网缺陷 D5：入口点描述会同时提交一批（默认最多 20 个）future，原来的 pool*2 队列装不下，
+        // 默认 AbortPolicy 抛 RejectedExecutionException 让整个向量任务白跑。队列下限放大到能容纳整批；
+        // 拒绝策略改 CallerRunsPolicy（提交线程自己执行，形成背压而不打断任务）。
+        executor.setQueueCapacity(queueCapacity > 0 ? queueCapacity : Math.max(64, pool * 20));
         executor.setThreadNamePrefix("vector-gen-worker-");
+        executor.setRejectedExecutionHandler(new java.util.concurrent.ThreadPoolExecutor.CallerRunsPolicy());
         executor.setWaitForTasksToCompleteOnShutdown(false);
         executor.initialize();
         return executor;

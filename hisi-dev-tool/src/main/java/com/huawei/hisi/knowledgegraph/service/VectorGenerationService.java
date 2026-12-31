@@ -253,10 +253,18 @@ public class VectorGenerationService {
             .failCount(0)
             .build();
         task = taskRepository.insert(task);
-        fileLog("[向量生成] 任务已创建, taskId=" + task.getId());
+        // 2026-12-31 内网缺陷 D4：本任务自己的 id 捕获到局部变量，后续进度/完成只更新这一行。
+        // 以前用 findLatestByProjectPathAndType 拿「最新任务」：同项目两个任务并行时，两边都把计数写进后创建的那一行
+        //（success_count 累加到 2×total、先创建的任务永远 0 进度），任务结束判定被污染。
+        final Long myTaskId = task.getId();
+        fileLog("[向量生成] 任务已创建, taskId=" + myTaskId);
 
         AtomicInteger successCount = new AtomicInteger(0);
         AtomicInteger failCount = new AtomicInteger(0);
+        // 2026-12-31 内网缺陷 D8：按时间节流上报进度（批次大小动态变化，% N 取模几乎命不中）；
+        // 必须是方法局部变量——本方法被 @Async 并发调用，字段会串任务。
+        final long progressReportIntervalMs = 3000L;
+        long lastProgressReportMs = 0L;
 
         try {
             // 1. 统计待处理方法数（2026-12-30 内存治理：不再把全仓方法（含 methodBody）一次装进内存——
@@ -325,8 +333,10 @@ public class VectorGenerationService {
                             }
                         }
                         descProcessed += batch.size();
-                        if (descProcessed % (progressUpdateInterval * 5) == 0) {
-                            updateProgress(projectPath, Math.min(descProcessed, totalMethods),
+                        long now = System.currentTimeMillis();
+                        if (now - lastProgressReportMs >= progressReportIntervalMs) {
+                            lastProgressReportMs = now;
+                            updateProgress(myTaskId, Math.min(descProcessed, totalMethods),
                                     totalMethods, successCount, failCount);
                         }
                         fileLog("[向量生成] 描述批次完成: {}/{}, 批次大小={}",
@@ -336,7 +346,7 @@ public class VectorGenerationService {
                 }
                 fileLog("[向量生成] 方法描述阶段完成: {} 个", descProcessed);
                 if (descProcessed > 0) {
-                    updateProgress(projectPath, Math.min(descProcessed, totalMethods),
+                    updateProgress(myTaskId, Math.min(descProcessed, totalMethods),
                             totalMethods, successCount, failCount);
                 }
             }
@@ -399,8 +409,10 @@ public class VectorGenerationService {
                             }
                         }
                         embProcessed += batch.size();
-                        if (embProcessed % progressUpdateInterval == 0) {
-                            updateProgress(projectPath, Math.min(descProcessed + embProcessed, totalMethods),
+                        long now = System.currentTimeMillis();
+                        if (now - lastProgressReportMs >= progressReportIntervalMs) {
+                            lastProgressReportMs = now;
+                            updateProgress(myTaskId, Math.min(descProcessed + embProcessed, totalMethods),
                                     totalMethods, successCount, failCount);
                         }
                         fileLog("[向量生成] 向量批次完成: {}/{}, 批次大小={}",
@@ -410,7 +422,7 @@ public class VectorGenerationService {
                 }
                 fileLog("[向量生成] 方法向量阶段完成: {} 个", embProcessed);
                 if (embProcessed > 0) {
-                    updateProgress(projectPath, Math.min(descProcessed + embProcessed, totalMethods),
+                    updateProgress(myTaskId, Math.min(descProcessed + embProcessed, totalMethods),
                             totalMethods, successCount, failCount);
                 }
             }
@@ -429,19 +441,13 @@ public class VectorGenerationService {
 
             // 8. 完成
             long totalTime = System.currentTimeMillis() - startTime;
-            Optional<GenerationTask> latestTask = taskRepository.findLatestByProjectPathAndType(projectPath, TASK_TYPE);
-            if (latestTask.isPresent()) {
-                Long taskId = latestTask.get().getId();
-                fileLog("[向量生成] Calling updateCompleted - id={}, totalMethods={}, success={}, fail={}",
-                    taskId, totalMethods, successCount.get(), failCount.get());
-                try {
-                    int rows = taskRepository.updateCompleted(taskId, totalMethods, totalMethods, successCount.get(), failCount.get());
-                    fileLog("[向量生成] updateCompleted executed, rows updated={}", rows);
-                } catch (Exception e) {
-                    log.error("[向量生成] Failed to update completed state", e);
-                }
-            } else {
-                fileLog("[向量生成] Could not find latest task to update completed state");
+            fileLog("[向量生成] Calling updateCompleted - id={}, totalMethods={}, success={}, fail={}",
+                    myTaskId, totalMethods, successCount.get(), failCount.get());
+            try {
+                int rows = taskRepository.updateCompleted(myTaskId, totalMethods, totalMethods, successCount.get(), failCount.get());
+                fileLog("[向量生成] updateCompleted executed, rows updated={}", rows);
+            } catch (Exception e) {
+                log.error("[向量生成] Failed to update completed state", e);
             }
 
             fileLog("=".repeat(80));
@@ -466,20 +472,16 @@ public class VectorGenerationService {
     }
 
     /**
-     * 更新进度
+     * 更新进度（只更新本任务这一行：taskId 由 startVectorGeneration 创建时捕获，不再按路径查「最新任务」）。
      */
-    private void updateProgress(String projectPath, int processed, int total,
+    private void updateProgress(Long taskId, int processed, int total,
                                 AtomicInteger successCount, AtomicInteger failCount) {
-        Optional<GenerationTask> latestTask = taskRepository.findLatestByProjectPathAndType(projectPath, TASK_TYPE);
-        if (latestTask.isPresent()) {
-            Long taskId = latestTask.get().getId();
-            fileLog("[向量生成] updateProgress: id={}, processed={}/{}, success={}, fail={}",
+        fileLog("[向量生成] updateProgress: id={}, processed={}/{}, success={}, fail={}",
                 taskId, processed, total, successCount.get(), failCount.get());
-            try {
-                taskRepository.updateProgress(taskId, processed, successCount.get(), failCount.get());
-            } catch (Exception e) {
-                log.error("[向量生成] Failed to update progress", e);
-            }
+        try {
+            taskRepository.updateProgress(taskId, processed, successCount.get(), failCount.get());
+        } catch (Exception e) {
+            log.error("[向量生成] Failed to update progress", e);
         }
         fileLog("[进度] " + processed + "/" + total +
                 " (成功=" + successCount.get() + ", 失败=" + failCount.get() + ")");
@@ -694,20 +696,27 @@ public class VectorGenerationService {
             int end = Math.min(offset + batchSz, totalEntry);
             List<EntryPointNode> batch = toProcess.subList(offset, end);
 
-            // 阶段1：合并单调用（并发）
-            List<CompletableFuture<EntryPointDescriptionService.CombinedEntry>> futures = new ArrayList<>(batch.size());
-            for (EntryPointNode entry : batch) {
-                futures.add(CompletableFuture.supplyAsync(
-                        () -> entryPointDescriptionService.generateCombined(entry, projectPath, glossary),
-                        executorService));
-            }
+            // 阶段1：合并单调用（并发）——2026-12-31 内网缺陷 D5：按线程池大小分窗口提交，
+            // 不再一次性把整批（默认最多 20 个）future 全塞进只有 concurrency 线程的池里（队列溢出会抛 RejectedExecutionException）
+            int window = Math.max(1, concurrency);
             List<EntryPointDescriptionService.CombinedEntry> descs = new ArrayList<>(batch.size());
-            for (CompletableFuture<EntryPointDescriptionService.CombinedEntry> f : futures) {
-                try {
-                    descs.add(f.get(300, TimeUnit.SECONDS));
-                } catch (Exception e) {
-                    descs.add(null);
-                    fileLog("[ERROR] 入口合并生成失败(超时/异常): {}", e.getMessage());
+            for (int w = 0; w < batch.size(); w += window) {
+                int wEnd = Math.min(w + window, batch.size());
+                List<CompletableFuture<EntryPointDescriptionService.CombinedEntry>> futures =
+                        new ArrayList<>(wEnd - w);
+                for (int i = w; i < wEnd; i++) {
+                    EntryPointNode entry = batch.get(i);
+                    futures.add(CompletableFuture.supplyAsync(
+                            () -> entryPointDescriptionService.generateCombined(entry, projectPath, glossary),
+                            executorService));
+                }
+                for (CompletableFuture<EntryPointDescriptionService.CombinedEntry> f : futures) {
+                    try {
+                        descs.add(f.get(300, TimeUnit.SECONDS));
+                    } catch (Exception e) {
+                        descs.add(null);
+                        fileLog("[ERROR] 入口合并生成失败(超时/异常): {}", e.getMessage());
+                    }
                 }
             }
 

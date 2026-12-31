@@ -185,7 +185,7 @@ public class IncrementalKnowledgeGraphBuilder {
 
             // 4. Execute language-specific incremental refresh
             if (language == Language.PYTHON) {
-                return pythonIncrementalRefresh(normalizedPath, pythonFiles, currentCommit);
+                return pythonIncrementalRefresh(normalizedPath, pythonFiles, currentCommit, refreshDescription);
             }
 
             // Java (or mixed) project
@@ -631,12 +631,9 @@ public class IncrementalKnowledgeGraphBuilder {
                     dataModels.size(), usesRelations.size());
         }
 
-        // F4. Vector generation
+        // F4. Vector generation：不再在此处触发（2026-12-31 内网缺陷 D3）——
+        // 统一由 doIncrementalRefresh 的 refreshDescription 分支触发，避免同一次刷新起两个 VECTOR 任务。
         int totalRebuilt = allRebuiltNodes.size() + syntheticNodes.size();
-        if (totalRebuilt > 0) {
-            kgb.vectorGenerationService.startVectorGeneration(projectPath);
-        }
-
         // 聚合管道已移出增量构建器：由 KgGenerationQueue 在 waitForVectorCompletion 之后
         // 用本方法返回的 rebuiltNodeIds/changedFilePaths 统一执行（类描述要用方法描述,顺序不能反）
 
@@ -661,7 +658,7 @@ public class IncrementalKnowledgeGraphBuilder {
     // ==================== Python Incremental Refresh ====================
 
     private RefreshResult pythonIncrementalRefresh(
-            String projectPath, List<String> pythonFiles, String currentCommit) {
+            String projectPath, List<String> pythonFiles, String currentCommit, boolean refreshDescription) {
 
         long startTime = System.currentTimeMillis();
         PythonKnowledgeGraphBuilder pyKgb = kgb.pythonKnowledgeGraphBuilder;
@@ -834,8 +831,9 @@ public class IncrementalKnowledgeGraphBuilder {
             kgb.storageService.saveCallRelations(filteredRelations);
         }
 
-        // Phase F: Vector generation
-        if (!rebuiltNodes.isEmpty()) {
+        // Phase F: Vector generation（受 refreshDescription 控制：Python 分支在 doIncrementalRefresh 里提前返回，
+        // 走不到那里的外层触发点；这里成为 Python 唯一的向量触发处，2026-12-31 D3）
+        if (refreshDescription && !rebuiltNodes.isEmpty()) {
             kgb.vectorGenerationService.startVectorGeneration(projectPath);
         }
 

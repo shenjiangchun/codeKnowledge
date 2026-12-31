@@ -115,4 +115,20 @@ class GenerationTaskRepositoryTest {
         migrated.updateCurrentStep(legacy.getId(), "生成语义向量");
         assertThat(migrated.findById(legacy.getId()).orElseThrow().getCurrentStep()).isEqualTo("生成语义向量");
     }
+
+    @Test
+    @DisplayName("updateProgress 计数钳位在 total_count 以内（D4 兜底）")
+    void updateProgressClampsCounters() {
+        GenerationTask task = repository.insert(GenerationTask.builder()
+                .taskType("VECTOR").projectPath("C:/proj/clamp").status("RUNNING").build());
+        task.setTotalCount(10);
+        repository.save(task);
+
+        repository.updateProgress(task.getId(), 99, 80, 2);
+
+        GenerationTask updated = repository.findById(task.getId()).orElseThrow();
+        assertThat(updated.getProgress()).isEqualTo(10);
+        assertThat(updated.getSuccessCount()).isEqualTo(10);
+        assertThat(updated.getFailCount()).isEqualTo(2);
+    }
 }

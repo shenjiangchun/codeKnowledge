@@ -9,8 +9,11 @@ import com.huawei.hisi.repository.UserRepository;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.web.bind.annotation.*;
 
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 
@@ -29,6 +32,16 @@ public class AgentController {
     private final UserRepository userRepository;
     private final ObjectMapper objectMapper;
     private final RuntimeRepository runtimeRepository;
+
+    /**
+     * 平台可用模型（2026-12-31 内网缺陷 D9）：agent.model 允许留空（走平台默认 piagent.model-id）
+     * 或填平台已配置的模型（piagent.model-id / piagent.fallback.models）。其它值创建/修改即 400，避免「建得出来跑不了」。
+     * 注意：实际执行模型目前由 piagent.model-id / 回退链决定（P9 已核实 agent.model 未接入链路），这里只做入口校验。
+     */
+    @Value("${piagent.model-id:}")
+    private String defaultModelId = "";
+    @Value("${piagent.fallback.models:}")
+    private String fallbackModelsRaw = "";
 
     private String usernameOf(HttpServletRequest request) {
         SecurityContext ctx = (SecurityContext) request.getAttribute(SecurityContext.ATTR_NAME);
@@ -69,12 +82,18 @@ public class AgentController {
         if (access == null || !List.of("OWNER", "PROJECT", "TEAM").contains(access)) {
             return ApiResponse.<AgentRepository.Agent>builder().code(400).message("access 只允许 OWNER/PROJECT/TEAM").build();
         }
+        String modelRaw = str(body.get("model"));
+        String modelProblem = validateModel(modelRaw);
+        if (modelProblem != null) {
+            return ApiResponse.<AgentRepository.Agent>builder().code(400).message(modelProblem).build();
+        }
+        String model = (modelRaw == null || modelRaw.trim().isEmpty()) ? null : modelRaw.trim();
         String skills = toJson(body.get("skills"));
         Long runtimeId = body.get("runtimeId") == null ? null
                 : Long.parseLong(String.valueOf(body.get("runtimeId")));
         int maxConcurrent = body.get("maxConcurrent") instanceof Number n ? Math.max(1, n.intValue()) : 1;
         AgentRepository.Agent agent = agentRepository.create(username, name.trim(),
-                str(body.get("instructions")), str(body.get("model")), skills, access, runtimeId, maxConcurrent);
+                str(body.get("instructions")), model, skills, access, runtimeId, maxConcurrent);
         // 新建时一并落插件名单（v7.0 体验补全）：此前表单里选了插件却被静默丢弃，只能建完再单独绑一次
         if (body.get("plugins") != null) {
             agentRepository.setPlugins(agent.id(), toJson(body.get("plugins")));
@@ -111,10 +130,21 @@ public class AgentController {
                 runtimeId = null;
             }
         }
+        String modelRaw = str(body.get("model"));
+        String modelProblem = validateModel(modelRaw);
+        if (modelProblem != null) {
+            return ApiResponse.<AgentRepository.Agent>builder().code(400).message(modelProblem).build();
+        }
+        String nextModel;
+        if (modelRaw == null) {
+            nextModel = existing.model();
+        } else {
+            nextModel = modelRaw.trim().isEmpty() ? null : modelRaw.trim();
+        }
         agentRepository.update(id,
                 str(body.get("name")) == null ? existing.name() : str(body.get("name")).trim(),
                 str(body.get("instructions")) == null ? existing.instructions() : str(body.get("instructions")),
-                str(body.get("model")) == null ? existing.model() : str(body.get("model")),
+                nextModel,
                 body.get("skills") == null ? existing.skills() : toJson(body.get("skills")),
                 access == null ? existing.access() : access,
                 runtimeId,
@@ -178,6 +208,37 @@ public class AgentController {
         } catch (Exception e) {
             return "[]";
         }
+    }
+
+    /** 校验 agent.model：留空合法；非空必须命中平台已配置模型；配置不可用（单测未注入）时跳过校验。 */
+    String validateModel(String rawModel) {
+        if (rawModel == null) {
+            return null;
+        }
+        String model = rawModel.trim();
+        if (model.isEmpty()) {
+            return null;
+        }
+        List<String> allowed = allowedModels();
+        if (allowed.isEmpty() || allowed.contains(model)) {
+            return null;
+        }
+        return "不支持的模型：" + model + "；当前平台可用模型：" + allowed + "（留空使用平台默认模型）";
+    }
+
+    List<String> allowedModels() {
+        LinkedHashSet<String> set = new LinkedHashSet<>();
+        if (defaultModelId != null && !defaultModelId.isBlank()) {
+            set.add(defaultModelId.trim());
+        }
+        if (fallbackModelsRaw != null) {
+            for (String part : fallbackModelsRaw.split(",")) {
+                if (!part.isBlank()) {
+                    set.add(part.trim());
+                }
+            }
+        }
+        return new ArrayList<>(set);
     }
 
     private String str(Object value) {

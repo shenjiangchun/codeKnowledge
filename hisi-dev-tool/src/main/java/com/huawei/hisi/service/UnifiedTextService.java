@@ -169,6 +169,7 @@ public class UnifiedTextService {
             } catch (HttpServerErrorException e) {
                 log.error("[TextModel] 服务端错误: status={}, body={}",
                         e.getStatusCode(), truncate(e.getResponseBodyAsString(), 500));
+                failFastIfPermanentServerError("文本生成", e);
                 if (attempt < maxRetries) {
                     long delay = computeRetryDelay(e.getResponseHeaders(), baseDelay, attempt);
                     log.warn("[TextModel] 服务端错误({})，第{}次重试，等待{}ms",
@@ -210,6 +211,43 @@ public class UnifiedTextService {
             }
         } catch (Exception ignored) {}
         return false;
+    }
+
+    /**
+     * 2026-12-31 内网缺陷 D2：网关把「模型不存在 / 渠道未配置 / 密钥无效 / 额度耗尽」这类永久性错误
+     * 以 HTTP 503 返回（如 model_not_found），过去会被当成临时 5xx 无脑重试满 4 轮。
+     * 命中这些标记就不再重试，直接把配置问题暴露出来。
+     */
+    static final List<String> PERMANENT_SERVER_ERROR_MARKERS = List.of(
+            "model_not_found",
+            "model_not_exist",
+            "No available channel for model",
+            "invalid_api_key",
+            "insufficient_quota"
+    );
+
+    /** 响应体是否是永久性错误（重试无意义）。 */
+    static boolean isPermanentServerError(String body) {
+        if (body == null || body.isEmpty()) {
+            return false;
+        }
+        for (String marker : PERMANENT_SERVER_ERROR_MARKERS) {
+            if (body.contains(marker)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** 取 5xx 响应体并检查是否永久性错误；是则抛带配置提示的异常（让调用方与日志一眼看到根因）。 */
+    private void failFastIfPermanentServerError(String scene, HttpServerErrorException e) {
+        String body = truncate(e.getResponseBodyAsString(), 500);
+        if (!isPermanentServerError(body)) {
+            return;
+        }
+        log.error("[TextModel] {} 配置/模型错误（不重试）: status={}, body={}", scene, e.getStatusCode(), body);
+        throw new RuntimeException(scene + "失败（配置错误，不重试）: model=" + config.getModel()
+                + " status=" + e.getStatusCode().value() + " body=" + body, e);
     }
 
     /**
@@ -315,6 +353,7 @@ public class UnifiedTextService {
                 }
                 throw new RuntimeException("chat 调用失败: " + e.getMessage(), e);
             } catch (HttpServerErrorException e) {
+                failFastIfPermanentServerError("chat 调用", e);
                 if (attempt < maxRetries) {
                     sleepQuietly(baseDelay * (1L << attempt));
                     continue;
@@ -387,6 +426,7 @@ public class UnifiedTextService {
                 }
                 throw new RuntimeException("chatJson 调用失败: " + e.getMessage(), e);
             } catch (HttpServerErrorException e) {
+                failFastIfPermanentServerError("chatJson 调用", e);
                 if (attempt < maxRetries) {
                     sleepQuietly(baseDelay * (1L << attempt));
                     continue;
@@ -530,6 +570,7 @@ public class UnifiedTextService {
                 }
                 throw new RuntimeException("generateWithImages 调用失败: " + e.getMessage(), e);
             } catch (HttpServerErrorException e) {
+                failFastIfPermanentServerError("generateWithImages 调用", e);
                 if (attempt < maxRetries) {
                     sleepQuietly(baseDelay * (1L << attempt));
                     continue;
@@ -974,6 +1015,7 @@ public class UnifiedTextService {
                 }
                 throw new RuntimeException("批量文本生成失败: " + e.getMessage(), e);
             } catch (HttpServerErrorException e) {
+                failFastIfPermanentServerError("批量文本生成", e);
                 if (attempt < maxRetries) {
                     sleepQuietly(baseDelay * (1L << attempt));
                     continue;

@@ -65,7 +65,7 @@
             <el-input v-model="form.name" placeholder="agent 名称" autofocus />
           </el-form-item>
           <el-form-item label="模型">
-            <el-input v-model="form.model" placeholder="留空用平台默认" />
+            <el-input v-model="form.model" placeholder="留空用平台默认（仅支持平台已配置的模型）" />
           </el-form-item>
         </div>
         <el-form-item label="指令（告诉它是什么角色、怎么做事）">

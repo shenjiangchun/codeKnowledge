@@ -193,7 +193,8 @@ public class GenerationTaskRepository {
     public int updateProgress(Long id, int progress, int successCount, int failCount) {
         LOG.info("[updateProgress] Called with id={}, progress={}, successCount={}, failCount={}",
             id, progress, successCount, failCount);
-        String sql = "UPDATE generation_task SET progress = ?, success_count = ?, fail_count = ? WHERE id = ?";
+        // 2026-12-31 内网缺陷 D4 兜底：计数钳位在 total_count 以内（根治在 VectorGenerationService 传对本任务 taskId）
+        String sql = "UPDATE generation_task SET progress = MIN(?, total_count), success_count = MIN(?, total_count), fail_count = ? WHERE id = ?";
         int rows = jdbcTemplate.update(sql, progress, successCount, failCount, id);
         LOG.info("[updateProgress] Updated {} rows for id={}, current progress={}/{}, success={}, fail={}",
             rows, id, progress, progress, successCount, failCount);

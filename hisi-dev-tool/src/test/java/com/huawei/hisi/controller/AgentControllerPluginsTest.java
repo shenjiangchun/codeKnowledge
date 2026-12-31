@@ -17,6 +17,7 @@ import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * 智能体配置的体验补全（v7.0）：新建时插件名单一并落库（此前被静默丢弃）、
@@ -102,5 +103,36 @@ class AgentControllerPluginsTest {
         assertEquals(403, controller.update(request("bob", false), agent.id(), Map.of("name", "越权")).getCode());
         assertEquals(200, controller.update(request("root", true), agent.id(), Map.of("name", "管理员可改")).getCode());
         assertEquals(404, controller.pluginsOf(999L).getCode());
+    }
+
+    @Test
+    @DisplayName("model 校验（D9）：未知模型创建/修改均 400；留空（默认）或平台已配置模型可通过")
+    void modelValidation() {
+        org.springframework.test.util.ReflectionTestUtils.setField(controller, "defaultModelId", "HISI-Qwen3.8-27B");
+        org.springframework.test.util.ReflectionTestUtils.setField(controller, "fallbackModelsRaw", "deepseek-v4-pro-cc");
+
+        ApiResponse<AgentRepository.Agent> bad = controller.create(request("alice", false),
+                Map.of("name", "坏模型", "access", "OWNER", "model", "GLM-4.7-Flash"));
+        assertEquals(400, bad.getCode());
+        assertTrue(bad.getMessage().contains("不支持的模型"));
+
+        ApiResponse<AgentRepository.Agent> blank = controller.create(request("alice", false),
+                Map.of("name", "默认模型", "access", "OWNER", "model", "   "));
+        assertEquals(200, blank.getCode());
+        assertNull(blank.getData().model(), "空白归一为 null（走平台默认）");
+
+        ApiResponse<AgentRepository.Agent> ok = controller.create(request("alice", false),
+                Map.of("name", "合法模型", "access", "OWNER", "model", "HISI-Qwen3.8-27B"));
+        assertEquals(200, ok.getCode());
+        assertEquals("HISI-Qwen3.8-27B", ok.getData().model());
+
+        assertEquals(400, controller.update(request("alice", false), ok.getData().id(),
+                Map.of("model", "GLM-4.7-Flash")).getCode());
+        assertEquals(200, controller.update(request("alice", false), ok.getData().id(),
+                Map.of("model", "deepseek-v4-pro-cc")).getCode());
+        ApiResponse<AgentRepository.Agent> cleared = controller.update(request("alice", false), ok.getData().id(),
+                Map.of("model", ""));
+        assertEquals(200, cleared.getCode());
+        assertNull(cleared.getData().model());
     }
 }
