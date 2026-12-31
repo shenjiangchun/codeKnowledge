@@ -135,4 +135,65 @@ class RuntimeAdminControllerTest {
         assertTrue(protocolService.authRuntime(rotated).isEmpty());
         assertEquals(1, controller.list(request("root", true)).getData().size(), "吊销只清令牌，行还在");
     }
+
+    @Test
+    @DisplayName("注册指引平台地址：未登录 401；按请求对外地址推断（反代头优先），本机地址标 localhost")
+    void registrationInfoDerivesFromRequest() {
+        assertEquals(401, controller.registrationInfo(new MockHttpServletRequest()).getCode());
+
+        MockHttpServletRequest req = new MockHttpServletRequest();
+        req.setAttribute(SecurityContext.ATTR_NAME, new SecurityContext("alice", "MEMBER"));
+        req.setScheme("http");
+        req.setServerName("10.0.0.8");
+        req.setServerPort(8080);
+        ApiResponse<Map<String, Object>> plain = controller.registrationInfo(req);
+        assertEquals(200, plain.getCode());
+        assertEquals("http://10.0.0.8:8080", plain.getData().get("serverUrl"));
+        assertEquals("request", plain.getData().get("source"));
+        assertEquals(false, plain.getData().get("localhost"));
+
+        MockHttpServletRequest forwarded = new MockHttpServletRequest();
+        forwarded.setAttribute(SecurityContext.ATTR_NAME, new SecurityContext("alice", "MEMBER"));
+        forwarded.setScheme("http");
+        forwarded.setServerName("127.0.0.1");
+        forwarded.setServerPort(8080);
+        forwarded.addHeader("X-Forwarded-Proto", "https");
+        forwarded.addHeader("X-Forwarded-Host", "hisi.example.com, 10.0.0.8:8080");
+        Map<String, Object> data = controller.registrationInfo(forwarded).getData();
+        assertEquals("https://hisi.example.com", data.get("serverUrl"));
+        assertEquals(false, data.get("localhost"));
+
+        MockHttpServletRequest local = new MockHttpServletRequest();
+        local.setAttribute(SecurityContext.ATTR_NAME, new SecurityContext("alice", "MEMBER"));
+        local.setScheme("http");
+        local.addHeader("Host", "localhost:8080");
+        Map<String, Object> localData = controller.registrationInfo(local).getData();
+        assertEquals("http://localhost:8080", localData.get("serverUrl"));
+        assertEquals(true, localData.get("localhost"));
+    }
+
+    @Test
+    @DisplayName("注册指引平台地址：配置了 hisi-runtime.public-url 时优先用它（去掉末尾斜杠），不再用 localhost")
+    void registrationInfoPrefersConfiguredPublicUrl() {
+        org.springframework.test.util.ReflectionTestUtils.setField(controller, "publicUrl", " https://hisi.example.com/ ");
+        MockHttpServletRequest local = new MockHttpServletRequest();
+        local.setAttribute(SecurityContext.ATTR_NAME, new SecurityContext("alice", "MEMBER"));
+        local.setScheme("http");
+        local.addHeader("Host", "localhost:5173");
+        Map<String, Object> data = controller.registrationInfo(local).getData();
+        assertEquals("https://hisi.example.com", data.get("serverUrl"));
+        assertEquals("configured", data.get("source"));
+        assertEquals(false, data.get("localhost"));
+    }
+
+    @Test
+    @DisplayName("注册指引平台地址：回环主机识别（localhost / 127.x / ::1 / 0.0.0.0）")
+    void loopbackHostDetection() {
+        assertTrue(RuntimeAdminController.isLoopbackHost(RuntimeAdminController.hostOf("http://localhost:8080")));
+        assertTrue(RuntimeAdminController.isLoopbackHost(RuntimeAdminController.hostOf("http://127.0.0.1:8080")));
+        assertTrue(RuntimeAdminController.isLoopbackHost(RuntimeAdminController.hostOf("http://[::1]:8080")));
+        assertTrue(RuntimeAdminController.isLoopbackHost(RuntimeAdminController.hostOf("http://0.0.0.0")));
+        assertFalse(RuntimeAdminController.isLoopbackHost(RuntimeAdminController.hostOf("https://hisi.example.com")));
+        assertFalse(RuntimeAdminController.isLoopbackHost(RuntimeAdminController.hostOf("http://10.0.0.8:8080")));
+    }
 }

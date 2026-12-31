@@ -13,6 +13,15 @@ export interface RuntimeRow {
   createdAt: string
 }
 
+/** 成员机注册指引里的平台地址（GET /team/runtimes/registration-info） */
+export interface RuntimeRegistrationInfo {
+  serverUrl: string
+  /** configured = 后端 hisi-runtime.public-url 配置；request = 按本次请求的对外地址推断 */
+  source: 'configured' | 'request' | string
+  /** 是否回环地址（localhost / 127.x / ::1）——是的话成员电脑用这个地址连不上 */
+  localhost: boolean
+}
+
 /** 平台内置执行位置的能力说明（GET /team/runtimes/platform-capabilities） */
 export interface PlatformCapabilities {
   name: string
@@ -187,6 +196,10 @@ export const teamOpsApi = {
   // 运行时
   listRuntimes(): Promise<RuntimeRow[]> {
     return request.get('/team/runtimes')
+  },
+  /** 成员机注册指引里显示的平台地址（后端配置的对外地址或按当前请求推断；localhost 时界面要提示） */
+  runtimeRegistrationInfo(): Promise<RuntimeRegistrationInfo> {
+    return request.get('/team/runtimes/registration-info')
   },
   rotateRuntimeToken(id: string): Promise<{ token: string }> {
     return request.post(`/team/runtimes/${id}/rotate`)

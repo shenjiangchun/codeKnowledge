@@ -48,9 +48,13 @@
         <li>在文件所在目录打开命令行，执行下面这条命令（把账号名和机器名换成你自己的）：</li>
       </ol>
       <div class="guide-cmd">
-        <code>{{ guideCommand(origin) }}</code>
+        <code>{{ guideCommand(guideServer) }}</code>
         <el-button size="small" text type="primary" @click="copyCommand">复制命令</el-button>
       </div>
+      <el-alert v-if="guideServerLocalhost" type="warning" :closable="false" show-icon class="mb guide-local-warn"
+        data-testid="runtime-guide-localhost"
+        :title="`上面的地址 ${guideServer} 是本机地址，只在这台电脑上有效；其他成员电脑连不上。`"
+        description="把平台部署到远端后，从成员访问用的远端地址打开本页，这里会自动显示对外地址；如果后面的反向代理没有透传 Host / X-Forwarded-Host，可在后端配置 hisi-runtime.public-url（环境变量 HISI_RUNTIME_PUBLIC_URL）指定成员可访问的平台地址。" />
       <ul class="guide-notes">
         <li>先加 <code>--once</code> 试一次：看到 <code>HISI_RUNTIME_OK</code> 就说明已经连上；回到本页点「刷新」，会出现你的机器并显示「在线」。</li>
         <li>正式运行时它会一直在后台心跳、等任务；注册信息保存在本机 <code>~/.hisi-devtool/</code> 下，下次直接运行同一条命令即可，不会重复注册。</li>
@@ -76,6 +80,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { teamOpsApi, type RuntimeRow } from '@/api/team-ops'
 import { useAuthStore } from '@/stores/auth'
 import TeamPageHeader from '@/components/team/TeamPageHeader.vue'
+import { guideCommand, isLoopbackUrl } from './runtimeGuide'
 
 const authStore = useAuthStore()
 const isAdmin = computed(() => authStore.isAdmin)
@@ -83,13 +88,33 @@ const rows = ref<RuntimeRow[]>([])
 const loading = ref(false)
 const busyId = ref('')
 const guideVisible = ref(false)
-const origin = window.location.origin
+/**
+ * 成员机注册指引里的平台地址：不能直接用 window.location.origin——开发期它是前端开发服务器
+ * （localhost:5173），在成员电脑上指向成员自己的电脑；正式部署时前端/后端也可能不同源。
+ * 以后端 /team/runtimes/registration-info 返回的对外地址为准（配置 hisi-runtime.public-url 或按请求推断），
+ * 拿不到时才退回当前页面的 origin。
+ */
+const guideServer = ref(window.location.origin)
+const guideServerLocalhost = ref(isLoopbackUrl(window.location.origin))
+
+async function loadGuideServer() {
+  try {
+    const info = await teamOpsApi.runtimeRegistrationInfo()
+    if (info?.serverUrl) {
+      guideServer.value = info.serverUrl
+      guideServerLocalhost.value = !!info.localhost
+      return
+    }
+  } catch {
+    /* 接口不可用时退回页面 origin */
+  }
+  guideServer.value = window.location.origin
+  guideServerLocalhost.value = isLoopbackUrl(window.location.origin)
+}
 
 /** 启动器是仓库里的静态文件（public/launchers），页面直接取原文展示，保证和实际能下载到的一致 */
 const LAUNCHER_URL = `${import.meta.env.BASE_URL}launchers/hisi-runtime.cjs`
 const guideText = ref('正在加载启动器脚本…')
-const guideCommand = (server: string) =>
-  `node hisi-runtime.cjs --server ${server} --owner <你的账号名> --name <这台机器的名字>`
 
 async function loadGuide() {
   if (!guideText.value.startsWith('正在加载')) return
@@ -99,12 +124,15 @@ async function loadGuide() {
       return r.text()
     })
   } catch {
-    guideText.value = `// 脚本加载失败，请用上方「下载启动器」链接保存后再运行。\n// ${guideCommand(window.location.origin)}`
+    guideText.value = `// 脚本加载失败，请用上方「下载启动器」链接保存后再运行。\n// ${guideCommand(guideServer.value)}`
   }
 }
 
 watch(guideVisible, (open) => {
-  if (open) loadGuide()
+  if (open) {
+    loadGuide()
+    loadGuideServer()
+  }
 })
 
 async function copyGuide() {
@@ -118,7 +146,7 @@ async function copyGuide() {
 
 async function copyCommand() {
   try {
-    await navigator.clipboard.writeText(guideCommand(origin))
+    await navigator.clipboard.writeText(guideCommand(guideServer.value))
     ElMessage.success('命令已复制，记得把账号名和机器名换成你自己的')
   } catch {
     ElMessage.warning('复制失败，请手动选择复制')
