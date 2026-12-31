@@ -108,8 +108,10 @@ class AgentControllerPluginsTest {
     @Test
     @DisplayName("model 校验（D9）：未知模型创建/修改均 400；留空（默认）或平台已配置模型可通过")
     void modelValidation() {
-        org.springframework.test.util.ReflectionTestUtils.setField(controller, "defaultModelId", "HISI-Qwen3.8-27B");
-        org.springframework.test.util.ReflectionTestUtils.setField(controller, "fallbackModelsRaw", "deepseek-v4-pro-cc");
+        com.huawei.hisi.piagent.PiAgentProperties props = new com.huawei.hisi.piagent.PiAgentProperties();
+        props.setModelId("HISI-Qwen3.8-27B");
+        props.getFallback().setModels(List.of("deepseek-v4-pro-cc"));
+        org.springframework.test.util.ReflectionTestUtils.setField(controller, "piAgentProperties", props);
 
         ApiResponse<AgentRepository.Agent> bad = controller.create(request("alice", false),
                 Map.of("name", "坏模型", "access", "OWNER", "model", "GLM-4.7-Flash"));

@@ -6,9 +6,11 @@ import com.huawei.hisi.model.ApiResponse;
 import com.huawei.hisi.repository.AgentRepository;
 import com.huawei.hisi.repository.RuntimeRepository;
 import com.huawei.hisi.repository.UserRepository;
+import com.huawei.hisi.piagent.PiAgentProperties;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.web.bind.annotation.*;
 
@@ -38,10 +40,10 @@ public class AgentController {
      * 或填平台已配置的模型（piagent.model-id / piagent.fallback.models）。其它值创建/修改即 400，避免「建得出来跑不了」。
      * 注意：实际执行模型目前由 piagent.model-id / 回退链决定（P9 已核实 agent.model 未接入链路），这里只做入口校验。
      */
+    @Autowired(required = false)
+    private PiAgentProperties piAgentProperties;
     @Value("${piagent.model-id:}")
     private String defaultModelId = "";
-    @Value("${piagent.fallback.models:}")
-    private String fallbackModelsRaw = "";
 
     private String usernameOf(HttpServletRequest request) {
         SecurityContext ctx = (SecurityContext) request.getAttribute(SecurityContext.ATTR_NAME);
@@ -228,12 +230,16 @@ public class AgentController {
 
     List<String> allowedModels() {
         LinkedHashSet<String> set = new LinkedHashSet<>();
-        if (defaultModelId != null && !defaultModelId.isBlank()) {
-            set.add(defaultModelId.trim());
+        String primary = piAgentProperties != null && piAgentProperties.getModelId() != null
+                && !piAgentProperties.getModelId().isBlank()
+                ? piAgentProperties.getModelId() : defaultModelId;
+        if (primary != null && !primary.isBlank()) {
+            set.add(primary.trim());
         }
-        if (fallbackModelsRaw != null) {
-            for (String part : fallbackModelsRaw.split(",")) {
-                if (!part.isBlank()) {
+        if (piAgentProperties != null && piAgentProperties.getFallback() != null
+                && piAgentProperties.getFallback().getModels() != null) {
+            for (String part : piAgentProperties.getFallback().getModels()) {
+                if (part != null && !part.isBlank()) {
                     set.add(part.trim());
                 }
             }
