@@ -1,0 +1,885 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-zcode-design>
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>HiSi DevTool · 项目平台 V5 原型（项目域 / LlmWiki / MCP 接入）</title>
+<meta name="description" content="HiSi 项目平台 V5 可交互原型：统一项目域、项目级 LlmWiki 渐进式披露、MCP 免登录接入。示例数据，不连接任何服务。">
+<style>
+:root {
+  --bg: #f4f6f8; /* 内容区底色 */
+  --rail: #fafbfc; /* 导航栏底色 */
+  --surface: #ffffff; /* 卡片与顶栏 */
+  --surface-2: #f1f3f6; /* 表头、悬停、次级填充 */
+  --surface-3: #e4e8ee; /* 进度槽、分隔块 */
+  --fg: #15191f; /* 正文与标题（墨色） */
+  --fg-muted: #556070; /* 次级文字（白底 6.4:1） */
+  --fg-icon: #6f7a89; /* 承载信息的图标（白底 4.4:1） */
+  --ink: #2b3340; /* 进度条、计数的深色填充 */
+  --border: #e3e7ec; /* 装饰性分隔线 */
+  --border-strong: #7d8796; /* 控件边框（对白底 3.6:1） */
+  --accent: #2563eb; /* 主按钮、当前阶段（沿用产品蓝） */
+  --accent-text: #1d4ed8; /* 强调色的文字用深档 */
+  --accent-soft: #eaf1fe; /* 选中导航的底色 */
+  --accent-ring: rgba(37,99,235,.28); /* 输入聚焦环 */
+  --success: #137333; /* 已完成、已清零 */
+  --success-soft: #e8f5ec;
+  --warn: #9a5407; /* 等你确认、P1 */
+  --warn-soft: #fdf1df;
+  --danger: #b42318; /* 失败、P0 */
+  --danger-soft: #fdecea;
+  --font-sans: "Segoe UI Variable Text","Segoe UI","PingFang SC","HarmonyOS Sans SC","Microsoft YaHei UI","Microsoft YaHei","Noto Sans CJK SC","Source Han Sans SC",sans-serif;
+  --font-display: "Segoe UI Variable Display","Segoe UI","PingFang SC","HarmonyOS Sans SC","Microsoft YaHei UI","Microsoft YaHei","Noto Sans CJK SC",sans-serif;
+  --font-mono: "Cascadia Code","Cascadia Mono","JetBrains Mono","SFMono-Regular",Consolas,"Liberation Mono",Menlo,monospace;
+  --fs-12: 12px; /* 说明、标签 */
+  --fs-14: 14px; /* 正文、表格 */
+  --fs-17: 17px; /* 卡片组标题 */
+  --fs-20: 20px; /* 页面标题 */
+  --fs-24: 24px; /* 关键数字（洞察、诊断等页） */
+  --fs-29: 29px; /* 工作台首屏主数字（与 24 不同屏使用） */
+  --radius: 8px; /* 卡片 */
+  --radius-sm: 6px; /* 控件 */
+  --rail-w: 236px; /* 导航栏宽 */
+  --rail-w-c: 60px; /* 导航栏收起宽 */
+  --topbar-h: 52px; /* 顶栏高 */
+  --content-max: 1320px; /* 内容最大宽 */
+  --dur: 140ms; /* 控件过渡 */
+  --shadow-drawer: 0 12px 40px rgba(21,25,31,.18); /* 抽屉与浮层投影 */
+}
+html, body { height: 100%; }
+body { margin: 0; background: var(--bg); font-family: var(--font-sans); color: var(--fg); }
+#app { height: 100%; }
+/* V4 壳样式：图标轨 + 分组标签 + 顶栏 + 内容区（沿用 V3 令牌） */
+* { box-sizing: border-box; }
+#app { display: flex; }
+.rail { width: 52px; background: var(--rail); border-right: 1px solid var(--border); display: flex; flex-direction: column; align-items: center; padding: 10px 0; gap: 4px; flex: 0 0 auto; }
+.rail .logo { width: 30px; height: 30px; border-radius: 8px; background: var(--accent); color: #fff; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 14px; margin-bottom: 10px; }
+.rail .ri { width: 36px; height: 36px; border-radius: 8px; display: flex; align-items: center; justify-content: center; font-size: 17px; cursor: pointer; color: var(--fg-muted); }
+.rail .ri.on { background: var(--accent-soft); color: var(--accent-text); }
+.rail .ri:hover { background: var(--surface-2); }
+.groups { width: 176px; background: var(--rail); border-right: 1px solid var(--border); padding: 12px 8px; flex: 0 0 auto; overflow-y: auto; }
+.groups .gtitle { font-size: 11px; color: var(--fg-muted); margin: 10px 8px 4px; letter-spacing: .5px; }
+.groups .gi { padding: 7px 10px; border-radius: 7px; cursor: pointer; font-size: 13px; color: var(--fg); margin-bottom: 2px; }
+.groups .gi.on { background: var(--accent-soft); color: var(--accent-text); font-weight: 600; }
+.groups .gi:hover { background: var(--surface-2); }
+.main { flex: 1 1 auto; display: flex; flex-direction: column; min-width: 0; }
+.top { height: 52px; background: var(--surface); border-bottom: 1px solid var(--border); display: flex; align-items: center; gap: 12px; padding: 0 18px; flex: 0 0 auto; }
+.top .title { font-size: 15px; font-weight: 600; }
+.top .sp { flex: 1; }
+.chip { border: 1px solid var(--border-strong); border-radius: 999px; padding: 3px 10px; font-size: 12px; color: var(--fg); cursor: pointer; background: var(--surface); }
+.chip.on { background: var(--accent-soft); border-color: var(--accent); color: var(--accent-text); }
+.bell { position: relative; font-size: 16px; cursor: pointer; color: var(--fg-muted); width: 34px; height: 34px; display: flex; align-items: center; justify-content: center; border-radius: 8px; }
+.bell:hover { background: var(--surface-2); }
+.bell .dot { position: absolute; top: 6px; right: 7px; width: 8px; height: 8px; border-radius: 50%; background: var(--danger); }
+.avatar { width: 30px; height: 30px; border-radius: 50%; background: var(--ink); color: #fff; font-size: 12px; display: flex; align-items: center; justify-content: center; }
+.content { flex: 1 1 auto; overflow-y: auto; padding: 20px 24px; }
+.page { display: none; }
+.page.on { display: block; }
+.card { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 16px; }
+.kpis { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-bottom: 16px; }
+.kpi .num { font-size: 24px; font-weight: 700; }
+.kpi .lbl { font-size: 12px; color: var(--fg-muted); margin-top: 2px; }
+.kpi .sub { font-size: 11px; margin-top: 4px; }
+.h2 { font-size: 16px; font-weight: 600; margin: 0 0 12px; }
+.tbl { width: 100%; border-collapse: collapse; font-size: 13px; }
+.tbl th { text-align: left; color: var(--fg-muted); font-weight: 500; padding: 8px 10px; border-bottom: 1px solid var(--border); background: var(--surface-2); }
+.tbl td { padding: 9px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
+.tbl tr:hover td { background: var(--surface-2); }
+.tag { display: inline-block; border-radius: 5px; padding: 1px 7px; font-size: 11px; }
+.tag.st { background: var(--surface-2); color: var(--fg-muted); }
+.tag.log { background: #e8f0fe; color: #1a56c2; }
+.tag.rule { background: #fdf1df; color: var(--warn); }
+.tag.ai { background: #eae6fb; color: #5b3fb0; }
+.tag.p0 { background: var(--danger-soft); color: var(--danger); }
+.tag.p1 { background: var(--warn-soft); color: var(--warn); }
+.tag.ok { background: var(--success-soft); color: var(--success); }
+.btn { border: 1px solid var(--accent); background: var(--accent); color: #fff; border-radius: 7px; padding: 5px 12px; font-size: 12px; cursor: pointer; }
+.btn.ghost { background: var(--surface); color: var(--fg); border-color: var(--border-strong); }
+.btn:hover { opacity: .88; }
+.board { display: grid; grid-template-columns: repeat(5, 1fr); gap: 10px; }
+.board .col { background: var(--surface-2); border-radius: 8px; padding: 8px; min-height: 300px; }
+.board .colh { font-size: 12px; color: var(--fg-muted); padding: 4px 6px 8px; font-weight: 600; }
+.bcard { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; margin-bottom: 8px; cursor: pointer; font-size: 12.5px; }
+.bcard:hover { border-color: var(--accent); }
+.bcard .bid { color: var(--fg-muted); font-size: 11px; }
+.filters { display: flex; gap: 8px; margin-bottom: 12px; flex-wrap: wrap; }
+.filters .grp { display: flex; gap: 6px; align-items: center; }
+.filters .lbl { font-size: 12px; color: var(--fg-muted); }
+.modal-mask { position: fixed; inset: 0; background: rgba(10,14,20,.42); display: none; align-items: center; justify-content: center; z-index: 50; }
+.modal-mask.on { display: flex; }
+.modal { width: 440px; background: var(--surface); border-radius: 12px; padding: 18px; }
+.modal h3 { margin: 0 0 12px; font-size: 15px; }
+.row { display: flex; gap: 10px; align-items: center; }
+.toast { position: fixed; left: 50%; bottom: 28px; transform: translateX(-50%); background: var(--ink); color: #fff; border-radius: 8px; padding: 8px 16px; font-size: 13px; display: none; z-index: 60; }
+.toast.on { display: block; }
+.detail { display: grid; grid-template-columns: 1fr 320px; gap: 16px; }
+.comment { border-top: 1px solid var(--border); padding: 10px 0; }
+.comment .who { font-size: 12px; color: var(--fg-muted); margin-bottom: 4px; }
+.comment .who b { color: var(--fg); }
+.comment .body { font-size: 13px; line-height: 1.6; white-space: pre-wrap; }
+.gate { border: 1px dashed var(--warn); background: var(--warn-soft); border-radius: 8px; padding: 10px 12px; margin: 10px 0; font-size: 13px; }
+.gate .opt { display: flex; gap: 8px; margin-top: 8px; }
+.ev { background: var(--surface-2); border-radius: 8px; padding: 10px 12px; font-size: 12.5px; margin: 10px 0; }
+.ev b { display: block; margin-bottom: 4px; }
+.list-note { font-size: 12px; color: var(--fg-muted); margin-bottom: 10px; }
+
+/* V5 扩展样式（在 V4 壳样式上补项目上下文、LlmWiki 三栏、MCP 接入卡片） */
+.proj-switch { display: flex; align-items: center; gap: 8px; border: 1px solid var(--border-strong); border-radius: 8px; padding: 4px 10px; font-size: 13px; cursor: pointer; background: var(--surface); }
+.proj-switch .pname { font-weight: 600; }
+.proj-switch .pmeta { font-size: 11px; color: var(--fg-muted); }
+.scope-strip { display: flex; gap: 8px; align-items: center; font-size: 12px; color: var(--fg-muted); margin-bottom: 12px; flex-wrap: wrap; }
+.scope-strip .pill { border: 1px solid var(--border); border-radius: 6px; padding: 2px 8px; background: var(--surface); color: var(--fg); }
+.two-col { display: grid; grid-template-columns: 1fr 320px; gap: 14px; align-items: start; }
+.three-col { display: grid; grid-template-columns: 220px 1fr 320px; gap: 14px; align-items: start; }
+.tree { font-size: 13px; }
+.tree .tn { padding: 6px 8px; border-radius: 6px; cursor: pointer; display: flex; justify-content: space-between; gap: 6px; }
+.tree .tn:hover { background: var(--surface-2); }
+.tree .tn.on { background: var(--accent-soft); color: var(--accent-text); font-weight: 600; }
+.tree .tn .rk { font-size: 11px; color: var(--fg-muted); font-weight: 400; }
+.tree .tchild { padding-left: 14px; }
+.wiki-body { font-size: 13px; line-height: 1.75; }
+.wiki-body h3 { font-size: 15px; margin: 16px 0 6px; }
+.wiki-body h4 { font-size: 13px; margin: 12px 0 4px; }
+.wiki-body p { margin: 6px 0; }
+.wiki-body code { font-family: var(--font-mono); font-size: 12px; background: var(--surface-2); padding: 1px 5px; border-radius: 4px; }
+.wiki-body pre { background: var(--surface-2); padding: 10px; border-radius: 8px; font-family: var(--font-mono); font-size: 12px; overflow-x: auto; }
+.anchor { color: var(--accent-text); font-size: 11px; cursor: pointer; }
+.src-card { background: var(--surface-2); border-radius: 8px; padding: 10px; font-size: 12px; margin-top: 12px; }
+.tool-call { border: 1px solid var(--border); border-radius: 8px; margin-bottom: 8px; overflow: hidden; }
+.tool-call .th { background: var(--surface-2); padding: 6px 10px; font-family: var(--font-mono); font-size: 12px; cursor: pointer; display: flex; justify-content: space-between; }
+.tool-call .tb { padding: 8px 10px; font-size: 12px; white-space: pre-wrap; display: none; background: var(--surface); max-height: 220px; overflow: auto; }
+.tool-call.open .tb { display: block; }
+.code-box { background: #0f172a; color: #e2e8f0; border-radius: 8px; padding: 12px; font-family: var(--font-mono); font-size: 12px; line-height: 1.6; white-space: pre; overflow-x: auto; position: relative; }
+.code-box .copy { position: absolute; right: 8px; top: 8px; font-family: var(--font-sans); }
+.prompt-card { border: 1px solid var(--accent); background: var(--accent-soft); border-radius: 10px; padding: 12px 14px; margin-bottom: 12px; }
+.prompt-card .pt { font-size: 13px; font-weight: 600; margin-bottom: 6px; }
+.prompt-card pre { white-space: pre-wrap; font-size: 12px; font-family: var(--font-mono); background: var(--surface); border-radius: 8px; padding: 10px; margin: 8px 0 0; max-height: 180px; overflow: auto; }
+.tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--border); margin-bottom: 10px; }
+.tabs .tb { padding: 6px 12px; font-size: 12.5px; cursor: pointer; border-bottom: 2px solid transparent; color: var(--fg-muted); }
+.tabs .tb.on { color: var(--accent-text); border-color: var(--accent); font-weight: 600; }
+.alert-warn { border: 1px solid var(--warn); background: var(--warn-soft); border-radius: 8px; padding: 8px 12px; font-size: 12.5px; margin-bottom: 12px; color: var(--fg); }
+.alert-info { border: 1px solid var(--border); background: var(--surface-2); border-radius: 8px; padding: 8px 12px; font-size: 12.5px; margin-bottom: 12px; color: var(--fg); }
+.chips { display: flex; gap: 6px; flex-wrap: wrap; }
+.chips .tag { font-family: var(--font-mono); padding: 2px 8px; cursor: default; }
+.stat-strip { display: grid; grid-template-columns: repeat(5, 1fr); gap: 10px; margin-bottom: 14px; }
+.stat-strip .card { padding: 12px; }
+.stat-strip .num { font-size: 22px; font-weight: 700; }
+.stat-strip .lbl { font-size: 11.5px; color: var(--fg-muted); }
+.timeline { font-size: 12.5px; }
+.timeline .ti { padding: 8px 0; border-bottom: 1px solid var(--border); display: flex; gap: 8px; }
+.timeline .tt { color: var(--fg-muted); min-width: 72px; font-size: 12px; }
+.badge-note { font-size: 11px; color: var(--fg-muted); margin-left: 6px; font-weight: 400; }
+.right-panel { position: sticky; top: 0; }
+
+</style>
+</head>
+<body>
+<div id="app"></div>
+<script>
+/* V5 示例数据（虚构，不连任何服务） */
+const PROJECTS = [
+  { id: 'hiapm-order', name: '订单服务', team: '交易研发组', members: 7, repos: 2, wikiRev: 42, wikiFresh: '2 小时前', runtimes: 2, role: '项目负责人', pending: 2, running: 1 },
+  { id: 'devtool-core', name: 'HiSi DevTool 平台', team: '平台研发组', members: 5, repos: 1, wikiRev: 17, wikiFresh: '1 天前', runtimes: 1, role: '项目成员', pending: 0, running: 0 },
+];
+
+const NAV = [
+  { key: 'ov', icon: '◉', title: '项目', items: ['项目总览'] },
+  { key: 'collab', icon: '◈', title: '协作', items: ['Issues', '小队', '协作文档', '收件箱'] },
+  { key: 'agent', icon: '◇', title: '智能体与自动化', items: ['智能体', '任务', '运行时与部署'] },
+  { key: 'debt', icon: '▤', title: '技术债', items: ['技术债看板', '清零工作台'] },
+  { key: 'insight', icon: '◎', title: '项目洞察', items: ['项目现状', '架构诊断', '代码图谱', '需求分析', '合入分析', '日志分析'] },
+  { key: 'wiki', icon: 'W', title: 'LlmWiki', items: ['Wiki 浏览', 'Wiki 管理'] },
+  { key: 'connect', icon: '⇄', title: '接入', items: ['MCP 接入', '成员机注册指引'] },
+  { key: 'kn', icon: '✦', title: '知识与技能', items: ['团队技能库', '术语库'] },
+  { key: 'admin', icon: '☰', title: '管理后台（仅管理员）', items: ['项目与仓库', '成员账号', 'MCP 令牌总览', '系统设置'] },
+];
+
+const ROUTES = {
+  '项目总览': 'overview',
+  'Issues': 'issues', '收件箱': 'inbox',
+  '智能体': 'placeholder', '任务': 'placeholder', '运行时与部署': 'runtime',
+  '技术债看板': 'placeholder', '清零工作台': 'placeholder',
+  '项目现状': 'placeholder', '架构诊断': 'placeholder', '代码图谱': 'placeholder', '需求分析': 'placeholder', '合入分析': 'placeholder', '日志分析': 'placeholder',
+  'Wiki 浏览': 'wiki', 'Wiki 管理': 'wiki-admin',
+  'MCP 接入': 'mcp', '成员机注册指引': 'runtime',
+  '团队技能库': 'placeholder', '术语库': 'placeholder',
+  '项目与仓库': 'admin-projects', '成员账号': 'placeholder', 'MCP 令牌总览': 'mcp', '系统设置': 'placeholder',
+};
+
+const WIKI_TREE = [
+  { id: 'overview', title: '项目概览', rev: 42, children: [
+    { id: 'glance', title: '一页看懂订单服务' },
+    { id: 'boundaries', title: '边界与上下文（C4-L1）' },
+  ]},
+  { id: 'architecture', title: '系统架构', rev: 42, children: [
+    { id: 'arch-overview', title: '总体架构' },
+    { id: 'arch-data', title: '核心数据流' },
+    { id: 'arch-deps', title: '外部依赖与降级' },
+  ]},
+  { id: 'modules', title: '核心模块', rev: 41 },
+  { id: 'callchain', title: '调用链与入口', rev: 40 },
+  { id: 'domain', title: '领域与术语', rev: 39 },
+  { id: 'api', title: 'API 契约', rev: 40 },
+  { id: 'runbook', title: '运维手册（部署机）', rev: 42 },
+  { id: 'debt', title: '技术债与热点', rev: 42 },
+  { id: 'changelog', title: '变更记录', rev: 42 },
+];
+
+const WIKI_PAGES = {
+  glance: {
+    title: '一页看懂订单服务', kind: '概览', rev: 42, tokens: 1240,
+    meta: '来源：KG rev 42 · 代码 @ a1b2c3d · 架构诊断 12-30 · 人工审核 周航',
+    sections: [
+      { h: '这是什么', id: 'what', body: '订单服务（hiapm-order）是交易域的订单聚合与状态机服务，对外提供下单、查询、取消三类能力。<br>入口 <code>OrderController</code>（12 个端点）→ <code>OrderService</code>（聚合 + 状态机）→ 领域仓储 + Feign 下游。', refs: ['OrderController.java:1-210', 'OrderService.java:1-420'] },
+      { h: '关键约束', id: 'constraints', body: '1）订单创建必须幂等（requestId 唯一索引）；<br>2）调用支付/库存走 Feign，超时 800ms，必须有降级值（见 <code>arch-deps</code>）；<br>3）取消仅允许 待支付/已支付未发货 两个状态。', refs: ['OrderService.java:88-142', 'README.md'] },
+      { h: '最近风险', id: 'risks', body: '• <code>OrderService.aggregate</code> 圈复杂度 18（热点 #1，技术债 DEV-231 关联）；<br>• 订单取消未发领域事件（日志分析 43 次/7 天 关联报错）。', refs: ['架构诊断 snapshot#12', '日志报告 R-88'] },
+    ],
+  },
+  'arch-overview': {
+    title: '总体架构', kind: '架构', rev: 42, tokens: 2200,
+    meta: '来源：KG 调用链（3387 方法）· 架构诊断规则 12 条 · 仓库 README',
+    sections: [
+      { h: '分层视图', id: 'layers', body: '接入层 <code>web/</code> → 应用层 <code>service/</code> → 领域层 <code>domain/</code> → 基础设施 <code>infra/</code>（Repository / Feign / MQ）。<br>跨服务调用共 14 条 CALLS_REMOTE 边（9 条 EXACT、3 条 INFERRED、2 条 AMBIGUOUS），集中在支付与库存。', refs: ['kg:OrderService', 'kg:CALLS_REMOTE'] },
+      { h: '关键组件', id: 'components', body: '• 状态机引擎：<code>OrderStateMachine</code>（7 状态 / 12 迁移）<br>• 幂等服务：<code>IdempotentGuard</code>（Redis + 本地缓存）<br>• 对账任务：<code>ReconcileJob</code>（每日 02:00）', refs: ['OrderStateMachine.java:1-260'] },
+    ],
+  },
+  'arch-data': {
+    title: '核心数据流', kind: '架构', rev: 42, tokens: 1800,
+    meta: '来源：KG 数据模型 / 调用链 / 日志链路',
+    sections: [
+      { h: '下单主链路', id: 'order-flow', body: 'Controller.create → OrderService.create（幂等校验 → 库存预占 Feign → 支付单创建 → 状态机 pending_pay）→ 发布 OrderCreatedEvent（MQ）。', refs: ['OrderController.java:42-78', 'OrderService.java:60-150'] },
+      { h: '异常与回退', id: 'fallback', body: '库存预占失败（超时/5xx）→ 回退本地事务，返回 50301；支付单创建失败 → 订单置 create_failed 并记录补偿任务。', refs: ['OrderService.java:152-205'] },
+    ],
+  },
+  'arch-deps': {
+    title: '外部依赖与降级', kind: '架构', rev: 41, tokens: 1500,
+    meta: '来源：Feign 客户端扫描 · 架构规则 D-7',
+    sections: [
+      { h: '依赖清单', id: 'deps', body: '• payment-service：<code>PaymentClient</code>（超时 800ms，降级 = 待支付补单）<br>• inventory-service：<code>InventoryClient</code>（超时 800ms，降级 = 拒绝下单）<br>• 2 处调用点缺少 <code>@FeignClient(fallback)</code>（规则 D-7 告警，已转技术债 DEV-230）', refs: ['PaymentClient.java', 'InventoryClient.java', 'kg:kg_feign_chain'] },
+    ],
+  },
+  runbook: {
+    title: '运维手册（部署机）', kind: '运维手册', rev: 42, tokens: 2050,
+    meta: '来源：项目部署配置 · 运行时同步 · 历史交付/回滚记录',
+    sections: [
+      { h: '部署与启动', id: 'deploy', body: '部署机 <code>prod-01</code>（10.0.0.8）：<br><code>java -Xmx2g -Duser.home=/data/order -jar order-service.jar</code><br>健康检查：<code>GET /actuator/health</code>（判活：2xx 且 status=UP）。', refs: ['deploy/order.service', 'runtime:prod-01'] },
+      { h: '常见故障排查', id: 'troubleshoot', body: '1）50301 下单失败：先看 inventory 超时与降级开关；<br>2）状态机卡住：查 <code>order_state_log</code> 与补偿任务；<br>3）本页由部署机运行时同步：rev 42，最近同步 12 分钟前。', refs: ['日志报告 R-88', 'issue DEV-231'] },
+    ],
+  },
+  modules: {
+    title: '核心模块', kind: '模块', rev: 41, tokens: 3200,
+    meta: '来源：KG 类/方法聚合 · 代码文件',
+    sections: [
+      { h: '模块清单', id: 'list', body: '• order-api（对外 DTO / 契约）<br>• order-core（聚合、状态机、幂等）<br>• order-infra（Repository、Feign、MQ 适配）<br>• order-web（Controller、校验、鉴权）', refs: ['pom.xml', 'kg:OrderCore'] },
+    ],
+  },
+  callchain: {
+    title: '调用链与入口', kind: '调用链', rev: 40, tokens: 2600,
+    meta: '来源：KG 入口 286 个（项目内 18 个）· CALLS / CALLS_REMOTE',
+    sections: [
+      { h: 'HTTP 入口', id: 'entries', body: '18 个入口：<code>POST /api/orders</code>（3 层调用链）· <code>GET /api/orders/{id}</code> · <code>POST /api/orders/{id}/cancel</code> · 内部回调 5 个。', refs: ['kg:kg_root_entries'] },
+    ],
+  },
+  domain: {
+    title: '领域与术语', kind: '领域', rev: 39, tokens: 1700,
+    meta: '来源：术语库（8 条）· 代码符号',
+    sections: [
+      { h: '术语', id: 'terms', body: '• <b>幂等键</b>（requestId）：下单幂等唯一依据，非订单号；<br>• <b>预占</b>：向库存服务冻结库存，超时 800ms；<br>• <b>补偿任务</b>：对创建失败订单的重试驱动器。', refs: ['glossary#12', 'glossary#15'] },
+    ],
+  },
+  api: {
+    title: 'API 契约', kind: 'API', rev: 40, tokens: 2800,
+    meta: '来源：Controller 路由 · 请求/响应 DTO',
+    sections: [
+      { h: '下单', id: 'create', body: '<code>POST /api/orders</code>：请求 <code>{requestId, items[], address}</code>；成功 201 <code>{orderId, status}</code>；幂等冲突 200 返回已有 orderId；库存不足 409。', refs: ['OrderController.java:42'] },
+    ],
+  },
+  debt: {
+    title: '技术债与热点', kind: '技术债', rev: 42, tokens: 1400,
+    meta: '来源：技术债看板 · 架构诊断 · 日志分析',
+    sections: [
+      { h: '热点 Top 3', id: 'hot', body: '1）<code>OrderService.aggregate</code> 圈复杂度 18（风险 0.72）<br>2）<code>OrderStateMachine.transit</code> 12 分支（风险 0.51）<br>3）<code>ReconcileJob.run</code> 长方法 96 行（风险 0.44）', refs: ['kg:kg_hotspots', '架构诊断 snapshot#12'] },
+    ],
+  },
+  changelog: {
+    title: '变更记录', kind: '变更记录', rev: 42, tokens: 900,
+    meta: '来源：交付记录 · git 提交 · 人工修订',
+    sections: [
+      { h: 'rev 42（今天）', id: 'r42', body: '• 新增「运维手册」页并同步到部署机 prod-01<br>• 更新 API 契约：下单幂等冲突返回 200 说明<br>• 由 代码 @ a1b2c3d + KG rev 42 自动生成，周航审核通过', refs: ['diff rev41→42'] },
+    ],
+  },
+};
+
+const WIKI_PROGRESSIVE = [
+  { call: 'wiki_index(project="hiapm-order")', tokens: '≈1.2k', resp: '{\n  "project":"hiapm-order", "revision":42,\n  "outline":[{"id":"glance","title":"一页看懂订单服务","kind":"overview","summary":"订单聚合/状态机/幂等…"},\n             {"id":"architecture","title":"系统架构","children":["arch-overview","arch-data","arch-deps"]},\n             {"id":"runbook","title":"运维手册（部署机）",...}],\n  "hint":"先看 outline，再按需 wiki_outline/wiki_read；页面较大时可指定 sections"\n}' },
+  { call: 'wiki_search(project="hiapm-order", q="幂等 下单")', tokens: '≈0.8k', resp: '{\n  "hits":[\n    {"page":"glance","section":"constraints","snippet":"订单创建必须幂等（requestId 唯一索引）","score":0.93},\n    {"page":"api","section":"create","snippet":"幂等冲突 200 返回已有 orderId","score":0.88},\n    {"page":"domain","section":"terms","snippet":"幂等键（requestId）…","score":0.71}]}' },
+  { call: 'wiki_outline(project="hiapm-order", page="glance")', tokens: '≈0.6k', resp: '{\n  "page":"glance", "title":"一页看懂订单服务", "revision":42,\n  "sections":[{"anchor":"what","title":"这是什么","tokens":310},\n              {"anchor":"constraints","title":"关键约束","tokens":420},\n              {"anchor":"risks","title":"最近风险","tokens":510}]}' },
+  { call: 'wiki_read(project="hiapm-order", page="glance", sections=["constraints"], max_tokens=800)', tokens: '≈0.7k', resp: '{\n  "page":"glance", "section":"constraints", "revision":42,\n  "content":"1）订单创建必须幂等（requestId 唯一索引）…",\n  "sources":["OrderService.java:88-142","README.md"],\n  "truncated":false\n}' },
+];
+
+const WIKI_PAGES_ADMIN = [
+  { page: '一页看懂订单服务', kind: '概览', status: '已发布', rev: 42, fresh: '2 小时前', by: '自动生成 · 周航审核' },
+  { page: '系统架构', kind: '架构', status: '已发布', rev: 42, fresh: '2 小时前', by: '自动生成 · 周航审核' },
+  { page: '运维手册（部署机）', kind: '运维手册', status: '已发布', rev: 42, fresh: '2 小时前', by: '自动生成 + 人工补充' },
+  { page: 'API 契约', kind: 'API', status: '待审核', rev: 43, fresh: '刚刚', by: '自动生成（KG rev 43）' },
+  { page: '技术债与热点', kind: '技术债', status: '已过期', rev: 42, fresh: '3 天前', by: '等待下次构建刷新' },
+];
+
+const RUNTIMES = [
+  { name: 'platform-builtin', owner: 'root', loc: '平台内置', status: '在线', ver: '7.0.0', hb: '5 秒前', wiki: '—', tasks: '平台任务' },
+  { name: '王工本机', owner: 'wang', loc: '成员本机 local', status: '在线', ver: '7.0.0', hb: '12 秒前', wiki: '同步 rev 42', tasks: '开发/修复' },
+  { name: 'prod-01 部署机', owner: 'ops', loc: '项目部署机 remote', status: '在线', ver: '7.0.0', hb: '8 秒前', wiki: '同步 rev 42', tasks: '部署验证/运维' },
+];
+
+const TOKENS = [
+  { name: 'claude-code · 王工', user: 'wang', scope: '全部项目（本人权限）', prefix: 'hisi_pat_7f3a…', used: '2 分钟前', exp: '2027-03-31', st: '启用' },
+  { name: 'cursor · 李工', user: 'li', scope: '项目：hiapm-order', prefix: 'hisi_pat_c91b…', used: '今天 10:12', exp: '2027-01-31', st: '启用' },
+  { name: 'ci-agent（只读）', user: 'root', scope: '只读工具集', prefix: 'hisi_pat_0d22…', used: '3 天前', exp: '2026-02-15', st: '已吊销' },
+];
+
+const MCP_TOOLS = [
+  ['project_*', 'project_list project_get project_repos project_members project_runtime_status'],
+  ['wiki_*', 'wiki_index wiki_search wiki_outline wiki_read wiki_related wiki_status'],
+  ['kg_*', 'kg_list_projects kg_method_detail kg_callees_tree kg_entry_points kg_hotspots kg_blast_radius kg_dsm hybrid_search …'],
+  ['debt / issue_*', 'debt_list debt_dispatch issue_create issue_comment issue_list issue_update'],
+  ['analysis_*', 'log_query log_analyze ma_diff_files ma_impact_entries ma_test_scope kg_*'],
+  ['runtime_*', 'runtime_list runtime_wiki_status runtime_wiki_sync（部署机）'],
+];
+
+const RETRO_ISSUES = [
+  { id: 'DEV-231', title: '订单服务并发场景 NPE：getUser 未判空', sev: 'P0', st: '进行中', owner: '王工', src: '日志' },
+  { id: 'DEV-230', title: '跨服务调用链缺失降级路径标注', sev: 'P1', st: '待处理', owner: '—', src: '架构规则' },
+  { id: 'DEV-229', title: '日志详情页轮询 undefined（keep-alive）', sev: 'P1', st: '评审中', owner: '李工', src: '日志' },
+  { id: 'DEV-228', title: '方法级热点长期哑火', sev: 'P1', st: '待处理', owner: '—', src: '架构AI' },
+  { id: 'DEV-227', title: '图谱节点键混用路径分隔符', sev: 'P2', st: '待排期', owner: '—', src: '架构规则' },
+];
+
+const ADMIN_REPOS = [
+  { proj: '订单服务', repo: 'order-core', src: '本地扫描', path: '/data/repos/hiapm-order/order-core', branch: 'main', kg: '已建 · 3387 方法', vec: '4096 维 · 完成', wiki: 'rev 42 · 2h 前', ops: '重建 / 生成 Wiki' },
+  { proj: '订单服务', repo: 'order-api', src: '远端克隆', path: '/data/repos/hiapm-order/order-api', branch: 'main', kg: '已建 · 512 方法', vec: '4096 维 · 完成', wiki: '随主仓', ops: '重建 / 生成 Wiki' },
+  { proj: 'HiSi DevTool 平台', repo: 'devtool-core', src: '本地扫描', path: '/data/repos/devtool-core', branch: 'feature-v7', kg: '已建 · 4953 方法', vec: '4096 维 · 完成', wiki: 'rev 17 · 1d 前', ops: '重建 / 生成 Wiki' },
+  { proj: '（未绑定项目）', repo: 'legacy-billing', src: '本地扫描', path: '/data/repos/legacy-billing', branch: 'master', kg: '已建 · 980 方法', vec: '未生成', wiki: '—', ops: '绑定项目 / 删除' },
+];
+
+/* V5 页面模板：项目总览 / LlmWiki 浏览与监督 / MCP 接入 / 运行时与部署 / 管理后台·项目与仓库 / Issues / 收件箱 / 占位 */
+const P_OVERVIEW = `
+<div class="scope-strip" data-scope-strip></div>
+<div class="stat-strip" data-ov-stats></div>
+<div class="two-col">
+  <div>
+    <div class="card" style="margin-bottom:14px">
+      <div class="h2">最近动态</div>
+      <div class="timeline">
+        <div class="ti"><span class="tt">10:42</span><span class="tag ai">Wiki</span><div><b>LlmWiki rev 42 已发布</b>：新增「运维手册（部署机）」，已同步到部署机 prod-01（rev 42）。</div></div>
+        <div class="ti"><span class="tt">10:30</span><span class="tag ok">交付</span><div>DEV-231 修复分支 <code>fix/issue-231</code> 已交付，等待评审。</div></div>
+        <div class="ti"><span class="tt">09:15</span><span class="tag rule">技术债</span><div>架构诊断新增 12 条规则待办（D-7 降级标注），已挂到本项目。</div></div>
+        <div class="ti"><span class="tt">08:20</span><span class="tag log">日志</span><div>日志分析发现新缺陷（43 次/7 天），已自动建单 DEV-231。</div></div>
+      </div>
+    </div>
+    <div class="card">
+      <div class="h2">项目入口</div>
+      <div class="row" style="gap:8px;flex-wrap:wrap">
+        <button class="btn" data-goto="issues">协作 · Issues</button>
+        <button class="btn ghost" data-goto="wiki">LlmWiki 浏览</button>
+        <button class="btn ghost" data-goto="wiki-admin">LlmWiki 管理</button>
+        <button class="btn ghost" data-goto="runtime">运行时与部署</button>
+        <button class="btn ghost" data-goto="mcp">MCP 接入</button>
+      </div>
+      <div class="list-note" style="margin-top:10px">所有页面都隐式使用顶栏「当前项目」作为上下文：不再需要单独在顶栏选「分析项目」，也不再在两个项目体系之间切换。</div>
+    </div>
+  </div>
+  <div>
+    <div class="card" style="margin-bottom:14px">
+      <div class="h2">项目上下文</div>
+      <div style="font-size:12.5px;line-height:2" data-ov-context></div>
+    </div>
+    <div class="card">
+      <div class="h2">LlmWiki 新鲜度</div>
+      <div style="font-size:12.5px;line-height:1.9" data-ov-wiki></div>
+      <div class="row" style="margin-top:8px;gap:6px">
+        <button class="btn" data-goto="wiki">打开 Wiki</button>
+        <button class="btn ghost" data-goto="wiki-admin">管理/重建</button>
+      </div>
+    </div>
+  </div>
+</div>`;
+
+const P_WIKI = `
+<div class="alert-info">LlmWiki 是<b>项目级</b>知识库（不是仓库级），由 KG + 代码 + 架构诊断 + 交付/运维记录生成，发布为带版本号（rev）的快照；人看页面，agent 通过 MCP 的 <code>wiki_*</code> 工具<b>渐进式</b>读取。</div>
+<div class="three-col">
+  <div class="card">
+    <div class="h2">页面目录</div>
+    <div class="tree" data-wiki-tree></div>
+    <div class="src-card">当前项目：<b data-wiki-project></b><br>已发布版本：<b data-wiki-rev></b></div>
+  </div>
+  <div class="card">
+    <div class="row" style="justify-content:space-between;align-items:flex-start">
+      <div><div class="h2" style="margin-bottom:4px" data-wiki-title></div><div class="list-note" data-wiki-meta></div></div>
+      <span class="tag ok">已发布</span>
+    </div>
+    <div class="wiki-body" data-wiki-body></div>
+    <div class="src-card" data-wiki-sources></div>
+  </div>
+  <div class="right-panel">
+    <div class="card">
+      <div class="h2">渐进式加载（MCP wiki_* 演示）</div>
+      <div class="list-note">agent 先拿目录/摘要，再按需读章节；每步都有 token 预算与来源锚点。点击每一步看示例返回。</div>
+      <div data-wiki-tools></div>
+      <div class="alert-info" style="margin-top:8px">典型一次问答：index(1.2k)+search(0.8k)+outline(0.6k)+read(0.7k) ≈ <b>3.3k tokens</b>，避免整本 wiki（约 80k）。</div>
+      <details style="font-size:12px;color:var(--fg-muted)">
+        <summary>给 agent 的系统提示片段（自动注入）</summary>
+        <pre style="white-space:pre-wrap;font-size:11.5px;margin-top:6px">项目 hiapm-order 的 LlmWiki 已发布（rev 42）。回答项目相关问题时先调用 wiki_index 看目录，需要细节时用 wiki_search / wiki_outline / wiki_read 按章节读取；引用结论时附上 sources。</pre>
+      </details>
+    </div>
+  </div>
+</div>`;
+
+const P_WIKI_ADMIN = `
+<div class="row" style="justify-content:space-between;margin-bottom:12px">
+  <div class="chips">
+    <span class="tag st">来源：KG rev 43 · 代码 @ a1b2c3e · 架构诊断 12-30</span>
+    <span class="tag ok">已发布 rev 42</span>
+    <span class="tag p1">待审核 1 页</span>
+    <span class="tag st">已过期 1 页</span>
+  </div>
+  <div class="row" style="gap:6px">
+    <button class="btn ghost" data-toast="已开始增量生成：仅刷新过期页（示例）">增量生成</button>
+    <button class="btn ghost" data-toast="已提交全量重建 Wiki 任务（示例）">全量重建</button>
+    <button class="btn" data-toast="已发布 rev 43：待审核页转正，通知运行时同步（示例）">发布新版本</button>
+  </div>
+</div>
+<div class="two-col">
+  <div>
+    <div class="card" style="margin-bottom:14px">
+      <div class="h2">页面管理</div>
+      <table class="tbl">
+        <thead><tr><th>页面</th><th>类型</th><th>状态</th><th>修订</th><th>来源新鲜度</th><th>生成/审核</th><th></th></tr></thead>
+        <tbody data-wiki-admin-rows></tbody>
+      </table>
+      <div class="list-note" style="margin-top:8px">草稿/待审核页只对项目负责人+管理员可见；发布后成员与 MCP 读取到新 rev，部署机运行时按 rev 增量同步。</div>
+    </div>
+    <div class="card">
+      <div class="h2">版本历史（rev）</div>
+      <table class="tbl">
+        <thead><tr><th>版本</th><th>时间</th><th>变更</th><th>操作人</th><th>部署机同步</th></tr></thead>
+        <tbody>
+          <tr><td><b>rev 42</b></td><td>今天 10:42</td><td>新增「运维手册（部署机）」；更新 API 契约</td><td>周航（审核）</td><td><span class="tag ok">prod-01 已同步</span></td></tr>
+          <tr><td>rev 41</td><td>昨天 18:10</td><td>刷新「系统架构」外部依赖（Feign 扫描）</td><td>系统自动发布</td><td><span class="tag ok">已同步</span></td></tr>
+          <tr><td>rev 40</td><td>12-29</td><td>调用链入口数更新 16 → 18</td><td>系统自动发布</td><td><span class="tag ok">已同步</span></td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+  <div>
+    <div class="card" style="margin-bottom:14px">
+      <div class="h2">生成配置</div>
+      <div style="font-size:12.5px;line-height:2">
+        触发：<span class="tag st">KG 刷新后增量</span> <span class="tag st">主分支合并后</span> <span class="tag st">手动</span><br>
+        来源：代码 AST / KG / 架构诊断 / 日志与修复历史 / 手工补充<br>
+        发布策略：<span class="chip on">自动发布（概览/架构/API）</span> <span class="chip">需负责人审核</span><br>
+        引用校验：每页必须带 <code>sources</code>（file:line / KG 节点 / issue 号），缺失或失效标红。
+      </div>
+    </div>
+    <div class="card">
+      <div class="h2">运行时 Wiki 同步</div>
+      <table class="tbl">
+        <thead><tr><th>运行时</th><th>绑定</th><th>Wiki</th></tr></thead>
+        <tbody data-wiki-runtime-rows></tbody>
+      </table>
+      <div class="list-note" style="margin-top:8px">部署机运行时在心跳回包里拿 wiki manifest 摘要，rev 不一致时增量拉取页面；离线时用本地快照继续服务。</div>
+    </div>
+  </div>
+</div>`;
+
+const P_MCP = `
+<div class="card" style="margin-bottom:12px">
+  <div class="row" style="justify-content:space-between;align-items:flex-start">
+    <div>
+      <div class="h2" style="margin-bottom:4px">MCP 接入（不打开网页，凭令牌直接使用平台全部能力）</div>
+      <div class="list-note">平台在服务端自动生成当前环境的 MCP 地址与可粘贴提示词；把提示词粘给你的 coding agent（Claude Code / Cursor / Codex / pi 等），它会自己写配置并连接。</div>
+    </div>
+    <span class="tag ok">已开启 · 用户令牌面</span>
+  </div>
+  <div class="two-col" style="grid-template-columns: 1.4fr 1fr; margin-top:8px">
+    <div>
+      <table class="tbl">
+        <tbody>
+          <tr><th style="width:110px">MCP 地址</th><td><code data-mcp-url></code> <span class="tag st">自动获取：hisi.mcp.public-url → hisi-runtime.public-url → 请求对外地址</span></td></tr>
+          <tr><th>传输协议</th><td>Streamable HTTP（<code>POST /mcp</code>，支持 <code>Mcp-Session-Id</code>）</td></tr>
+          <tr><th>认证方式</th><td><code>Authorization: Bearer hisi_pat_…</code>（个人访问令牌；服务端按令牌属主权限 + 令牌项目范围执行，不依赖网页登录态）</td></tr>
+          <tr><th>三个面</th><td><span class="tag ai">用户面：PAT 全量能力（受权限约束）</span> <span class="tag st">回环：平台内部流</span> <span class="tag rule">内网：只读面（可选）</span></td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="alert-warn">安全基线：令牌只存哈希、仅创建时显示一次；可设过期/吊销/范围；每次工具调用写 <code>mcp_audit</code>（人、令牌、工具、项目、结果）；写类动作仍受项目角色与审批策略约束。</div>
+  </div>
+</div>
+
+<div class="two-col" style="grid-template-columns: 1.1fr 1fr; margin-bottom:12px">
+  <div class="prompt-card">
+    <div class="pt">① 复制这段提示词，粘贴给你的 agent（推荐）</div>
+    <pre data-mcp-prompt></pre>
+    <div class="row" style="margin-top:8px;gap:6px">
+      <button class="btn" data-copy="prompt">复制提示词</button>
+      <button class="btn ghost" data-toast="已生成一次性配置链接（10 分钟有效，示例）">生成配置链接</button>
+    </div>
+  </div>
+  <div class="card">
+    <div class="h2">② 各客户端配置片段</div>
+    <div class="tabs" data-mcp-tabs>
+      <div class="tb on" data-tab="mcpjson">.mcp.json（Claude Code / Cursor）</div>
+      <div class="tb" data-tab="codex">Codex config.toml</div>
+      <div class="tb" data-tab="pi">pi settings</div>
+    </div>
+    <div data-mcp-snippet></div>
+    <button class="btn ghost" data-copy="snippet" style="margin-top:8px">复制当前片段</button>
+  </div>
+</div>
+
+<div class="card" style="margin-bottom:12px">
+  <div class="row" style="justify-content:space-between"><div class="h2">我的令牌（PAT）</div><button class="btn ghost" data-toast="已创建令牌 hisi_pat_****（仅显示一次，示例）">＋ 新建令牌</button></div>
+  <table class="tbl">
+    <thead><tr><th>名称</th><th>属主</th><th>范围</th><th>令牌前缀</th><th>最近使用</th><th>过期</th><th>状态</th><th></th></tr></thead>
+    <tbody data-token-rows></tbody>
+  </table>
+</div>
+
+<div class="card">
+  <div class="h2">工具目录（按域分组，用户面可见工具数 60+）</div>
+  <div data-mcp-tools></div>
+  <div class="list-note" style="margin-top:8px">项目上下文：工具参数里的 <code>project</code> 可省略——服务端按令牌范围/当前默认项目推断；跨项目调用必须显式传项目并做成员校验。</div>
+</div>`;
+
+const P_RUNTIME = `
+<div class="scope-strip">
+  <span class="pill">当前项目：<b data-rt-project></b></span>
+  <span class="pill">已绑定运行时 3</span>
+  <span class="pill">Wiki rev 42</span>
+</div>
+<div class="alert-info">「部署机运行时」是挂在项目下的远端运行时（location=remote）：除认领任务外，还会同步本项目的 LlmWiki 快照（rev 增量），让部署机上的 agent/运维任务可以离线渐进式读取项目知识。</div>
+<div class="card" style="margin-bottom:12px">
+  <div class="row" style="justify-content:space-between"><div class="h2">项目运行时</div><button class="btn ghost" data-toast="已打开绑定运行时对话框（示例）">＋ 绑定运行时</button></div>
+  <table class="tbl">
+    <thead><tr><th>名称</th><th>归属</th><th>位置 / 角色</th><th>状态</th><th>版本</th><th>最近心跳</th><th>Wiki 同步</th><th>认领任务</th></tr></thead>
+    <tbody data-rt-rows></tbody>
+  </table>
+</div>
+<div class="two-col" style="grid-template-columns: 1.2fr 1fr">
+  <div class="card">
+    <div class="h2">成员机 / 部署机注册指引</div>
+    <ol style="font-size:13px;line-height:1.9;padding-left:20px;margin:0 0 10px">
+      <li>在自己的电脑上安装 Node.js 18+（<code>node -v</code> 能看到版本号即可）。</li>
+      <li>点「下载启动器」得到 <code>hisi-runtime.cjs</code>。</li>
+      <li>在文件所在目录执行下面命令（账号名/机器名换成你自己的；部署机加 <code>--location remote --project</code>）：</li>
+    </ol>
+    <div class="code-box"><span class="copy btn ghost" data-copy="runtime-cmd">复制</span><span data-runtime-cmd></span></div>
+    <div class="list-note" style="margin-top:8px">地址来自服务端 <code>/api/team/runtimes/registration-info</code>（不再用浏览器 localhost:5173）；本机地址会提示成员连不上。</div>
+    <div class="alert-warn" style="margin-top:8px">部署机绑定到项目后，心跳回包携带 <code>projectId</code> 与 <code>wikiRevision</code>；启动器自动同步 <code>~/.hisi-devtool/projects/&lt;id&gt;/llmwiki/</code> 并对外提供本地 wiki 工具。</div>
+  </div>
+  <div class="card">
+    <div class="h2">部署机同步协议（摘要）</div>
+    <table class="tbl">
+      <tbody>
+        <tr><th>心跳</th><td><code>POST /api/v1/runtime/{id}/heartbeat</code> → 响应含 <code>wiki:{projectId, revision, pagesHash}</code></td></tr>
+        <tr><th>清单</th><td><code>GET /api/v1/runtime/{id}/wiki-manifest?project=…</code> → 页列表 + 每页 rev/etag/摘要</td></tr>
+        <tr><th>增量</th><td><code>GET /api/v1/runtime/{id}/wiki-pages/{pageId}?rev=…</code>（只拉 rev 变了的页）</td></tr>
+        <tr><th>离线</th><td>本地缓存按 rev 文件快照；断网时本地 MCP 仍可 wiki_* 工具读取</td></tr>
+        <tr><th>回传</th><td>心跳带 <code>wikiSync:{revision, ok, error?}</code>，平台在 Wiki 管理页显示同步态</td></tr>
+      </tbody>
+    </table>
+  </div>
+</div>`;
+
+const P_ADMIN_PROJECTS = `
+<div class="alert-info">原顶部「分析项目」页签已整体迁入<b>管理后台 → 项目与仓库</b>，仅管理员可见；项目成员不再选择「分析项目」：进入哪个项目，全部洞察/分析/图谱/LlmWiki 就用哪个项目的仓库作为范围。</div>
+<div class="row" style="justify-content:space-between;margin-bottom:12px">
+  <div class="chips">
+    <span class="chip on">全部项目</span><span class="chip">已建图</span><span class="chip">未生成向量</span><span class="chip">Wiki 过期</span>
+  </div>
+  <div class="row" style="gap:6px">
+    <button class="btn ghost" data-toast="已扫描本地仓库：发现 3 个新仓库（示例）">扫描仓库</button>
+    <button class="btn ghost" data-toast="打开克隆远端项目对话框（示例）">克隆远端仓库</button>
+    <button class="btn ghost" data-toast="打开项目分组/标签设置（示例）">分组与标签</button>
+    <button class="btn" data-toast="已提交批量建图 + 向量 + Wiki 生成任务（示例）">批量构建</button>
+  </div>
+</div>
+<div class="card">
+  <div class="h2">仓库登记与索引状态 <span class="badge-note">仅管理员 · 项目作用域：仓库必须归属某个项目</span></div>
+  <table class="tbl">
+    <thead><tr><th>项目</th><th>仓库</th><th>来源</th><th>本地路径</th><th>分支</th><th>图谱</th><th>向量</th><th>LlmWiki</th><th>操作</th></tr></thead>
+    <tbody data-admin-repo-rows></tbody>
+  </table>
+  <div class="list-note" style="margin-top:8px">未绑定项目的仓库会在成员视图不可见；项目负责人在「项目设置」里可申请绑定/解绑，管理员在管理后台审批。</div>
+</div>
+<div class="card" style="margin-top:12px">
+  <div class="h2">项目组 / 批量范围</div>
+  <div class="row" style="gap:8px;flex-wrap:wrap">
+    <span class="tag st">交易域（订单服务 + 支付服务 + 库存服务）</span>
+    <span class="tag st">平台域（HiSi DevTool 平台）</span>
+    <span class="tag p1">legacy-billing（未归属项目）</span>
+  </div>
+  <div class="list-note" style="margin-top:8px">原「项目分组 / 名称分组」能力保留；分析范围改由项目仓库集合推导，不再依赖顶栏全局分析项目选择。</div>
+</div>`;
+
+const P_ISSUES = `
+<div class="filters">
+  <div class="grp"><span class="chip on">全部状态</span><span class="chip">我负责</span><span class="chip">项目：<b data-issue-project></b></span></div>
+</div>
+<div class="card">
+  <table class="tbl">
+    <thead><tr><th>标识</th><th>标题</th><th>来源</th><th>严重度</th><th>状态</th><th>负责人</th><th></th></tr></thead>
+    <tbody data-issue-rows></tbody>
+  </table>
+  <div class="list-note" style="margin-top:8px">项目级协作：Issue、小队、文档、收件箱都挂在当前项目下（沿用 v7 协作域，另通过 MCP 的 issue_* 工具对外开放）。</div>
+</div>`;
+
+const P_INBOX = `
+<div class="card" style="max-width:760px">
+  <div class="h2">收件箱 <span class="tag p1">2 未读</span></div>
+  <div class="comment"><div class="who"><b>方案等待决策</b> · DEV-231 · 10:42 <span class="tag p1">未读</span></div><div class="body">「DEV-231 订单并发 NPE」修复方案已就绪，回复「确认 A / 驳回：原因 / 追问：问题」。</div></div>
+  <div class="comment"><div class="who"><b>LlmWiki 发布</b> · 10:42 <span class="tag p1">未读</span></div><div class="body">LlmWiki rev 42 已发布并同步到部署机 prod-01。</div></div>
+  <div class="comment"><div class="who"><b>@提及</b> · 李工 · 09:50</div><div class="body">@王工 看一下 wiki 里「外部依赖与降级」第 3 条，和 DEV-230 重复吗？</div></div>
+</div>`;
+
+const P_PLACEHOLDER = `
+<div class="card" style="max-width:860px">
+  <div class="h2" data-ph-title>页面</div>
+  <div class="list-note" data-ph-note>此页沿用现有 v7 页面，仅作用域从「顶栏选中的分析项目」改为「当前项目（顶栏项目上下文）」。</div>
+  <div style="font-size:13px;line-height:2;color:var(--fg-muted)">
+    · 数据来源：<b>当前项目</b>的仓库集合（sys_project_repository）<br>
+    · 权限：项目成员可读；写操作（建图/重建/重算/生成）需项目负责人或管理员<br>
+    · MCP：同一能力经用户令牌面以 <code>project</code> 参数暴露，不依赖网页登录
+  </div>
+</div>`;
+
+/* V5 交互逻辑：项目切换、导航、LlmWiki 三栏、MCP 接入、运行时、管理后台项目页 */
+window.addEventListener('error', ev => {
+  const d = document.createElement('div');
+  d.style.cssText = 'position:fixed;top:0;left:0;right:0;background:#fdecea;color:#b42318;font:12px monospace;padding:6px;z-index:99;white-space:pre-wrap;pointer-events:none';
+  d.textContent = 'JSERR: ' + (ev.error && ev.error.stack ? ev.error.stack : ev.message);
+  document.body.appendChild(d);
+});
+const el = s => document.querySelector(s);
+const esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+
+const state = { project: PROJECTS[0], page: 'overview', group: 'ov', wikiPage: 'glance', mcpTab: 'mcpjson' };
+
+const app = el('#app');
+app.innerHTML = `
+<div class="rail">
+  <div class="logo">H</div>
+  ${NAV.map((g,i)=>`<div class="ri ${i===0?'on':''}" data-rail="${g.key}" title="${g.title}">${g.icon}</div>`).join('')}
+</div>
+<div class="groups" data-groups></div>
+<div class="main">
+  <div class="top">
+    <div class="proj-switch" data-proj-open title="切换当前项目（全站页面共用这个项目上下文）">
+      <span>项目</span><span class="pname" data-proj-name></span><span class="pmeta" data-proj-meta></span> ▾
+    </div>
+    <div class="title" data-title>项目总览</div>
+    <div class="sp"></div>
+    <span class="chip" data-toast="打开待确认中心（示例）">待确认 · 2</span>
+    <span class="chip" data-toast="打开运行托盘（示例）">运行中 · 1</span>
+    <div class="bell" data-nav-inbox>🔔<span class="dot"></span></div>
+    <div class="avatar">王</div>
+  </div>
+  <div class="content" data-content></div>
+</div>
+<div class="modal-mask" data-mask>
+  <div class="modal" data-modal></div>
+</div>
+<div class="toast" data-toast-box></div>`;
+
+const pages = {
+  overview: P_OVERVIEW, wiki: P_WIKI, 'wiki-admin': P_WIKI_ADMIN, mcp: P_MCP, runtime: P_RUNTIME,
+  'admin-projects': P_ADMIN_PROJECTS, issues: P_ISSUES, inbox: P_INBOX, placeholder: P_PLACEHOLDER,
+};
+const REDIRECT = { 'MCP 令牌总览': 'mcp' };
+
+function toast(msg) { const t = el('[data-toast-box]'); t.textContent = msg; t.classList.add('on'); setTimeout(()=>t.classList.remove('on'), 1800); }
+
+function renderProject() {
+  const p = state.project;
+  el('[data-proj-name]').textContent = p.name;
+  el('[data-proj-meta]').textContent = p.role + ' · ' + p.members + ' 人 · ' + p.repos + ' 仓库';
+}
+
+function renderGroups(key) {
+  const g = NAV.find(n => n.key === key) || NAV[0];
+  el('[data-groups]').innerHTML = NAV.map(n => {
+    const open = n === g;
+    const items = open ? n.items.map(it => `<div class="gi ${it===g.items[0]?'on':''}" data-gi="${n.key}.${it}">${it}</div>`).join('') : '';
+    return `<div class="gtitle" ${n.adminOnly ? 'style="color:var(--warn)"' : ''}>${n.title}</div>${items}`;
+  }).join('');
+}
+
+function showPage(page, title, group) {
+  state.page = page;
+  if (group) state.group = group;
+  const tpl = pages[page] || P_PLACEHOLDER;
+  const box = el('[data-content]');
+  box.innerHTML = tpl;
+  el('[data-title]').textContent = title || page;
+  document.querySelectorAll('.ri').forEach(r => r.classList.toggle('on', r.dataset.rail === state.group));
+  renderPage(page, title);
+}
+
+function renderPage(page, title) {
+  const p = state.project;
+  if (page === 'overview') {
+    el('[data-scope-strip]').innerHTML = `<span class="pill">团队：<b>${esc(p.team)}</b>（${p.members} 人）</span><span class="pill">Git 仓库：<b>${p.repos}</b></span><span class="pill">运行时：<b>${p.runtimes}</b>（含部署机）</span><span class="pill">LlmWiki：<b>rev ${p.wikiRev}</b> · ${esc(p.wikiFresh)}</span><span class="pill">MCP：<b>已开启</b></span>`;
+    el('[data-ov-stats]').innerHTML = `
+      <div class="card"><div class="num">12</div><div class="lbl">未完成 issue</div></div>
+      <div class="card"><div class="num">46</div><div class="lbl">技术债待办</div></div>
+      <div class="card"><div class="num">${p.pending}</div><div class="lbl">待我决策</div></div>
+      <div class="card"><div class="num">${p.running}</div><div class="lbl">在途智能体任务</div></div>
+      <div class="card"><div class="num">${p.wikiRev}</div><div class="lbl">LlmWiki 已发布版本</div></div>`;
+    el('[data-ov-context]').innerHTML = `团队：<b>${esc(p.team)}</b> · 我的角色：<b>${esc(p.role)}</b><br>仓库：<b>${p.repos}</b> 个（order-core、order-api）<br>运行时：<b>${p.runtimes}</b> 台（王工本机、prod-01 部署机）<br>部署机：<b>prod-01（10.0.0.8）</b> · Wiki 已同步 rev ${p.wikiRev}<br>MCP：<b>https://hisi.example.com/mcp</b> · 2 个活跃令牌`;
+    el('[data-ov-wiki]').innerHTML = `已发布 <b>rev ${p.wikiRev}</b>（${esc(p.wikiFresh)}）<br>9 个页面 · 1 页待审核 · 1 页已过期<br>来源：KG rev 43 · 代码 @ a1b2c3e · 架构诊断 12-30<br>部署机 prod-01：<span class="tag ok">已同步 rev ${p.wikiRev}</span>`;
+  }
+  if (page === 'wiki') renderWiki();
+  if (page === 'wiki-admin') renderWikiAdmin();
+  if (page === 'mcp') renderMcp();
+  if (page === 'runtime') renderRuntime();
+  if (page === 'admin-projects') renderAdminProjects();
+  if (page === 'issues') renderIssues();
+  if (page === 'placeholder') { el('[data-ph-title]').textContent = title || '页面'; }
+}
+
+function findWikiParent(id) {
+  for (const n of WIKI_TREE) {
+    if (n.id === id) return n;
+    if (n.children) { const c = n.children.find(x => x.id === id); if (c) return c; }
+  }
+  return { id, title: id };
+}
+
+function renderWikiTree() {
+  el('[data-wiki-tree]').innerHTML = WIKI_TREE.map(n => {
+    const on = state.wikiPage === n.id ? 'on' : '';
+    const kids = (n.children || []).map(c => `<div class="tchild"><div class="tn ${state.wikiPage===c.id?'on':''}" data-wiki-page="${c.id}">${esc(c.title)}</div></div>`).join('');
+    return `<div class="tn ${on}" data-wiki-page="${n.id}"><span>${esc(n.title)}</span><span class="rk">r${n.rev ?? ''}</span></div>${kids}`;
+  }).join('');
+}
+
+function renderWiki() {
+  renderWikiTree();
+  const p = state.project;
+  el('[data-wiki-project]').textContent = p.name + '（' + p.id + '）';
+  el('[data-wiki-rev]').textContent = 'rev ' + p.wikiRev;
+  const page = WIKI_PAGES[state.wikiPage] || WIKI_PAGES.glance;
+  el('[data-wiki-title]').textContent = page.title;
+  el('[data-wiki-meta]').textContent = page.meta + ' · 约 ' + page.tokens + ' tokens';
+  el('[data-wiki-body]').innerHTML = page.sections.map(s => `<h3 id="sec-${s.id}">${esc(s.h)}</h3><p>${s.body}</p><div class="chips" style="margin:4px 0 8px">${s.refs.map(r => `<span class="tag st anchor">来源 ${esc(r)}</span>`).join('')}</div>`).join('');
+  el('[data-wiki-sources]').innerHTML = `<b>引用校验</b>：${page.sections.reduce((n,s)=>n+s.refs.length,0)} 个来源锚点全部命中；页面类型「${esc(page.kind)}」，修订 rev ${page.rev}。MCP 读取时随正文一起返回 <code>sources</code>。`;
+  el('[data-wiki-tools]').innerHTML = WIKI_PROGRESSIVE.map((t, i) => `<div class="tool-call" data-tool="${i}"><div class="th" data-tool-toggle="${i}"><span>${esc(t.call)}</span><span class="rk" style="color:var(--fg-muted);font-weight:400">${esc(t.tokens)}</span></div><div class="tb">${esc(t.resp)}</div></div>`).join('');
+}
+
+function renderWikiAdmin() {
+  el('[data-wiki-admin-rows]').innerHTML = WIKI_PAGES_ADMIN.map(r => {
+    const tag = r.status === '已发布' ? 'ok' : r.status === '待审核' ? 'p1' : 'st';
+    return `<tr><td>${esc(r.page)}</td><td>${esc(r.kind)}</td><td><span class="tag ${tag}">${esc(r.status)}</span></td><td>r${r.rev}</td><td>${esc(r.fresh)}</td><td>${esc(r.by)}</td><td><button class="btn ghost" data-toast="打开页面审核/编辑（示例）">查看</button></td></tr>`;
+  }).join('');
+  el('[data-wiki-runtime-rows]').innerHTML = RUNTIMES.map(r => `<tr><td>${esc(r.name)}</td><td>${esc(r.loc)}</td><td>${r.wiki === '—' ? '—' : '<span class="tag ok">' + esc(r.wiki) + '</span>'}</td></tr>`).join('');
+}
+
+function mcpUrl() { return 'https://hisi.example.com/mcp'; }
+function mcpPrompt() {
+  return `请把 HiSi DevTool 平台的 MCP 服务接入到你的 MCP 配置中，之后你会获得本项目（${state.project.id}）的 LlmWiki、代码图谱、技术债/Issue 等平台能力：\n\n1）在 MCP 配置里添加一个 Streamable HTTP 服务：\n   url: ${mcpUrl()}\n   headers: { "Authorization": "Bearer <在这里粘贴你的 hisi_pat_ 令牌>" }\n2）接入后先调用 wiki_index(project="${state.project.id}") 看项目概览与目录；\n   需要细节时按渐进式读取：wiki_search → wiki_outline → wiki_read，不要一次拉整本 wiki；\n3）回答项目相关问题时请附上工具返回的 sources（file:line / KG 节点 / issue 号）。\n令牌：${'https://hisi.example.com/team/mcp'}（登录后「新建令牌」，仅显示一次）。`;
+}
+function mcpSnippet(tab) {
+  if (tab === 'codex') return 'model = "…"\n\n[mcp_servers.hisi]\nurl = "' + mcpUrl() + '"\nbearer_token_env_var = "HISI_MCP_TOKEN"\n# 或直接把 Authorization 头写进 headers（不推荐）';
+  if (tab === 'pi') return '{\n  "mcp": {\n    "hisi": {\n      "type": "streamable-http",\n      "url": "' + mcpUrl() + '",\n      "headers": { "Authorization": "Bearer ${HISI_MCP_TOKEN}" }\n    }\n  }\n}';
+  return '{\n  "mcpServers": {\n    "hisi": {\n      "type": "http",\n      "url": "' + mcpUrl() + '",\n      "headers": { "Authorization": "Bearer <粘贴你的 hisi_pat_ 令牌>" }\n    }\n  }\n}';
+}
+
+function renderMcp() {
+  el('[data-mcp-url]').textContent = mcpUrl();
+  el('[data-mcp-prompt]').textContent = mcpPrompt();
+  el('[data-mcp-snippet]').innerHTML = '<div class="code-box"><span class="copy btn ghost" data-copy="snippet">复制</span>' + esc(mcpSnippet(state.mcpTab)) + '</div>';
+  el('[data-token-rows]').innerHTML = TOKENS.map(t => `<tr><td>${esc(t.name)}</td><td>${esc(t.user)}</td><td>${esc(t.scope)}</td><td><code>${esc(t.prefix)}</code></td><td>${esc(t.used)}</td><td>${esc(t.exp)}</td><td><span class="tag ${t.st === '启用' ? 'ok' : 'st'}">${esc(t.st)}</span></td><td>${t.st === '启用' ? '<button class="btn ghost" data-toast="已吊销（示例）">吊销</button>' : '—'}</td></tr>`).join('');
+  el('[data-mcp-tools]').innerHTML = MCP_TOOLS.map(t => `<div class="row" style="align-items:flex-start;margin-bottom:8px"><span class="tag st" style="min-width:110px">${esc(t[0])}</span><div class="chips">${t[1].split(' ').map(x => `<span class="tag st">${esc(x)}</span>`).join('')}</div></div>`).join('');
+}
+
+function renderRuntime() {
+  const p = state.project;
+  el('[data-rt-project]').textContent = p.name + '（' + p.id + '）';
+  el('[data-rt-rows]').innerHTML = RUNTIMES.map(r => `<tr><td><b>${esc(r.name)}</b></td><td>${esc(r.owner)}</td><td>${esc(r.loc)}</td><td><span class="tag ${r.status === '在线' ? 'ok' : 'p0'}">${esc(r.status)}</span></td><td>${esc(r.ver)}</td><td>${esc(r.hb)}</td><td>${r.wiki === '—' ? '—' : '<span class="tag ok">' + esc(r.wiki) + '</span>'}</td><td>${esc(r.tasks)}</td></tr>`).join('');
+  el('[data-runtime-cmd]').textContent = `node hisi-runtime.cjs --server https://hisi.example.com --project ${p.id} --owner <你的账号名> --name <这台机器的名字>`;
+}
+
+function renderAdminProjects() {
+  el('[data-admin-repo-rows]').innerHTML = ADMIN_REPOS.map(r => `<tr><td>${esc(r.proj)}</td><td><b>${esc(r.repo)}</b></td><td>${esc(r.src)}</td><td style="color:var(--fg-muted)">${esc(r.path)}</td><td>${esc(r.branch)}</td><td>${esc(r.kg)}</td><td>${esc(r.vec)}</td><td>${esc(r.wiki)}</td><td><button class="btn ghost" data-toast="${esc(r.ops)}（示例）">${esc(r.ops)}</button></td></tr>`).join('');
+}
+
+function renderIssues() {
+  el('[data-issue-project]').textContent = state.project.name;
+  el('[data-issue-rows]').innerHTML = RETRO_ISSUES.map(i => `<tr><td>${i.id}</td><td>${esc(i.title)}</td><td><span class="tag st">${esc(i.src)}</span></td><td><span class="tag ${i.sev === 'P0' ? 'p0' : i.sev === 'P1' ? 'p1' : 'st'}">${i.sev}</span></td><td>${esc(i.st)}</td><td>${esc(i.owner)}</td><td><button class="btn ghost" data-toast="派发智能体（示例）">派发</button></td></tr>`).join('');
+}
+
+function openProjectModal() {
+  el('[data-mask]').classList.add('on');
+  el('[data-modal]').innerHTML = '<h3>切换当前项目</h3>' + PROJECTS.map(p => `<div class="comment" style="cursor:pointer;border-top:0" data-pick-proj="${p.id}"><div class="who"><b>${esc(p.name)}</b> · ${p.role}</div><div class="body">${esc(p.team)} · ${p.members} 人 · ${p.repos} 仓库 · Wiki rev ${p.wikiRev}</div></div>`).join('') + '<div class="row" style="justify-content:flex-end;margin-top:10px"><button class="btn ghost" data-close>关闭</button></div>';
+}
+
+document.addEventListener('click', e => {
+  const rail = e.target.closest('[data-rail]');
+  if (rail) { state.group = rail.dataset.rail; renderGroups(state.group); const g = NAV.find(n => n.key === state.group); const first = g.items[0]; const route = ROUTES[first] || 'placeholder'; showPage(route, first, state.group); return; }
+  const gi = e.target.closest('[data-gi]');
+  if (gi) {
+    const parts = gi.dataset.gi.split('.');
+    const key = parts[0];
+    const item = parts[1];
+    const route = REDIRECT[item] || ROUTES[item] || 'placeholder';
+    renderGroups(key);
+    showPage(route, item, key);
+    return;
+  }
+  const goto = e.target.closest('[data-goto]');
+  if (goto) {
+    const page = goto.dataset.goto;
+    const meta = { issues: ['Issues', 'collab'], wiki: ['Wiki 浏览', 'wiki'], 'wiki-admin': ['Wiki 管理', 'wiki'], runtime: ['运行时与部署', 'agent'], mcp: ['MCP 接入', 'connect'] }[page] || ['页面', 'ov'];
+    renderGroups(meta[1]);
+    showPage(page, meta[0], meta[1]);
+    return;
+  }
+  const po = e.target.closest('[data-proj-open]');
+  if (po) { openProjectModal(); return; }
+  const pick = e.target.closest('[data-pick-proj]');
+  if (pick) {
+    state.project = PROJECTS.find(p => p.id === pick.dataset.pickProj) || PROJECTS[0];
+    el('[data-mask]').classList.remove('on');
+    renderProject();
+    renderPage(state.page, el('[data-title]').textContent);
+    toast('已切换到项目：' + state.project.name);
+    return;
+  }
+  const wp = e.target.closest('[data-wiki-page]');
+  if (wp) { state.wikiPage = wp.dataset.wikiPage; renderWiki(); return; }
+  const tt = e.target.closest('[data-tool-toggle]');
+  if (tt) { const box = tt.closest('.tool-call'); box.classList.toggle('open'); return; }
+  const mt = e.target.closest('[data-tab]');
+  if (mt) { state.mcpTab = mt.dataset.tab; renderMcp(); document.querySelectorAll('[data-tab]').forEach(x => x.classList.toggle('on', x.dataset.tab === state.mcpTab)); return; }
+  const copy = e.target.closest('[data-copy]');
+  if (copy) {
+    const kind = copy.dataset.copy;
+    let text = kind === 'prompt' ? mcpPrompt() : kind === 'snippet' ? mcpSnippet(state.mcpTab) : el('[data-runtime-cmd]')?.textContent || '';
+    try { navigator.clipboard.writeText(text); } catch (err) { /* ignore */ }
+    toast('已复制到剪贴板（示例）');
+    return;
+  }
+  const t = e.target.closest('[data-toast]');
+  if (t) { toast(t.dataset.toast); return; }
+  const close = e.target.closest('[data-close]');
+  if (close) { el('[data-mask]').classList.remove('on'); return; }
+  const inbox = e.target.closest('[data-nav-inbox]');
+  if (inbox) { renderGroups('collab'); showPage('inbox', '收件箱', 'collab'); return; }
+});
+
+renderProject();
+renderGroups('ov');
+showPage('overview', '项目总览', 'ov');
+
+</script>
+</body>
+</html>

@@ -1,0 +1,47 @@
+/* V5 扩展样式（在 V4 壳样式上补项目上下文、LlmWiki 三栏、MCP 接入卡片） */
+.proj-switch { display: flex; align-items: center; gap: 8px; border: 1px solid var(--border-strong); border-radius: 8px; padding: 4px 10px; font-size: 13px; cursor: pointer; background: var(--surface); }
+.proj-switch .pname { font-weight: 600; }
+.proj-switch .pmeta { font-size: 11px; color: var(--fg-muted); }
+.scope-strip { display: flex; gap: 8px; align-items: center; font-size: 12px; color: var(--fg-muted); margin-bottom: 12px; flex-wrap: wrap; }
+.scope-strip .pill { border: 1px solid var(--border); border-radius: 6px; padding: 2px 8px; background: var(--surface); color: var(--fg); }
+.two-col { display: grid; grid-template-columns: 1fr 320px; gap: 14px; align-items: start; }
+.three-col { display: grid; grid-template-columns: 220px 1fr 320px; gap: 14px; align-items: start; }
+.tree { font-size: 13px; }
+.tree .tn { padding: 6px 8px; border-radius: 6px; cursor: pointer; display: flex; justify-content: space-between; gap: 6px; }
+.tree .tn:hover { background: var(--surface-2); }
+.tree .tn.on { background: var(--accent-soft); color: var(--accent-text); font-weight: 600; }
+.tree .tn .rk { font-size: 11px; color: var(--fg-muted); font-weight: 400; }
+.tree .tchild { padding-left: 14px; }
+.wiki-body { font-size: 13px; line-height: 1.75; }
+.wiki-body h3 { font-size: 15px; margin: 16px 0 6px; }
+.wiki-body h4 { font-size: 13px; margin: 12px 0 4px; }
+.wiki-body p { margin: 6px 0; }
+.wiki-body code { font-family: var(--font-mono); font-size: 12px; background: var(--surface-2); padding: 1px 5px; border-radius: 4px; }
+.wiki-body pre { background: var(--surface-2); padding: 10px; border-radius: 8px; font-family: var(--font-mono); font-size: 12px; overflow-x: auto; }
+.anchor { color: var(--accent-text); font-size: 11px; cursor: pointer; }
+.src-card { background: var(--surface-2); border-radius: 8px; padding: 10px; font-size: 12px; margin-top: 12px; }
+.tool-call { border: 1px solid var(--border); border-radius: 8px; margin-bottom: 8px; overflow: hidden; }
+.tool-call .th { background: var(--surface-2); padding: 6px 10px; font-family: var(--font-mono); font-size: 12px; cursor: pointer; display: flex; justify-content: space-between; }
+.tool-call .tb { padding: 8px 10px; font-size: 12px; white-space: pre-wrap; display: none; background: var(--surface); max-height: 220px; overflow: auto; }
+.tool-call.open .tb { display: block; }
+.code-box { background: #0f172a; color: #e2e8f0; border-radius: 8px; padding: 12px; font-family: var(--font-mono); font-size: 12px; line-height: 1.6; white-space: pre; overflow-x: auto; position: relative; }
+.code-box .copy { position: absolute; right: 8px; top: 8px; font-family: var(--font-sans); }
+.prompt-card { border: 1px solid var(--accent); background: var(--accent-soft); border-radius: 10px; padding: 12px 14px; margin-bottom: 12px; }
+.prompt-card .pt { font-size: 13px; font-weight: 600; margin-bottom: 6px; }
+.prompt-card pre { white-space: pre-wrap; font-size: 12px; font-family: var(--font-mono); background: var(--surface); border-radius: 8px; padding: 10px; margin: 8px 0 0; max-height: 180px; overflow: auto; }
+.tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--border); margin-bottom: 10px; }
+.tabs .tb { padding: 6px 12px; font-size: 12.5px; cursor: pointer; border-bottom: 2px solid transparent; color: var(--fg-muted); }
+.tabs .tb.on { color: var(--accent-text); border-color: var(--accent); font-weight: 600; }
+.alert-warn { border: 1px solid var(--warn); background: var(--warn-soft); border-radius: 8px; padding: 8px 12px; font-size: 12.5px; margin-bottom: 12px; color: var(--fg); }
+.alert-info { border: 1px solid var(--border); background: var(--surface-2); border-radius: 8px; padding: 8px 12px; font-size: 12.5px; margin-bottom: 12px; color: var(--fg); }
+.chips { display: flex; gap: 6px; flex-wrap: wrap; }
+.chips .tag { font-family: var(--font-mono); padding: 2px 8px; cursor: default; }
+.stat-strip { display: grid; grid-template-columns: repeat(5, 1fr); gap: 10px; margin-bottom: 14px; }
+.stat-strip .card { padding: 12px; }
+.stat-strip .num { font-size: 22px; font-weight: 700; }
+.stat-strip .lbl { font-size: 11.5px; color: var(--fg-muted); }
+.timeline { font-size: 12.5px; }
+.timeline .ti { padding: 8px 0; border-bottom: 1px solid var(--border); display: flex; gap: 8px; }
+.timeline .tt { color: var(--fg-muted); min-width: 72px; font-size: 12px; }
+.badge-note { font-size: 11px; color: var(--fg-muted); margin-left: 6px; font-weight: 400; }
+.right-panel { position: sticky; top: 0; }
