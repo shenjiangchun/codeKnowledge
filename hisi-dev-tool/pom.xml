@@ -329,10 +329,9 @@
     </dependencies>
 
     <build>
-        <!-- 本机密钥文件不进构建产物（v6.0 T1.6）：application-local.yml 被 .gitignore 排除，
-             但只要它还在 src/main/resources 下，默认资源处理就会把它打进 jar。
-             两段资源配置沿用 spring-boot-starter-parent 的默认结构（application*.yml 走 filtering），只多加排除；
-             BuildArtifactExcludesLocalConfigTest 守着这条。 -->
+        <!-- 两段资源配置沿用 spring-boot-starter-parent 的默认结构（application*.yml 走 filtering），
+             额外排除 .env*。application-local.yml 不再排除：它随构建产物打包（该文件已被 .gitignore 忽略，
+             明文配置不进 git 仓库；需要它进 jar 时把本机 application-local.yml 放到 src/main/resources 下即可）。 -->
         <resources>
             <resource>
                 <directory>${basedir}/src/main/resources</directory>
@@ -342,10 +341,6 @@
                     <include>**/application*.yaml</include>
                     <include>**/application*.properties</include>
                 </includes>
-                <excludes>
-                    <exclude>**/application-local.yml</exclude>
-                    <exclude>**/application-local-*.yml</exclude>
-                </excludes>
             </resource>
             <resource>
                 <directory>${basedir}/src/main/resources</directory>
