@@ -47,6 +47,7 @@ public class V8IdentityController {
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("mode", V8Identity.isIdMode() ? "id" : "path");
         out.put("repos", repos);
+        out.put("warnings", V8Identity.dataQualityWarnings());
         return ApiResponse.success(out);
     }
 

@@ -198,7 +198,7 @@ class V8SqliteMigratorTest {
         jdbc.update("INSERT INTO generation_task (task_type, project_path, status) VALUES ('ENTRY', 'user-service', 'PENDING')");
         jdbc.update("INSERT INTO workbench_item (item_key, source, project_path, title) VALUES ('log:user-service:42', 'log', 'user-service', 'NPE in user-service')");
 
-        V8SqliteMigrator.migrate(jdbc, List.of(), s -> { });
+        V8SqliteMigrator.SqliteMigrationStats stats = V8SqliteMigrator.migrate(jdbc, List.of(), s -> { });
 
         String bareRepoId = jdbc.queryForObject("SELECT repo_id FROM path_id_mapping WHERE old_path = 'user-service'", String.class);
         assertThat(bareRepoId).startsWith("repo_");
@@ -214,6 +214,9 @@ class V8SqliteMigratorTest {
         assertThat(jdbc.queryForObject("SELECT title FROM workbench_item", String.class)).isEqualTo("NPE in user-service");
         assertThat(jdbc.queryForObject("SELECT canonical_root FROM sys_project WHERE id='p-us'", String.class))
                 .isEqualTo("D:/x/user-service");
+        // 数据质量告警写入 stats（非绝对路径 / 目录不存在），不阻断迁移
+        org.assertj.core.api.Assertions.assertThat(stats.warnings())
+                .anyMatch(w -> w.contains("不是绝对路径") && w.contains("user-service"));
     }
 
     @Test

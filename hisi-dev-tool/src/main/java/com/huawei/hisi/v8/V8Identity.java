@@ -180,6 +180,36 @@ public final class V8Identity {
         return snapshot.all;
     }
 
+    /**
+     * 运行时数据质量校验：列出仓库根为空/非绝对路径/目录不存在等异常（不阻断启动，供启动日志与 /api/v8/identity 展示）。
+     */
+    public static List<String> dataQualityWarnings() {
+        List<String> out = new ArrayList<>();
+        Snapshot s = snapshot;
+        for (RepoInfo r : s.all) {
+            if (out.size() >= 50) {
+                break;
+            }
+            String root = r.canonicalRoot();
+            if (root == null || root.isBlank()) {
+                out.add("仓库根为空: repoId=" + r.repoId() + " projectId=" + r.projectId());
+                continue;
+            }
+            if (!V8PathRewriter.looksAbsolute(root)) {
+                out.add("仓库根不是绝对路径: repoId=" + r.repoId() + " root=" + root);
+                continue;
+            }
+            try {
+                if (!java.nio.file.Files.isDirectory(java.nio.file.Path.of(normalize(root)))) {
+                    out.add("仓库目录不存在: repoId=" + r.repoId() + " root=" + root);
+                }
+            } catch (Exception e) {
+                out.add("仓库根路径非法: repoId=" + r.repoId() + " root=" + root);
+            }
+        }
+        return out;
+    }
+
     public static RepoInfo repoByRepoId(String repoId) {
         return repoId == null ? null : snapshot.byRepoId.get(repoId);
     }

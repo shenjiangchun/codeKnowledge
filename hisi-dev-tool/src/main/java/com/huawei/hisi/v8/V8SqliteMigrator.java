@@ -78,7 +78,7 @@ public final class V8SqliteMigrator {
     public record SqliteMigrationStats(int repositories, int autoProjects, int autoRepositories,
                                        int mappingRows, int pathRowsBackfilled,
                                        long rewrittenCells, Map<String, Long> rewrittenCellsByTable,
-                                       String identityMode) {
+                                       String identityMode, List<String> warnings) {
     }
 
     /** 迁移目标 SQLite；extraOldPaths 来自源 Neo4j 图谱（projectPath 值）。 */
@@ -214,8 +214,80 @@ public final class V8SqliteMigrator {
         jdbc.update("INSERT OR REPLACE INTO v8_meta (k, v) VALUES ('mapping_rows', ?)", String.valueOf(mappingRows));
         V8Identity.loadFrom(jdbc, "v8-init");
 
+        // 8. 迁移后数据质量校验（结构不变式硬失败 + 数据质量告警写入报告）
+        validateMigratedPathTables(jdbc, rawToRepoId);
+        List<String> warnings = collectDataQualityWarnings(jdbc, rawToRepoId);
+        for (String w : warnings) {
+            log.accept("[V8Sqlite][数据质量告警] " + w);
+        }
+
         return new SqliteMigrationStats(byRootKey.size(), autoProjects, autoRepos, mappingRows, backfilled,
-                rewrittenCells, changedByTable, "id");
+                rewrittenCells, changedByTable, "id", List.copyOf(warnings));
+    }
+
+    /** 结构不变式：所有路径键表（project_path/scope）中不能再残留任何旧物理路径（否则运行期会查空）。 */
+    private static void validateMigratedPathTables(JdbcTemplate jdbc, Map<String, String> rawToRepoId) {
+        Set<String> oldRootKeys = new LinkedHashSet<>();
+        for (String raw : rawToRepoId.keySet()) {
+            oldRootKeys.add(V8Identity.rootKey(raw));
+        }
+        for (Map.Entry<String, String> e : PATH_TABLE_COLUMNS.entrySet()) {
+            String table = e.getKey();
+            String column = e.getValue();
+            if (!tableExists(jdbc, table) || !columnExists(jdbc, table, column)) {
+                continue;
+            }
+            for (Map<String, Object> row : jdbc.queryForList(
+                    "SELECT DISTINCT \"" + column + "\" AS v FROM \"" + table + "\"")) {
+                String v = str(row.get("v"));
+                if (v == null || v.isBlank()) {
+                    continue;
+                }
+                for (String part : v.split(",")) {
+                    String seg = part.trim();
+                    if (!seg.isEmpty() && oldRootKeys.contains(V8Identity.rootKey(seg))) {
+                        throw new IllegalStateException("迁移后路径键表仍残留旧物理路径: " + table + "." + column
+                                + " = " + v + "（结构校验失败，已中止）");
+                    }
+                }
+            }
+        }
+    }
+
+    /** 数据质量告警（不中止迁移，写入报告供远端迁移后核对）：非绝对路径、仓库根目录不存在等。 */
+    private static List<String> collectDataQualityWarnings(JdbcTemplate jdbc, Map<String, String> rawToRepoId) {
+        List<String> out = new ArrayList<>();
+        int nonAbs = 0;
+        for (Map.Entry<String, String> e : rawToRepoId.entrySet()) {
+            if (!V8PathRewriter.looksAbsolute(e.getKey()) && nonAbs++ < 20) {
+                out.add("旧路径不是绝对路径（历史遗留数据，已按精确映射建仓库）: " + e.getKey() + " -> " + e.getValue());
+            }
+        }
+        int missing = 0;
+        try {
+            for (Map<String, Object> row : jdbc.queryForList(
+                    "SELECT repo_id, canonical_root FROM sys_project_repository ORDER BY id")) {
+                String repoId = str(row.get("repo_id"));
+                String root = str(row.get("canonical_root"));
+                if (root == null || root.isBlank()) {
+                    if (out.size() < 80) out.add("仓库根为空: repoId=" + repoId);
+                    continue;
+                }
+                if (!V8PathRewriter.looksAbsolute(root)) {
+                    if (out.size() < 80) out.add("仓库根不是绝对路径: repoId=" + repoId + " root=" + root);
+                    continue;
+                }
+                try {
+                    if (!Files.isDirectory(Path.of(V8Identity.normalize(root))) && missing++ < 20) {
+                        out.add("仓库目录不存在（图谱/历史数据仍按该路径登记）: repoId=" + repoId + " root=" + root);
+                    }
+                } catch (Exception ex) {
+                    if (out.size() < 80) out.add("仓库根路径非法: repoId=" + repoId + " root=" + root);
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return out;
     }
 
     private record RepoRow(String repoId, String projectId, String repositoryName, String canonicalRoot) {

@@ -44,6 +44,11 @@ public class V8IdentityBootstrap {
             V8Identity.loadFrom(jdbcTemplate, "startup");
             log.info("[V8Identity] 注册表已加载: mode={} repos={} source=startup", 
                     V8Identity.isIdMode() ? "id" : "path", V8Identity.allRepos().size());
+            java.util.List<String> dq = V8Identity.dataQualityWarnings();
+            if (!dq.isEmpty()) {
+                log.warn("[V8Identity] 数据质量告警 {} 条（前 5 条，完整列表见 GET /api/v8/identity.warnings）: {}",
+                        dq.size(), dq.subList(0, Math.min(5, dq.size())));
+            }
         } catch (Exception e) {
             V8Identity.loadFrom(jdbcTemplate, "startup-failed");
             log.warn("[V8Identity] 初始化失败（按路径透传运行）: {}", e.getMessage());

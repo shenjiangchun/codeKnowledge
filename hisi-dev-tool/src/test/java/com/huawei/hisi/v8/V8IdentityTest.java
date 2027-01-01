@@ -121,6 +121,21 @@ class V8IdentityTest {
     }
 
     @Test
+    void dataQualityWarningsFlagMissingAndNonAbsoluteRoots() {
+        // 测试夹具里的仓库目录都不存在
+        assertThat(V8Identity.dataQualityWarnings())
+                .anyMatch(w -> w.contains("仓库目录不存在") && w.contains("repo_aaa"));
+        // 插入一个裸目录名仓库并刷新注册表 → 告警「不是绝对路径」
+        jdbc.update("""
+                INSERT INTO sys_project_repository (project_id, repo_id, repository_key, repository_name, canonical_root, git_branch_default, is_primary)
+                VALUES ('p2', 'repo_bare', 'rk-bare', 'bare', 'external', 'master', 0)
+                """);
+        V8Identity.loadFrom(jdbc, "test");
+        assertThat(V8Identity.dataQualityWarnings())
+                .anyMatch(w -> w.contains("不是绝对路径") && w.contains("external"));
+    }
+
+    @Test
     void deterministicIdentityHelpersAreStable() {
         String id1 = V8Identity.deterministicRepoIdForPath("D:\\proj\\Alpha\\");
         String id2 = V8Identity.deterministicRepoIdForPath("d:/proj/alpha");

@@ -193,6 +193,21 @@ public final class V8Neo4jMigrator {
         }
         log.info("[V8Neo4j] 临时标签/属性清理完成: {} 节点", cleaned);
 
+        // ── 3.5 结构不变式校验：目标图谱所有 projectPath 必须是 repo_id（否则运行期按路径查空）──
+        long unmappedNodes = singleLong(target, targetDb,
+                "MATCH (n) WHERE n.projectPath IS NOT NULL AND NOT n.projectPath STARTS WITH 'repo_' RETURN count(n) AS c");
+        long unmappedRels = singleLong(target, targetDb,
+                "MATCH ()-[r]->() WHERE r.projectPath IS NOT NULL AND NOT r.projectPath STARTS WITH 'repo_' RETURN count(r) AS c");
+        if (unmappedNodes > 0 || unmappedRels > 0) {
+            throw new IllegalStateException("目标图谱仍有未映射为 repo_id 的 projectPath：节点 " + unmappedNodes
+                    + " / 关系 " + unmappedRels + "（结构校验失败，已中止）");
+        }
+        long leftoverTmpNodes = singleLong(target, targetDb,
+                "MATCH (n:" + TMP_LABEL + ") RETURN count(n) AS c");
+        if (leftoverTmpNodes > 0) {
+            throw new IllegalStateException("目标图谱仍有临时标签 " + TMP_LABEL + " 残留: " + leftoverTmpNodes + " 个节点");
+        }
+
         // ── 4. 尽力复制约束与索引定义 ──────────────────────────────
         int schemaCopied = 0;
         schemaCopied += copySchema(source, sourceDb, target, targetDb, warnings, "CONSTRAINT");

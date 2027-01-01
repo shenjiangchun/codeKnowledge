@@ -14,6 +14,7 @@ import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.Statement;
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -218,6 +219,7 @@ public final class V8DataInitializer {
                 V8SqliteMigrator.SqliteMigrationStats sqliteStats =
                         V8SqliteMigrator.migrate(jdbc, graphPaths, log);
                 report.put("sqlite", sqliteStats);
+                List<String> allWarnings = new ArrayList<>(sqliteStats.warnings());
 
                 // ── 4. Neo4j 全量复制 + 重写 ───────────────────────
                 if (!skipNeo4j) {
@@ -233,6 +235,7 @@ public final class V8DataInitializer {
                             dstDriver, resolved.get("dst-neo4j-database"),
                             rules, batchSize);
                     report.put("neo4j", graphStats);
+                    allWarnings.addAll(graphStats.warnings());
                     if (graphStats.sourceNodes() != graphStats.copiedNodes()
                             || graphStats.sourceRelationships() != graphStats.copiedRelationships()) {
                         throw new IllegalStateException("图谱复制数量不一致：节点 " + graphStats.copiedNodes()
@@ -240,6 +243,7 @@ public final class V8DataInitializer {
                                 + "/" + graphStats.sourceRelationships());
                     }
                 }
+                report.put("dataQualityWarnings", allWarnings);
             } finally {
                 ds.destroy();
             }

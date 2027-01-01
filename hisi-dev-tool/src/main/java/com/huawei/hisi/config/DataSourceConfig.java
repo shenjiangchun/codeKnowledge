@@ -17,12 +17,24 @@ import java.nio.file.Paths;
 @Configuration
 public class DataSourceConfig {
 
+    private static final org.slf4j.Logger LOG = org.slf4j.LoggerFactory.getLogger(DataSourceConfig.class);
+
     @Value("${app.project_dir:}")
     public static String PROJECT_DIR;
 
     @Value("${app.project_dir:}")
     public void setProjectDir(String projectDir) {
-        PROJECT_DIR = projectDir;
+        // 数据质量/配置校验：非法路径（如带字面引号）按未配置处理并告警，避免运行期 Paths.get 抛 InvalidPathException
+        String value = projectDir == null ? "" : projectDir.trim();
+        if (!value.isEmpty()) {
+            try {
+                Paths.get(value);
+            } catch (Exception e) {
+                LOG.warn("[Config] app.project_dir 不是合法路径，按未配置处理: {}", value);
+                value = "";
+            }
+        }
+        PROJECT_DIR = value;
     }
 
     @Value("${spring.datasource.url:jdbc:sqlite:${user.home}/.hisi-devtool/devtool.db}")
