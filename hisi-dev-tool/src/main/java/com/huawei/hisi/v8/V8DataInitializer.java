@@ -143,15 +143,17 @@ public final class V8DataInitializer {
         if (!Files.isRegularFile(srcSqlitePath)) {
             throw new IllegalArgumentException("源 SQLite 不存在: " + srcSqlitePath);
         }
-        if (srcSqlitePath.equals(dstSqlitePath)) {
-            throw new IllegalArgumentException("源与目标 SQLite 不能是同一个文件");
+        if (srcSqlitePath.equals(dstSqlitePath)
+                || srcSqlitePath.toString().equalsIgnoreCase(dstSqlitePath.toString())
+                || (Files.exists(dstSqlitePath) && Files.isSameFile(srcSqlitePath, dstSqlitePath))) {
+            throw new IllegalArgumentException("源与目标 SQLite 不能是同一个文件（拒绝执行，避免覆盖源库）");
         }
         if (!skipNeo4j) {
             required(resolved, "src-neo4j-uri", "--src-neo4j-uri / NEO4J_URI");
             required(resolved, "dst-neo4j-uri", "--dst-neo4j-uri / V8_DST_NEO4J_URI");
-            if (resolved.get("src-neo4j-uri").equals(resolved.get("dst-neo4j-uri"))
-                    && resolved.get("src-neo4j-database").equals(resolved.get("dst-neo4j-database"))) {
-                throw new IllegalArgumentException("源与目标 Neo4j 不能是同一个库（同 URI 同 database）");
+            if (sameNeo4jTarget(resolved.get("src-neo4j-uri"), resolved.get("src-neo4j-database"),
+                    resolved.get("dst-neo4j-uri"), resolved.get("dst-neo4j-database"))) {
+                throw new IllegalArgumentException("源与目标 Neo4j 不能是同一个库（同 URI 同 database；拒绝执行，避免写入源库）");
             }
         }
 
@@ -181,8 +183,14 @@ public final class V8DataInitializer {
         if (dstSqlitePath.getParent() != null) {
             Files.createDirectories(dstSqlitePath.getParent());
         }
+        String sourceSqliteShaBefore = sha256OfFile(srcSqlitePath);
         vacuumInto(srcSqlitePath, dstSqlitePath);
-        log.accept("SQLite 已复制: " + srcSqlitePath + " → " + dstSqlitePath);
+        String sourceSqliteShaAfterCopy = sha256OfFile(srcSqlitePath);
+        if (!sourceSqliteShaBefore.equals(sourceSqliteShaAfterCopy)) {
+            throw new IllegalStateException("源 SQLite 在复制期间发生了变化（请先停止使用源 SQLite 的后端/进程再迁移）: "
+                    + srcSqlitePath);
+        }
+        log.accept("SQLite 已复制（只读源，SHA-256 前后一致）: " + srcSqlitePath + " → " + dstSqlitePath);
 
         // ── 2. 收集源图谱 projectPath（用于补建未登记旧路径的项目+仓库） ──
         Set<String> graphPaths = new LinkedHashSet<>();
@@ -250,6 +258,13 @@ public final class V8DataInitializer {
             }
         }
         report.put("finishedAt", LocalDateTime.now().toString());
+        // 最终再校验一次源 SQLite（只读连接 + 迁移结束哈希复核，报告里明确给出结论）
+        String sourceSqliteShaFinal = sha256OfFile(srcSqlitePath);
+        if (!sourceSqliteShaBefore.equals(sourceSqliteShaFinal)) {
+            throw new IllegalStateException("源 SQLite 在迁移过程中发生了变化（请确认已停止源后端后重试）: " + srcSqlitePath);
+        }
+        report.put("sourceSqliteUnchanged", true);
+        report.put("sourceSqliteSha256", sourceSqliteShaBefore);
         report.put("success", true);
         return report;
     }
@@ -257,10 +272,26 @@ public final class V8DataInitializer {
     private static void vacuumInto(Path src, Path dst) throws Exception {
         String srcUrl = "jdbc:sqlite:" + src.toString().replace('\\', '/');
         String dstLiteral = dst.toString().replace('\\', '/').replace("'", "''");
-        try (Connection c = DriverManager.getConnection(srcUrl);
+        // 源库以只读连接打开：SQLite 层直接拒绝任何对源库的写入，VACUUM INTO 只读取源库并写出新文件
+        org.sqlite.SQLiteConfig cfg = new org.sqlite.SQLiteConfig();
+        cfg.setReadOnly(true);
+        try (Connection c = cfg.createConnection(srcUrl);
              Statement st = c.createStatement()) {
             st.execute("VACUUM INTO '" + dstLiteral + "'");
         }
+    }
+
+    /** 迁移前后校验源 SQLite 文件未被改动（流式 SHA-256，不依赖文件锁/进程是否停止）。 */
+    private static String sha256OfFile(Path file) throws Exception {
+        java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
+        try (java.io.InputStream in = Files.newInputStream(file)) {
+            byte[] buf = new byte[1 << 20];
+            int n;
+            while ((n = in.read(buf)) > 0) {
+                md.update(buf, 0, n);
+            }
+        }
+        return java.util.HexFormat.of().formatHex(md.digest());
     }
 
     private static Driver openDriver(String uri, String user, String password) {
@@ -325,6 +356,23 @@ public final class V8DataInitializer {
         } catch (Exception e) {
             return fallback;
         }
+    }
+
+    /** 判断源/目标 Neo4j 是否指向同一个库（URI 去掉末尾斜杠、host 大小写不敏感；database 去空白大小写不敏感）。 */
+    static boolean sameNeo4jTarget(String srcUri, String srcDb, String dstUri, String dstDb) {
+        String a = stripUri((srcUri));
+        String b = stripUri((dstUri));
+        String adb = srcDb == null ? "" : srcDb.trim();
+        String bdb = dstDb == null ? "" : dstDb.trim();
+        return a.equalsIgnoreCase(b) && adb.equalsIgnoreCase(bdb);
+    }
+
+    private static String stripUri(String uri) {
+        String s = uri == null ? "" : uri.trim();
+        while (s.endsWith("/")) {
+            s = s.substring(0, s.length() - 1);
+        }
+        return s;
     }
 
     /** 供单测/嵌入调用：执行 SQLite + 图谱迁移（直接传连接/驱动）。 */

@@ -86,6 +86,7 @@ class V8MigrationEndToEndTest {
         } finally {
             ds.destroy();
         }
+        String sourceSqliteShaBefore = sha256(srcSqlite);
 
         // ── 源/目标 Neo4j（进程内 Bolt） ───────────────────────────
         srcHarness = new InProcessNeo4jBuilder(dir.resolve("neo4j-src")).withDisabledServer().build();
@@ -114,6 +115,19 @@ class V8MigrationEndToEndTest {
                 srcSqlite.toString(), dstSqlite.toString(), false, false,
                 srcUri, null, null, "neo4j", dstUri, null, null, "neo4j", 100, null);
         assertThat(report.get("success")).isEqualTo(true);
+        assertThat(report.get("sourceSqliteUnchanged")).isEqualTo(true);
+
+        // 源 SQLite 文件内容字节级未变（只读连接 + VACUUM INTO 只写目标）
+        assertThat(sha256(srcSqlite)).isEqualTo(sourceSqliteShaBefore);
+        // 源图谱未被改动：节点/关系数量与原始路径属性原样保留
+        try (Session s = srcDriver.session(SessionConfig.forDatabase("neo4j"))) {
+            assertThat(s.run("MATCH (n) RETURN count(n) AS c").single().get("c").asLong()).isEqualTo(4);
+            assertThat(s.run("MATCH ()-[r]->() RETURN count(r) AS c").single().get("c").asLong()).isEqualTo(1);
+            assertThat(s.run("MATCH (m:Method {className: 'com.Foo'}) RETURN m.projectPath AS p, m.nodeId AS id")
+                    .single().get("p").asString()).isEqualTo(knownRoot);
+            assertThat(s.run("MATCH (m:Method {className: 'com.Foo'}) RETURN m.nodeId AS id")
+                    .single().get("id").asString()).isEqualTo(methodNodeId);
+        }
 
         // ── 目标 SQLite 断言 ──────────────────────────────────────
         String alphaRepoId;
@@ -191,5 +205,11 @@ class V8MigrationEndToEndTest {
         org.assertj.core.api.Assertions.assertThatThrownBy(() -> V8Neo4jMigrator.copyAll(
                         srcDriver, "neo4j", dstDriver, "neo4j", V8PathRewriter.build(Map.of()), 100))
                 .hasMessageContaining("不是空库");
+    }
+
+    private static String sha256(Path file) throws Exception {
+        java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
+        md.update(Files.readAllBytes(file));
+        return java.util.HexFormat.of().formatHex(md.digest());
     }
 }

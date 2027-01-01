@@ -165,6 +165,26 @@ class V8SqliteMigratorTest {
     }
 
     @Test
+    void rejectsSourceTargetSameDatabaseOrSameNeo4j() throws Exception {
+        assertThat(V8DataInitializer.sameNeo4jTarget("bolt://127.0.0.1:7687/", "neo4j",
+                "bolt://127.0.0.1:7687", " neo4j ")).isTrue();
+        assertThat(V8DataInitializer.sameNeo4jTarget("bolt://127.0.0.1:7687", "neo4j",
+                "bolt://127.0.0.1:7688", "neo4j")).isFalse();
+        assertThat(V8DataInitializer.sameNeo4jTarget("bolt://127.0.0.1:7687", "neo4j",
+                "bolt://127.0.0.1:7687", "v8")).isFalse();
+
+        Path same = dir.resolve("same.db");
+        java.nio.file.Files.writeString(same, "placeholder");
+        org.assertj.core.api.Assertions.assertThatThrownBy(() ->
+                        V8DataInitializer.runLibrary(same.toString(), same.toString().toUpperCase(),
+                                true, true, null, null, null, null, null, null, null, null, 100, null))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("不能是同一个文件");
+        // 源文件未被删除/覆盖
+        assertThat(java.nio.file.Files.readString(same)).isEqualTo("placeholder");
+    }
+
+    @Test
     void rewritesPathVariantsAndLists() {
         V8PathRewriter.Rules rules = V8PathRewriter.build(Map.of(
                 "C:\\Users\\dev\\proj", "repo_abc123",
