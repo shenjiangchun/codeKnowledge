@@ -17,6 +17,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
+import com.huawei.hisi.v8.V8Identity;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -124,19 +125,16 @@ public class VectorSearchController {
      */
     @PostMapping("/v2")
     public ResponseEntity<ApiResponse<SearchResult>> searchV2(@Valid @RequestBody SearchRequest request) {
-        String normalizedProjectPath = PathUtils.normalize(request.getProjectPath());
-        List<String> normalizedProjectPaths;
+        // v8：projectPath / projectPaths token 统一解析为当前模式作用域键（repoId 或物理路径）
+        List<String> rawTokens = new ArrayList<>();
         if (request.getProjectPaths() != null && !request.getProjectPaths().isEmpty()) {
-            normalizedProjectPaths = new ArrayList<>(request.getProjectPaths().size());
-            for (String p : request.getProjectPaths()) {
-                String n = PathUtils.normalize(p);
-                if (n != null && !n.isBlank()) {
-                    normalizedProjectPaths.add(n);
-                }
-            }
-        } else {
-            normalizedProjectPaths = null;
+            rawTokens.addAll(request.getProjectPaths());
+        } else if (request.getProjectPath() != null && !request.getProjectPath().isBlank()) {
+            rawTokens.add(request.getProjectPath());
         }
+        List<String> resolved = com.huawei.hisi.v8.V8Identity.resolveTokens(rawTokens);
+        String normalizedProjectPath = resolved.isEmpty() ? "" : resolved.get(0);
+        List<String> normalizedProjectPaths = resolved.isEmpty() ? null : resolved;
 
         log.info("收到 v2 搜索请求: query={}, projectPath={}, projectPaths={}, language={}, limit={}, graphDepth={}",
                 request.getQuery(), normalizedProjectPath, normalizedProjectPaths, request.getLanguage(),
@@ -234,8 +232,8 @@ public class VectorSearchController {
     public ResponseEntity<ApiResponse<Map<String, Object>>> diagnose(
             @PathVariable String projectPath,
             @RequestParam(required = false) String testQuery) {
-        // 路径规范化：统一为正斜杠形式（项目约定）
-        projectPath = PathUtils.normalize(projectPath);
+        // v8：token → 作用域键（repo_id），path 模式保持物理路径
+        projectPath = PathUtils.normalize(com.huawei.hisi.v8.V8Identity.resolveSingleScope(projectPath));
         try {
             Map<String, Object> diagnosis = new HashMap<>();
 

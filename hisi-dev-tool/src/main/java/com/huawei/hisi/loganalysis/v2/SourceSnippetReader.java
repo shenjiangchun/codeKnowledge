@@ -7,6 +7,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.regex.Pattern;
+import com.huawei.hisi.v8.V8Identity;
 
 /**
  * 按堆栈里的类名与行号，从本地源码读出所在方法的一段代码。
@@ -61,7 +62,7 @@ final class SourceSnippetReader {
         for (String projectPath : projectPaths) {
             Path root;
             try {
-                root = Path.of(projectPath).normalize();
+                root = V8Identity.javaPath(projectPath).normalize();
             } catch (RuntimeException e) {
                 continue;
             }

@@ -5,6 +5,7 @@ import org.apache.maven.model.Dependency;
 import org.apache.maven.model.Model;
 import org.apache.maven.model.io.xpp3.MavenXpp3Reader;
 import org.springframework.stereotype.Component;
+import com.huawei.hisi.v8.V8Identity;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -35,7 +36,7 @@ public class PomDependencyParser {
     /** 扫描并解析项目目录下的所有 pom.xml（排除 target/、node_modules/ 等构建产物目录）。 */
     public List<BuildModuleInfo> parse(String projectPath) {
         List<BuildModuleInfo> result = new ArrayList<>();
-        Path root = Path.of(projectPath);
+        Path root = V8Identity.javaPath(projectPath);
         if (!Files.isDirectory(root)) {
             log.warn("[PomParser] 项目目录不存在: {}", projectPath);
             return result;

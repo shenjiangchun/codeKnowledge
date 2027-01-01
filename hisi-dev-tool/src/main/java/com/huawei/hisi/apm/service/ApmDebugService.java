@@ -19,6 +19,7 @@ import okhttp3.Request;
 import okhttp3.RequestBody;
 import okhttp3.Response;
 import org.springframework.stereotype.Service;
+import com.huawei.hisi.v8.V8Identity;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -75,8 +76,9 @@ public class ApmDebugService {
         if (projectPath == null || projectPath.isBlank()) {
             throw new IllegalArgumentException("projectPath is required");
         }
+        projectPath = V8Identity.resolveSingleScope(projectPath);
 
-        Path projectDir = Paths.get(projectPath);
+        Path projectDir = V8Identity.javaPath(projectPath);
         if (!Files.isDirectory(projectDir)) {
             throw new IllegalArgumentException("projectPath does not exist: " + projectPath);
         }
@@ -401,7 +403,7 @@ public class ApmDebugService {
      * Replaces non-alphanumeric characters (except hyphens) with hyphens.
      */
     private String extractServiceName(String projectPath) {
-        return Paths.get(projectPath).getFileName().toString()
+        return V8Identity.javaPath(projectPath).getFileName().toString()
                 .replaceAll("[^a-zA-Z0-9-]", "-");
     }
 }

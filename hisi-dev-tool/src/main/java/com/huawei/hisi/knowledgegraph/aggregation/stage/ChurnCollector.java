@@ -15,6 +15,7 @@ import org.neo4j.driver.Driver;
 import org.neo4j.driver.Session;
 import org.neo4j.driver.SessionConfig;
 import org.springframework.stereotype.Component;
+import com.huawei.hisi.v8.V8Identity;
 
 import java.io.File;
 import java.io.IOException;
@@ -39,7 +40,7 @@ public class ChurnCollector {
         log.info("[Aggregation][Churn] collect 开始, projectPath={}, isFull={}, changedFiles={}",
             projectPath, isFull, changedFiles != null ? changedFiles.size() : 0);
 
-        File repoDir = new File(projectPath);
+        File repoDir = V8Identity.file(projectPath);
         if (!new File(repoDir, ".git").exists()) {
             log.warn("[Aggregation] Stage=Churn 跳过: 非 Git 仓库, projectPath={}", projectPath);
             checkpointManager.markSuccess(projectPath, "Churn", "no-git-repo");
@@ -122,6 +123,11 @@ public class ChurnCollector {
         String fp = filePath.replace('\\', '/');
         if (fp.startsWith(root + "/")) {
             return fp.substring(root.length() + 1);
+        }
+        // v8：图里的 filePath 可能是 repoId/relative，经注册表还原为物理路径再取相对段
+        String physical = V8Identity.physicalOfStored(filePath).replace('\\', '/');
+        if (physical.startsWith(root + "/")) {
+            return physical.substring(root.length() + 1);
         }
         // 已经相对或无法归一化时原样返回
         return fp;

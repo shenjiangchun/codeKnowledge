@@ -27,6 +27,7 @@ import com.github.javaparser.ast.type.ClassOrInterfaceType;
 import com.github.javaparser.ast.type.ReferenceType;
 import com.huawei.hisi.ram.kg.SourceFreshness;
 import lombok.extern.slf4j.Slf4j;
+import com.huawei.hisi.v8.V8Identity;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -342,10 +343,10 @@ public final class SourceArchitectureScanner {
         int kotlin = 0;
         if (projectPaths != null) {
             for (String root : projectPaths) {
-                if (root == null || root.isBlank() || !Files.isDirectory(Path.of(root))) {
+                if (root == null || root.isBlank() || !Files.isDirectory(V8Identity.javaPath(root))) {
                     continue;
                 }
-                for (SourceFreshness.SourceFile source : SourceFreshness.index(Path.of(root)).sources()) {
+                for (SourceFreshness.SourceFile source : SourceFreshness.index(V8Identity.javaPath(root)).sources()) {
                     if (source.kotlin()) {
                         kotlin++;
                     } else if (seen.add(source.path())) {

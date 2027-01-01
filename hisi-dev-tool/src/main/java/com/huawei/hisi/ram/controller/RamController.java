@@ -31,6 +31,7 @@ import org.springframework.web.bind.annotation.*;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
+import com.huawei.hisi.v8.V8Identity;
 
 import java.io.IOException;
 import java.util.ArrayList;
@@ -213,7 +214,9 @@ public class RamController {
 
     public record StartSessionRequest(String rawInput, String projectPath,
                                        java.util.List<String> projectPaths, String userId,
-                                       java.util.List<java.util.Map<String, Object>> images) {}
+                                       java.util.List<java.util.Map<String, Object>> images,
+                                       String projectId,
+                                       java.util.List<String> repoIds) {}
 
     public record StartSessionResponse(String sessionId) {}
 
@@ -229,18 +232,9 @@ public class RamController {
         // 发起人：以前没带 userId 就一律记成 anonymous，导出件里看不出是谁发起的
         String userId = initiatorOf(request.userId(), httpServletRequest);
 
-        // Build project_paths from both single and multi-select fields
-        java.util.List<String> allPaths = new java.util.ArrayList<>();
-        if (request.projectPath() != null && !request.projectPath().isBlank()) {
-            allPaths.add(request.projectPath());
-        }
-        if (request.projectPaths() != null) {
-            for (String p : request.projectPaths()) {
-                if (p != null && !p.isBlank() && !allPaths.contains(p)) {
-                    allPaths.add(p);
-                }
-            }
-        }
+        // v8：多仓入参统一解析（projectPath / projectPaths / projectId / repoIds → 当前模式作用域键）
+        java.util.List<String> allPaths = com.huawei.hisi.v8.V8Identity.resolveScopes(
+                request.projectPath(), request.projectPaths(), request.projectId(), null, null, request.repoIds());
 
         // Pre-create the agent_session row so the UUID->id mapping is in place
         // BEFORE the async analyze_requirement runs. This lets the SSE stream

@@ -21,6 +21,7 @@ import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { Plus, Close } from '@element-plus/icons-vue'
 import { useAppStore } from '@/stores/app'
+import { scopeKeysForPaths } from '@/utils/identityCatalog'
 import { startRamSession, type ImageContent } from '@/api/ram'
 import { emptyProjectCandidatesHint } from '@/api/project'
 import { loadMergedProjectOptions } from '@/components/layout/projectScanCache'
@@ -233,7 +234,7 @@ async function onSubmit(): Promise<void> {
   try {
     const resp = await startRamSession({
       rawInput: rawInput.value,
-      projectPaths: projectPaths.value,
+      projectPaths: scopeKeysForPaths(projectPaths.value),
       images: uploadedImages.value.length > 0 ? uploadedImages.value : undefined
     })
     await router.push({ name: 'RamDraft', params: { sid: resp.sessionId } })

@@ -26,6 +26,7 @@ import com.huawei.hisi.neo4j.model.MethodNode;
 import com.huawei.hisi.utils.PathUtils;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
+import com.huawei.hisi.v8.V8Identity;
 
 import java.io.File;
 import java.io.IOException;
@@ -239,7 +240,7 @@ public class IncrementalKnowledgeGraphBuilder {
         // ── Phase A: 全量解析一次 —— 缓存初始化 + 跨服务契约登记（合并，2026-12-30 内存治理） ──
         // 此前是两遍全量 parse（initializeCaches + 跨服务登记），且把整个项目的 CU 留在 xsAllUnits。
         log.info("[IncRefresh] Phase A: Initializing caches + cross-service contract registration");
-        List<Path> sourceRoots = kgb.coreService.findSourceRoots(Paths.get(projectPath));
+        List<Path> sourceRoots = kgb.coreService.findSourceRoots(V8Identity.javaPath(projectPath));
         kgb.globalCache.setTypeSolver(kgb.buildSolver(sourceRoots));
         JavaParser javaParser = kgb.coreService.createJavaParser(kgb.globalCache.getTypeSolver());
 
@@ -272,7 +273,8 @@ public class IncrementalKnowledgeGraphBuilder {
         List<String> incomingCallerFiles = null;
         if (!javaFiles.isEmpty()) {
             List<String> normalizedChanged = javaFiles.stream()
-                    .map(f -> PathUtils.normalize(Paths.get(projectPath, f).toString()))
+                    .map(f -> V8Identity.storedFilePath(projectPath,
+                            Paths.get(V8Identity.fsPath(projectPath), f).toString()))
                     .collect(Collectors.toList());
             try {
                 incomingCallerFiles = kgb.neo4jMethodNodeRepository
@@ -288,8 +290,8 @@ public class IncrementalKnowledgeGraphBuilder {
         // EXISTS { MATCH (m:Method {nodeId: entry.methodNodeId}) } which
         // fails if the Method node is already gone.
         for (String file : allChangedFiles) {
-            Path fp = Paths.get(projectPath, file);
-            String normalizedFilePath = PathUtils.normalize(fp.toString());
+            Path fp = Paths.get(V8Identity.fsPath(projectPath), file);
+            String normalizedFilePath = V8Identity.storedFilePath(projectPath, fp.toString());
             kgb.neo4jEntryPointNodeRepository.deleteByFilePathAndProjectPath(
                     normalizedFilePath, projectPath);
         }
@@ -323,13 +325,13 @@ public class IncrementalKnowledgeGraphBuilder {
         // Java: scan changed files
         if (!javaFiles.isEmpty()) {
             for (String file : javaFiles) {
-                Path fp = Paths.get(projectPath, file);
+                Path fp = Paths.get(V8Identity.fsPath(projectPath), file);
                 if (!Files.exists(fp)) continue;
 
                 CompilationUnit cu = kgb.coreService.parseFile(fp.toFile(), javaParser);
                 if (cu == null) continue;
 
-                String normalizedFilePath = PathUtils.normalize(fp.toString());
+                String normalizedFilePath = V8Identity.storedFilePath(projectPath, fp.toString());
 
                 // Method nodes (full fields via parent's scanMethodNodes)
                 List<MethodNode> methodNodes = kgb.scanMethodNodes(
@@ -386,7 +388,7 @@ public class IncrementalKnowledgeGraphBuilder {
             List<EntryPointNode> pyEntryPoints = new ArrayList<>();
 
             for (String file : pythonFiles) {
-                Path fp = Paths.get(projectPath, file);
+                Path fp = Paths.get(V8Identity.fsPath(projectPath), file);
                 if (!Files.exists(fp)) continue;
 
                 String normalizedFilePath = PathUtils.normalize(fp.toString());
@@ -422,9 +424,9 @@ public class IncrementalKnowledgeGraphBuilder {
         if (!javaFiles.isEmpty()) {
             Set<String> parseFilePaths = new LinkedHashSet<>();
             for (String f : javaFiles) {
-                Path fp = Paths.get(projectPath, f);
+                Path fp = Paths.get(V8Identity.fsPath(projectPath), f);
                 if (Files.exists(fp)) {
-                    parseFilePaths.add(PathUtils.normalize(fp.toString()));
+                    parseFilePaths.add(V8Identity.storedFilePath(projectPath, fp.toString()));
                 }
             }
             if (incomingCallerFiles != null) {
@@ -432,12 +434,12 @@ public class IncrementalKnowledgeGraphBuilder {
             } else {
                 // 反向引用查询失败：回退全量解析（正确性优先）
                 for (File javaFile : kgb.coreService.findJavaFiles(projectPath, Collections.emptyList())) {
-                    parseFilePaths.add(PathUtils.normalize(javaFile.getAbsolutePath()));
+                    parseFilePaths.add(V8Identity.storedFilePath(projectPath, javaFile.getAbsolutePath()));
                 }
             }
             int parsed = 0;
             for (String filePath : parseFilePaths) {
-                File javaFile = new File(filePath);
+                File javaFile = V8Identity.javaPathOfStored(filePath).toFile();
                 if (!javaFile.isFile()) continue;
                 CompilationUnit cu = kgb.coreService.parseFile(javaFile, javaParser);
                 if (cu == null) continue;
@@ -455,7 +457,7 @@ public class IncrementalKnowledgeGraphBuilder {
         // Python call relations
         if (!pythonFiles.isEmpty()) {
             List<PyModule> allModules = new ArrayList<>();
-            try (Stream<Path> paths = Files.walk(Paths.get(projectPath))) {
+            try (Stream<Path> paths = Files.walk(V8Identity.javaPath(projectPath))) {
                 paths.filter(p -> p.toString().endsWith(".py")).forEach(p -> {
                     try {
                         PythonKnowledgeGraphBuilder.ParsedFile parsed =
@@ -584,13 +586,13 @@ public class IncrementalKnowledgeGraphBuilder {
             List<DataModelNode> dataModels = new ArrayList<>();
             List<CompilationUnit> changedUnits = new ArrayList<>();
             for (String file : javaFiles) {
-                Path fp = Paths.get(projectPath, file);
+                Path fp = Paths.get(V8Identity.fsPath(projectPath), file);
                 if (!Files.exists(fp)) continue;
                 CompilationUnit cu = kgb.coreService.parseFile(fp.toFile(), javaParser);
                 if (cu == null) continue;
                 changedUnits.add(cu);
                 dataModels.addAll(kgb.javaDataModelScanner.scanDataModels(
-                        cu, PathUtils.normalize(fp.toString()), projectPath));
+                        cu, V8Identity.storedFilePath(projectPath, fp.toString()), projectPath));
             }
 
             // 完整的 DataModel 类名集合：Neo4j 里已有的（未变更文件的 DataModel）+ 变更文件新扫的。
@@ -666,7 +668,7 @@ public class IncrementalKnowledgeGraphBuilder {
         // Phase A: Detect primary framework via full module scan (needed for entry points)
         List<PyModule> allModules = new ArrayList<>();
         List<MethodNode> allMethodNodes = new ArrayList<>();
-        try (Stream<Path> paths = Files.walk(Paths.get(projectPath))) {
+        try (Stream<Path> paths = Files.walk(V8Identity.javaPath(projectPath))) {
             paths.filter(p -> p.toString().endsWith(".py")).forEach(p -> {
                 try {
                     PythonKnowledgeGraphBuilder.ParsedFile parsed =
@@ -683,9 +685,9 @@ public class IncrementalKnowledgeGraphBuilder {
 
         // Phase B: Cleanup — delete entry points FIRST (same as Java path)
         for (String file : pythonFiles) {
-            Path fp = Paths.get(projectPath, file);
+            Path fp = Paths.get(V8Identity.fsPath(projectPath), file);
             if (!Files.exists(fp)) continue;
-            String normalizedFilePath = PathUtils.normalize(fp.toString());
+            String normalizedFilePath = V8Identity.storedFilePath(projectPath, fp.toString());
             kgb.neo4jEntryPointNodeRepository.deleteByFilePathAndProjectPath(
                     normalizedFilePath, projectPath);
         }
@@ -697,7 +699,7 @@ public class IncrementalKnowledgeGraphBuilder {
         List<EntryPointNode> allEntryPoints = new ArrayList<>();
 
         for (String file : pythonFiles) {
-            Path fp = Paths.get(projectPath, file);
+            Path fp = Paths.get(V8Identity.fsPath(projectPath), file);
             if (!Files.exists(fp)) continue;
 
             String normalizedFilePath = PathUtils.normalize(fp.toString());
@@ -722,7 +724,7 @@ public class IncrementalKnowledgeGraphBuilder {
         Map<String, PyModule> modulesByPath = allModules.stream()
                 .collect(Collectors.toMap(m -> m.getFilePath(), m -> m, (a, b) -> a));
         for (String file : pythonFiles) {
-            Path fp = Paths.get(projectPath, file);
+            Path fp = Paths.get(V8Identity.fsPath(projectPath), file);
             if (!Files.exists(fp)) continue;
             try {
                 allEntryPoints.addAll(pyKgb.buildFileEntryPoints(
@@ -886,7 +888,8 @@ public class IncrementalKnowledgeGraphBuilder {
             if (cu == null) continue;
             kgb.coreService.buildImplementationMap(cu);
             try {
-                kgb.crossServiceFactService.collect(xsSession, cu, PathUtils.normalize(javaFile.getAbsolutePath()));
+                kgb.crossServiceFactService.collect(xsSession, cu,
+                        V8Identity.storedFilePath(projectPath, javaFile.getAbsolutePath()));
             } catch (Exception e) {
                 log.warn("[IncRefresh] 跨服务契约登记失败（不影响增量构建）: {}", e.getMessage());
             }
@@ -931,8 +934,8 @@ public class IncrementalKnowledgeGraphBuilder {
         int deletedNodes = 0;
 
         for (String file : changedFiles) {
-            Path filePath = Paths.get(projectPath, file);
-            String normalizedPath = PathUtils.normalize(filePath.toString());
+            Path filePath = Paths.get(V8Identity.fsPath(projectPath), file);
+            String normalizedPath = V8Identity.storedFilePath(projectPath, filePath.toString());
 
             List<MethodNode> nodesInFile = kgb.neo4jMethodNodeRepository
                     .findByProjectPathAndFilePath(projectPath, normalizedPath);

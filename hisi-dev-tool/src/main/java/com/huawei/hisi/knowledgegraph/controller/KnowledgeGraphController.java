@@ -151,6 +151,14 @@ public class KnowledgeGraphController implements KnowledgeGraphQueries {
             @RequestParam(required = false, defaultValue = "true") boolean generateVector,
             @RequestParam(required = false, defaultValue = "true") boolean generateArchitecture,
             @RequestParam(required = false, defaultValue = "reuse") String buildMode) {
+        try {
+            projectPath = ProjectPathResolver.resolveSingle(projectPath, null);
+        } catch (IllegalArgumentException e) {
+            Map<String, Object> error = new HashMap<>();
+            error.put("error", "INVALID_PROJECT");
+            error.put("message", e.getMessage());
+            return ResponseEntity.badRequest().body(error);
+        }
         projectPath = normalizePath(projectPath);
         List<String> excludeList = null;
         if (excludePaths != null && !excludePaths.isBlank()) {
@@ -199,7 +207,7 @@ public class KnowledgeGraphController implements KnowledgeGraphQueries {
 
         List<String> pathList = null;
         if (projectPaths != null && !projectPaths.trim().isEmpty()) {
-            pathList = Arrays.asList(projectPaths.split(","));
+            pathList = ProjectPathResolver.resolve(null, Arrays.asList(projectPaths.split(",")));
         }
 
         List<KnowledgeGraphTask> tasks = taskService.getTaskStatus(pathList);
@@ -214,6 +222,11 @@ public class KnowledgeGraphController implements KnowledgeGraphQueries {
      */
     @PostMapping("/tasks/cancel")
     public ResponseEntity<?> cancelQueuedTask(@RequestParam String projectPath) {
+        try {
+            projectPath = ProjectPathResolver.resolveSingle(projectPath, null);
+        } catch (IllegalArgumentException e) {
+            return ResponseEntity.ok(ApiResponse.error(400, e.getMessage()));
+        }
         boolean cancelled = kgGenerationQueue.cancelQueued(projectPath);
         if (!cancelled) {
             return ResponseEntity.ok(ApiResponse.error(409, "该任务不在排队中（可能正在构建或已结束），无法取消"));
@@ -247,7 +260,7 @@ public class KnowledgeGraphController implements KnowledgeGraphQueries {
         }
 
         // 规范化路径
-        projectPaths = projectPaths.stream()
+        projectPaths = ProjectPathResolver.resolve(null, projectPaths).stream()
                 .map(this::normalizePath)
                 .filter(p -> !p.isEmpty())
                 .distinct()
@@ -396,6 +409,7 @@ public class KnowledgeGraphController implements KnowledgeGraphQueries {
         }
 
         try {
+            projectPath = ProjectPathResolver.resolveSingle(projectPath, null);
             KnowledgeGraphTask task = kgGenerationQueue.enqueueIncremental(projectPath);
             result.put("success", true);
             result.put("task", task);
@@ -559,7 +573,7 @@ public class KnowledgeGraphController implements KnowledgeGraphQueries {
         }
 
         // 规范化路径（去空、去重）
-        List<String> paths = projectPaths.stream()
+        List<String> paths = ProjectPathResolver.resolve(null, projectPaths).stream()
                 .filter(p -> p != null && !p.isBlank())
                 .map(ProjectPathResolver::normalize)
                 .distinct()
@@ -1090,6 +1104,7 @@ public class KnowledgeGraphController implements KnowledgeGraphQueries {
     public ApiResponse<DtoSchemaResolver.DtoSchema> getTypeSchema(
             @RequestParam String className,
             @RequestParam String projectPath) {
+        projectPath = ProjectPathResolver.resolveSingle(projectPath, null);
         DtoSchemaResolver.DtoSchema schema = dtoSchemaResolver.resolve(className, projectPath);
         return ApiResponse.success(schema);
     }
@@ -3977,7 +3992,7 @@ public class KnowledgeGraphController implements KnowledgeGraphQueries {
      */
     @PostMapping("/architecture-analysis")
     public ApiResponse<Map<String, Object>> runArchitectureAnalysis(
-            @RequestParam String projectPath,
+            @RequestParam(required = false) String projectPath,
             @RequestParam(required = false) List<String> projectPaths) {
         List<String> paths = ProjectPathResolver.resolve(projectPath, projectPaths);
         if (paths.isEmpty()) return ApiResponse.error(400, "projectPath or projectPaths required");
@@ -4361,7 +4376,7 @@ public class KnowledgeGraphController implements KnowledgeGraphQueries {
         if (projectPath == null || projectPath.isBlank()) {
             return ApiResponse.<Map<String, Object>>builder().code(400).message("projectPath 不能为空").build();
         }
-        projectPath = PathUtils.normalize(projectPath);
+        projectPath = PathUtils.normalize(ProjectPathResolver.resolveSingle(projectPath, null));
         try {
             Map<String, Object> result = knowledgeGraphBuilder.archiveStaleByClasses(projectPath);
             log.info("[ArchiveStale] 类名口径批处理完成: {}", result);
@@ -4381,7 +4396,7 @@ public class KnowledgeGraphController implements KnowledgeGraphQueries {
             return ApiResponse.<List<Map<String, Object>>>builder().code(403).message("仅管理员").build();
         }
         try (Session session = neo4jDriver.session(neo4jSessionConfig)) {
-            String p = PathUtils.normalize(projectPath);
+            String p = PathUtils.normalize(ProjectPathResolver.resolveSingle(projectPath, null));
             List<Map<String, Object>> rows = new ArrayList<>();
             rows.add(Map.of("query", "totalMethods",
                     "value", String.valueOf(session.run("MATCH (m:Method) RETURN count(m) AS c").single().get("c"))));

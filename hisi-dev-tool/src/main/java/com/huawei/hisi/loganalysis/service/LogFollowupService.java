@@ -17,6 +17,7 @@ import lombok.extern.slf4j.Slf4j;
 import jakarta.annotation.PreDestroy;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
+import com.huawei.hisi.v8.V8Identity;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -305,7 +306,8 @@ public class LogFollowupService {
             prompt.append('\n');
         }
         if (!projectPaths.isEmpty()) {
-            prompt.append("要查的项目路径：").append(String.join("、", projectPaths)).append('\n');
+            prompt.append("要查的项目路径：").append(String.join("、",
+                    projectPaths.stream().map(V8Identity::fsPath).toList())).append('\n');
         }
         prompt.append("请基于报告内容与代码/日志证据回答最后一条用户消息。需要报告细节用 log-report 工具查，"
                 + "需要代码与调用关系用图谱工具查，不要编造。");
@@ -315,7 +317,7 @@ public class LogFollowupService {
     /** pi 会话工作目录：第一个项目路径；没有就退到进程目录。 */
     private static java.nio.file.Path workdir(List<String> projectPaths) {
         if (!projectPaths.isEmpty()) {
-            java.nio.file.Path path = java.nio.file.Path.of(projectPaths.get(0));
+            java.nio.file.Path path = V8Identity.javaPath(projectPaths.get(0));
             if (java.nio.file.Files.isDirectory(path)) {
                 return path;
             }

@@ -1,12 +1,18 @@
 import { defineStore } from 'pinia'
 import { ref, computed, watch } from 'vue'
 import { configApi } from '@/api/config'
+import { displayNameOfScope, repoById, scopeKeyOfPath } from '@/utils/identityCatalog'
 
 const LS_KEY = 'hisi-selected-projects'
 
 export interface SelectedProjectInfo {
   name: string
   path: string
+  /** v8：若从团队仓库目录选择，带上稳定身份（旧 localStorage 无这些字段，按 path 解析） */
+  repoId?: string
+  projectId?: string
+  projectName?: string
+  repositoryName?: string
 }
 
 export const useAppStore = defineStore('app', () => {
@@ -127,10 +133,37 @@ export const useAppStore = defineStore('app', () => {
   }
 
   /**
-   * 获取选中项目的完整路径列表（直接使用后端返回的真实路径）
+   * 获取选中项目的完整路径列表（直接使用后端返回的真实路径；物理路径语义，文件/展示场景用）
    */
   function getSelectedProjectPaths(): string[] {
     return selectedProjects.value.map(p => p.path.replace(/\\/g, '/'))
+  }
+
+  /**
+   * v8：获取选中项目在当前部署模式下的作用域键列表（id 模式解析为 repoId；path 模式仍是物理路径）。
+   * 后端所有 projectPath / projectPaths / repoId 参数都接受这两种 token，前端优先发送作用域键。
+   */
+  function getSelectedScopeKeys(): string[] {
+    const out: string[] = []
+    const seen = new Set<string>()
+    for (const p of selectedProjects.value) {
+      const key = p.repoId || scopeKeyOfPath(p.path)
+      if (key && !seen.has(key)) {
+        seen.add(key)
+        out.push(key)
+      }
+    }
+    return out
+  }
+
+  /** v8：选中项目里的仓库 ID 列表（未登记到团队仓库的物理目录没有 repoId，不包含在内）。 */
+  function getSelectedRepoIds(): string[] {
+    return getSelectedScopeKeys().filter(k => Boolean(repoById(k)))
+  }
+
+  /** v8：作用域键的展示名（repo_xxx → 项目 / 仓库；未知原样返回）。 */
+  function scopeDisplayName(scope: string): string {
+    return displayNameOfScope(scope)
   }
 
   return {
@@ -150,6 +183,9 @@ export const useAppStore = defineStore('app', () => {
     selectProjects,
     selectProject,
     clearSelectedProject,
-    getSelectedProjectPaths
+    getSelectedProjectPaths,
+    getSelectedScopeKeys,
+    getSelectedRepoIds,
+    scopeDisplayName
   }
 })

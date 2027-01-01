@@ -18,6 +18,7 @@ import type {
 } from '@/types/apm'
 import { extractProjectLabel, parseEntryKey, parseEntryInfo, buildTraceTree } from '@/types/apm'
 import type { EntryPoint, DtoSchema } from '@/api/knowledgeGraph'
+import { loadIdentity, repoById, repoLabel } from '@/utils/identityCatalog'
 
 export const useApmStore = defineStore('apm', () => {
   // ============================================================
@@ -127,10 +128,14 @@ export const useApmStore = defineStore('apm', () => {
     try {
       // Interceptor unwraps ApiResponse.data; runtime type is string[]
       const paths = await knowledgeGraphApi.getProjects() as unknown as string[]
-      projects.value = paths.map((p: string) => ({
-        projectPath: p,
-        label: extractProjectLabel(p),
-      }))
+      await loadIdentity()
+      projects.value = paths.map((p: string) => {
+        const repo = repoById(p)
+        return {
+          projectPath: p,
+          label: repo ? repoLabel(repo) : extractProjectLabel(p),
+        }
+      })
       // After loading projects, also load active session info
       await loadActiveSessions()
     } catch {

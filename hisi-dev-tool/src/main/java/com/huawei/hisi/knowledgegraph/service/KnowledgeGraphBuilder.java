@@ -14,6 +14,7 @@ import com.huawei.hisi.knowledgegraph.codegraph.CodegraphSqliteReader;
 import com.huawei.hisi.knowledgegraph.codegraph.CodegraphSqliteReader.CodegraphDb;
 import com.huawei.hisi.knowledgegraph.codegraph.CodegraphToNeo4jTransformer;
 import com.huawei.hisi.knowledgegraph.codegraph.CodegraphToNeo4jTransformer.TransformResult;
+import com.huawei.hisi.v8.V8Identity;
 
 import java.util.concurrent.Semaphore;
 import com.huawei.hisi.model.FeignClientInfo;
@@ -209,7 +210,7 @@ public class KnowledgeGraphBuilder {
     public Map<String, Object> archiveStaleByClasses(String projectPath) {
         java.util.Set<String> classes = new java.util.HashSet<>();
         try {
-            List<Path> roots = coreService.findSourceRoots(Paths.get(projectPath));
+            List<Path> roots = coreService.findSourceRoots(V8Identity.javaPath(projectPath));
             JavaParser parser = coreService.createJavaParser(buildSolver(roots));
             for (File f : coreService.findJavaFiles(projectPath)) {
                 com.github.javaparser.ast.CompilationUnit cu = coreService.parseFile(f, parser);
@@ -403,7 +404,7 @@ public class KnowledgeGraphBuilder {
                     db.nodes().size(), db.edges().size(), db.files().size());
 
             // 4. 转换并写入 Neo4j
-            String serviceName = new File(projectPath).getName();
+            String serviceName = V8Identity.javaPath(projectPath).getFileName().toString();
             TransformResult transformResult = codegraphTransformer.transform(db, projectPath, serviceName);
             log.info("[KG Build] Neo4j transform done: methods={}, entryPoints={}, calls={}, contains={}, imports={}, references={}, skipped={}",
                     transformResult.methodsSaved(), transformResult.entryPointsSaved(),
@@ -459,7 +460,7 @@ public class KnowledgeGraphBuilder {
         }
 
         // 2. 构建类型解析器（复用调用链分析的逻辑）
-        List<Path> sourceRoots = coreService.findSourceRoots(Paths.get(projectPath));
+        List<Path> sourceRoots = coreService.findSourceRoots(V8Identity.javaPath(projectPath));
         CombinedTypeSolver solver = buildSolver(sourceRoots);
         globalCache.setTypeSolver(solver);
         JavaParser javaParser = coreService.createJavaParser(solver);
@@ -475,7 +476,7 @@ public class KnowledgeGraphBuilder {
 
         // ===== 按模块统计扫描到的文件 =====
         {
-            final String normalizedPath = projectPath.replace('\\', '/');
+            final String normalizedPath = V8Identity.fsPath(projectPath);
             Map<String, Long> moduleFileCounts = javaFiles.stream()
                 .collect(Collectors.groupingBy(f -> {
                     String rel = f.getAbsolutePath().replace('\\', '/')
@@ -540,7 +541,7 @@ public class KnowledgeGraphBuilder {
             if (cu == null) continue;
 
             // Normalize filePath to forward slashes for consistent Neo4j storage
-            String filePath = PathUtils.normalize(javaFile.getAbsolutePath());
+            String filePath = V8Identity.storedFilePath(projectPath, javaFile.getAbsolutePath());
 
             // 扫描方法节点
             List<MethodNode> methodNodes = scanMethodNodes(cu, filePath, projectPath);
@@ -576,7 +577,7 @@ public class KnowledgeGraphBuilder {
         for (File javaFile : javaFiles) {
             CompilationUnit cu = coreService.parseFile(javaFile, javaParser);
             if (cu == null) continue;
-            crossServiceFactService.collectInherited(xsSession, cu, PathUtils.normalize(javaFile.getAbsolutePath()));
+            crossServiceFactService.collectInherited(xsSession, cu, V8Identity.storedFilePath(projectPath, javaFile.getAbsolutePath()));
             crossServiceFactService.collectOutbound(xsSession, cu, methodNodeIdOf);
         }
 
@@ -781,7 +782,7 @@ public class KnowledgeGraphBuilder {
             for (File javaFile : javaFiles) {
                 CompilationUnit cu = coreService.parseFile(javaFile, javaParser);
                 if (cu == null) continue;
-                dataModelNodes.addAll(javaDataModelScanner.scanDataModels(cu, PathUtils.normalize(javaFile.getAbsolutePath()), projectPath));
+                dataModelNodes.addAll(javaDataModelScanner.scanDataModels(cu, V8Identity.storedFilePath(projectPath, javaFile.getAbsolutePath()), projectPath));
             }
 
             Set<String> dataModelClassNames = dataModelNodes.stream()
@@ -2595,7 +2596,7 @@ public class KnowledgeGraphBuilder {
      */
     protected String extractProjectShortName(String projectPath) {
         if (projectPath == null || projectPath.isEmpty()) return "default";
-        Path p = Paths.get(projectPath);
+        Path p = V8Identity.javaPath(projectPath);
         String name = p.getFileName() != null ? p.getFileName().toString() : "default";
         // 移除常见前缀后缀，保持简洁
         return name.replaceAll("(^hisi-|-dev-tool$|-backend$|-service$|-api$)", "");

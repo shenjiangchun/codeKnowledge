@@ -211,6 +211,7 @@ public class KnowledgeGraphV2Controller {
             @RequestParam(required = false) String keyword,
             @RequestParam(defaultValue = "1") int page,
             @RequestParam(defaultValue = "10") int pageSize) {
+        projectPaths = com.huawei.hisi.knowledgegraph.util.ProjectPathResolver.resolve(null, projectPaths);
         String resolvedType = KnowledgeGraphController.normalizeEntryType(entryType);
         String trimmedKeyword = keyword != null && !keyword.isBlank() ? keyword.trim() : null;
         long skip = (long) (page - 1) * pageSize;

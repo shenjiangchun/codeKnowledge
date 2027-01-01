@@ -13,6 +13,7 @@ import com.github.javaparser.ast.type.ClassOrInterfaceType;
 import com.github.javaparser.ast.type.Type;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
+import com.huawei.hisi.v8.V8Identity;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -163,7 +164,7 @@ public class ArchSourceScanService {
             if (path == null || path.isBlank()) {
                 continue;
             }
-            Path root = Path.of(path);
+            Path root = V8Identity.javaPath(path);
             if (!Files.isDirectory(root)) {
                 continue;
             }
@@ -184,7 +185,7 @@ public class ArchSourceScanService {
                                 total++;
                                 if (matches.size() < limit) {
                                     Map<String, Object> m = new LinkedHashMap<>();
-                                    m.put("filePath", file.toString());
+                                    m.put("filePath", V8Identity.storedFilePath(path, file.toString()));
                                     m.put("lineNumber", i + 1);
                                     m.put("line", lines.get(i).trim());
                                     matches.add(m);
@@ -224,7 +225,7 @@ public class ArchSourceScanService {
             if (path == null || path.isBlank()) {
                 continue;
             }
-            Path root = Path.of(path);
+            Path root = V8Identity.javaPath(path);
             if (!Files.isDirectory(root)) {
                 continue;
             }

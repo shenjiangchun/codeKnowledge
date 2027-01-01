@@ -2,7 +2,12 @@ import request from '@/utils/request'
 import type { GlossaryTerm } from '@/types/glossary'
 
 export const glossaryApi = {
-  list(projectPath: string) {
+  list(projectPath: string | string[]) {
+    if (Array.isArray(projectPath)) {
+      const params = new URLSearchParams()
+      projectPath.forEach(p => params.append('projectPaths', p))
+      return request.get<GlossaryTerm[]>(`/glossary?${params}`)
+    }
     return request.get<GlossaryTerm[]>('/glossary', {
       params: { projectPath }
     })

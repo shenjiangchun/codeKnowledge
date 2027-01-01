@@ -16,6 +16,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
+import com.huawei.hisi.v8.V8Identity;
 
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -40,23 +41,27 @@ public class RamChatController {
             return ApiResponse.error(400, "projectPaths is required");
         }
 
+        java.util.List<String> projectPaths = com.huawei.hisi.v8.V8Identity.resolveTokens(request.projectPaths());
+        if (projectPaths.isEmpty()) {
+            return ApiResponse.error(400, "projectPaths is required");
+        }
         AgentSession session = AgentSession.newRunning("ram-chat", SessionType.STATUS);
-        String displayPath = request.projectPaths().get(0);
+        String displayPath = projectPaths.get(0);
         session.setIntent("RAM 对话: " + (request.projectName() != null ? request.projectName() : displayPath));
         try {
-            session.setProjectPaths(objectMapper.writeValueAsString(request.projectPaths()));
+            session.setProjectPaths(objectMapper.writeValueAsString(projectPaths));
         } catch (Exception ignored) {}
 
         AgentSession saved = sessionRepository.save(session);
         log.info("[RamChatController] created sessionId={} projectPaths={}",
-                saved.getId(), request.projectPaths());
+                saved.getId(), projectPaths);
 
         // If initialQuestion provided, start the first turn in the background. Running it inline
         // held the HTTP thread for the whole multi-tool turn (measured ~160 s on a real repo), past
         // the frontend's 120 s axios timeout: the caller saw "创建分析会话失败" while the session
         // had in fact been created and later answered. Same shape as POST /{sid}/messages.
         if (request.initialQuestion() != null && !request.initialQuestion().isBlank()) {
-            orchestrator.startTurnAsync(saved.getId(), request.initialQuestion(), request.projectPaths());
+            orchestrator.startTurnAsync(saved.getId(), request.initialQuestion(), projectPaths);
         }
 
         return ApiResponse.success(new CreateSessionResponse(

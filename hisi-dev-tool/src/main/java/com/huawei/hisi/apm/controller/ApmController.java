@@ -229,6 +229,9 @@ public class ApmController {
         if (serviceName == null || serviceName.isBlank()) {
             return ResponseEntity.ok(ApiResponse.error(400, "serviceName required"));
         }
+        if (projectPath != null && !projectPath.isBlank()) {
+            projectPath = com.huawei.hisi.v8.V8Identity.resolveSingleScope(projectPath);
+        }
         spanIngestionService.registerSession(serviceName, sessionId, projectPath);
         return ResponseEntity.ok(ApiResponse.success(Map.of(
                 "serviceName", serviceName,

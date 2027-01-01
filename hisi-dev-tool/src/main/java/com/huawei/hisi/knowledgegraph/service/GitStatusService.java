@@ -13,6 +13,7 @@ import org.eclipse.jgit.revwalk.RevTree;
 import org.eclipse.jgit.revwalk.RevWalk;
 import org.eclipse.jgit.treewalk.CanonicalTreeParser;
 import org.springframework.stereotype.Service;
+import com.huawei.hisi.v8.V8Identity;
 
 import java.io.BufferedReader;
 import java.io.File;
@@ -307,7 +308,7 @@ public class GitStatusService {
      * @throws IOException if the repository cannot be opened
      */
     public void assertClean(String workingDirectory) throws IOException {
-        try (Git git = Git.open(new File(workingDirectory))) {
+        try (Git git = Git.open(V8Identity.file(workingDirectory))) {
             org.eclipse.jgit.api.Status status = git.status().call();
             boolean dirty = !status.getUncommittedChanges().isEmpty()
                     || status.getUntracked().stream().anyMatch(p -> !isOwnArtifactPath(p));
@@ -335,7 +336,7 @@ public class GitStatusService {
     public List<String> getChangedFilesJgit(String workingDirectory, String fromCommit, String toCommit)
             throws IOException {
         List<String> changedFiles = new ArrayList<>();
-        try (Git git = Git.open(new File(workingDirectory))) {
+        try (Git git = Git.open(V8Identity.file(workingDirectory))) {
             Repository repository = git.getRepository();
             try (ObjectReader reader = repository.newObjectReader();
                  RevWalk revWalk = new RevWalk(repository)) {
@@ -387,7 +388,7 @@ public class GitStatusService {
             return false;
         }
 
-        Path dirPath = Paths.get(directory);
+        Path dirPath = V8Identity.javaPath(directory);
         if (!Files.isDirectory(dirPath)) {
             return false;
         }
@@ -402,7 +403,7 @@ public class GitStatusService {
     CommandResult runGitCommand(String workingDirectory, String... command)
             throws IOException, InterruptedException {
         ProcessBuilder processBuilder = new ProcessBuilder(command);
-        processBuilder.directory(new File(workingDirectory));
+        processBuilder.directory(V8Identity.file(workingDirectory));
         processBuilder.redirectErrorStream(true);
 
         Process process = processBuilder.start();

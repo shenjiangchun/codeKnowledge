@@ -6,6 +6,7 @@ import com.huawei.hisi.ram.nodes.TechPlanLlmClient;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.annotation.Primary;
 import org.springframework.stereotype.Component;
+import com.huawei.hisi.v8.V8Identity;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -68,7 +69,7 @@ public class PiTechPlanLlmClient extends ClaudeTechPlanLlmClient implements Tech
 
     static Path workdir(String projectPath) {
         if (projectPath != null && !projectPath.isBlank()) {
-            Path path = Path.of(projectPath);
+            Path path = V8Identity.javaPath(projectPath);
             if (Files.isDirectory(path)) {
                 return path;
             }

@@ -42,6 +42,12 @@ export interface LogAnalyzeRequest {
   traceId?: string
   serviceName?: string
   userId?: string
+  /** v8：项目/仓库 token（物理路径、repoId、projectId 或逗号分隔多路径） */
+  projectPath?: string
+  /** v8：多仓库分析范围（选中项目的全部仓库） */
+  projectPaths?: string[]
+  projectId?: string
+  repoIds?: string[]
 }
 
 export interface AnalyzeTaskResponse {

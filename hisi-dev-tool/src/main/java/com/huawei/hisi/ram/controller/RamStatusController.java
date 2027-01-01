@@ -19,6 +19,7 @@ import jakarta.annotation.PreDestroy;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.web.bind.annotation.*;
+import com.huawei.hisi.v8.V8Identity;
 
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -81,7 +82,10 @@ public class RamStatusController {
         return ctx != null && ctx.username() != null && !ctx.username().isBlank() ? ctx.username() : "status-analysis";
     }
 
-    public record StatusStartRequest(String projectPath, String mode, String question) {}
+    public record StatusStartRequest(String projectPath, String mode, String question,
+                                     java.util.List<String> projectPaths,
+                                     String projectId,
+                                     java.util.List<String> repoIds) {}
     public record StatusStartResponse(String sessionId) {}
     public record StatusReportResponse(String status, Map<String, Object> report) {}
 
@@ -95,8 +99,13 @@ public class RamStatusController {
     public ApiResponse<StatusStartResponse> startStatusAnalysis(@RequestBody StatusStartRequest request,
                                                                 HttpServletRequest httpRequest) {
         log.info("[RAM][POST /status/start] request={}", request);
-        if (request == null || request.projectPath() == null || request.projectPath().isBlank()) {
+        if (request == null) {
             return ApiResponse.error(400, "projectPath is required");
+        }
+        java.util.List<String> allPaths = com.huawei.hisi.v8.V8Identity.resolveScopes(
+                request.projectPath(), request.projectPaths(), request.projectId(), null, null, request.repoIds());
+        if (allPaths.isEmpty()) {
+            return ApiResponse.error(400, "projectPath or projectPaths is required");
         }
 
         String handle = UUID.randomUUID().toString();
@@ -110,9 +119,9 @@ public class RamStatusController {
         AgentSession seeded = sessionRepository.save(AgentSession.newRunning(owner, SessionType.STATUS));
         long backendId = seeded.getId();
         seeded.setUuid(handle);
-        seeded.setIntent("项目现状分析: " + (question.isBlank() ? request.projectPath() : question));
+        seeded.setIntent("项目现状分析: " + (question.isBlank() ? String.join(",", allPaths) : question));
         try {
-            seeded.setProjectPaths(objectMapper.writeValueAsString(List.of(request.projectPath())));
+            seeded.setProjectPaths(objectMapper.writeValueAsString(allPaths));
         } catch (Exception ignored) {}
         sessionRepository.update(seeded).ifPresentOrElse(
                 updated -> {},
@@ -127,14 +136,15 @@ public class RamStatusController {
                 });
         sessionMappingService.register(handle, backendId);
 
-        log.info("[RAM][POST /status/start] seeded session handle={} backendId={} projectPath={} mode={}",
-                handle, backendId, request.projectPath(), mode);
+        log.info("[RAM][POST /status/start] seeded session handle={} backendId={} projectPaths={} mode={}",
+                handle, backendId, allPaths, mode);
 
         // Async execution with 5-minute timeout
         CompletableFuture.runAsync(() -> {
             try {
                 Map<String, Object> input = new LinkedHashMap<>();
-                input.put("projectPath", request.projectPath());
+                input.put("projectPath", allPaths.get(0));
+                input.put("projectPaths", allPaths);
                 input.put("mode", mode);
                 input.put("question", question);
 

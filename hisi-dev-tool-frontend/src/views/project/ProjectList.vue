@@ -255,7 +255,7 @@
                     </el-button>
                     <el-button
                       v-write
-                      v-if="knowledgeGraphTaskStatusMap[normalizePath(row.path)]?.status === 'PENDING'"
+                      v-if="knowledgeGraphTaskStatusMap[scopeOf(row.path)]?.status === 'PENDING'"
                       type="danger"
                       link
                       @click="handleCancelQueuedKg(row)"
@@ -920,6 +920,7 @@ import GitOperations from '@/components/GitOperations.vue'
 import type { GitRepositoryInfo } from '@/types/callchain'
 import { kgRunningShortText, kgRunningText } from './kgTaskPhase'
 import { selectedOutsideList, selectionScopeHint } from './selectionScope'
+import { scopeKeyOfPath } from '@/utils/identityCatalog'
 
 const router = useRouter()
 const appStore = useAppStore()
@@ -930,6 +931,9 @@ const normalizePath = (path: string): string => {
   if (!path) return ''
   return path.trim().replace(/\\/g, '/').replace(/\/+$/, '')
 }
+
+/** v8：后端作用域键（id 模式物理路径→repoId；path 模式原样）。状态 map 一律以作用域键为 key。 */
+const scopeOf = (path: string): string => scopeKeyOfPath(normalizePath(path))
 
 // 前端防呆：记录每个项目上次点击生成的时间（内存中，刷新可重置）
 const lastGenerateTimes = reactive<Record<string, number>>({})
@@ -1368,13 +1372,13 @@ const getKnowledgeGraphStatusClass = (status?: string) => {
 /** 建图排队位置（后端每次查任务状态实时算）：1 = 正在执行；≥2 = 排队中。不在排队中返回 undefined。 */
 const getKgQueuePosition = (projectPath?: string) => {
   if (!projectPath) return undefined
-  const position = knowledgeGraphTaskStatusMap.value[normalizePath(projectPath)]?.queuePosition
+  const position = knowledgeGraphTaskStatusMap.value[scopeOf(projectPath)]?.queuePosition
   return position && position > 1 ? position : undefined
 }
 
 // Knowledge graph status tooltip
 const getKnowledgeGraphStatusTooltip = (projectPath: string) => {
-  const normalizedPath = normalizePath(projectPath)
+  const normalizedPath = scopeOf(projectPath)
   const task = knowledgeGraphTaskStatusMap.value[normalizedPath]
   const status = knowledgeGraphStatusMap.value[normalizedPath]
 
@@ -1409,7 +1413,7 @@ const getKnowledgeGraphStatusText = (status?: string, projectPath?: string) => {
   }
   if (status === 'RUNNING') {
     // 最终轮 #17：主体建完后的阶段在窄列里写成「向量化」「聚合中」
-    return kgRunningShortText(knowledgeGraphTaskStatusMap.value[normalizePath(projectPath ?? '')]?.currentStep)
+    return kgRunningShortText(knowledgeGraphTaskStatusMap.value[scopeOf(projectPath ?? '')]?.currentStep)
   }
   const texts: Record<string, string> = {
     PENDING: '等待中',
@@ -1424,7 +1428,7 @@ const getKnowledgeGraphStatusText = (status?: string, projectPath?: string) => {
 
 // Get knowledge graph task status for a project
 const getProjectKnowledgeGraphStatus = (projectPath: string) => {
-  const normalizedPath = normalizePath(projectPath)
+  const normalizedPath = scopeOf(projectPath)
   const task = knowledgeGraphTaskStatusMap.value[normalizedPath]
   if (task) {
     // 前端额外检查：如果任务处于RUNNING状态超过1天，视为FAILED
@@ -1483,7 +1487,7 @@ const getVectorStatusText = (status?: string) => {
 
 // Vector generation status tooltip
 const getVectorStatusTooltip = (projectPath: string) => {
-  const normalizedPath = normalizePath(projectPath)
+  const normalizedPath = scopeOf(projectPath)
   const task = vectorGenerationStatusMap.value[normalizedPath]
   if (task) {
     const tooltips: Record<string, string> = {
@@ -1499,7 +1503,7 @@ const getVectorStatusTooltip = (projectPath: string) => {
 
 // Get vector generation task status for a project
 const getProjectVectorStatus = (projectPath: string) => {
-  const normalizedPath = normalizePath(projectPath)
+  const normalizedPath = scopeOf(projectPath)
   const task = vectorGenerationStatusMap.value[normalizedPath]
   if (!task) return undefined
 
@@ -1517,7 +1521,7 @@ const getProjectVectorStatus = (projectPath: string) => {
 
 // Get vector generation progress for a project
 const getProjectVectorProgress = (projectPath: string) => {
-  const normalizedPath = normalizePath(projectPath)
+  const normalizedPath = scopeOf(projectPath)
   const task = vectorGenerationStatusMap.value[normalizedPath]
   if (task && (task.status === 'RUNNING' || task.status === 'COMPLETED')) {
     return {
@@ -1569,7 +1573,7 @@ const startVectorPolling = () => {
         const newMap = { ...vectorGenerationStatusMap.value }
         tasks.forEach(task => {
           if (task) {
-            newMap[normalizePath(task.projectPath)] = task
+            newMap[scopeOf(task.projectPath)] = task
           }
         })
         vectorGenerationStatusMap.value = newMap
@@ -1597,7 +1601,7 @@ const stopVectorPolling = () => {
 const loadAllVectorGenerationStatuses = async () => {
   if (projects.value.length === 0) return
 
-  const projectPaths = projects.value.map(p => normalizePath(p.path))
+  const projectPaths = projects.value.map(p => scopeOf(p.path))
 
   try {
     const tasks = await getVectorGenerationStatusBatch(projectPaths)
@@ -1606,7 +1610,7 @@ const loadAllVectorGenerationStatuses = async () => {
       let hasRunning = false
       tasks.forEach(task => {
         if (task) {
-          newTaskMap[normalizePath(task.projectPath)] = task
+          newTaskMap[scopeOf(task.projectPath)] = task
           if (task.status === 'PENDING' || task.status === 'RUNNING') {
             hasRunning = true
           }
@@ -1649,7 +1653,7 @@ const startKgPolling = () => {
       if (tasks && Array.isArray(tasks)) {
         const newMap = { ...knowledgeGraphTaskStatusMap.value }
         tasks.forEach(task => {
-          newMap[normalizePath(task.projectPath)] = task
+          newMap[scopeOf(task.projectPath)] = task
         })
         knowledgeGraphTaskStatusMap.value = newMap
 
@@ -1678,7 +1682,7 @@ const stopKgPolling = () => {
 const loadAllKnowledgeGraphStatuses = async () => {
   if (projects.value.length === 0) return
 
-  const projectPaths = projects.value.map(p => normalizePath(p.path))
+  const projectPaths = projects.value.map(p => scopeOf(p.path))
 
   try {
     // Load task statuses
@@ -1687,7 +1691,7 @@ const loadAllKnowledgeGraphStatuses = async () => {
       const newTaskMap: Record<string, KnowledgeGraphTask> = {}
       let hasRunning = false
       tasks.forEach(task => {
-        const key = normalizePath(task.projectPath)
+        const key = scopeOf(task.projectPath)
         newTaskMap[key] = task
         if (task.status === 'PENDING' || task.status === 'RUNNING') {
           hasRunning = true
@@ -1712,7 +1716,7 @@ const loadAllKnowledgeGraphStatuses = async () => {
       if (Array.isArray(batchResult)) {
         for (const status of batchResult) {
           if (status && status.projectPath) {
-            newStatusMap[status.projectPath] = {
+            newStatusMap[scopeOf(status.projectPath)] = {
               status: status.status,
               methodNodeCount: status.methodNodeCount,
               callRelationCount: status.callRelationCount,
@@ -1859,7 +1863,7 @@ const loadCommitsForRemote = async (localPath: string) => {
 /** 取消排队中的建图任务(批量建图点错时的退出通道;构建中的不可取消,后端 409) */
 const handleCancelQueuedKg = async (row: GitRepositoryInfo) => {
   try {
-    await knowledgeGraphApi.cancelQueuedTask(normalizePath(row.path))
+    await knowledgeGraphApi.cancelQueuedTask(scopeOf(row.path))
     ElMessage.success('已取消排队')
     loadAllKnowledgeGraphStatuses()
   } catch (e: unknown) {
@@ -1873,7 +1877,7 @@ const handleRefreshProjectRemote = async (row: RemoteProject) => {
   try {
     const res = await knowledgeGraphApi.incrementalGenerate(row.localPath)
     if (res?.success) {
-      const normalized = normalizePath(row.localPath)
+      const normalized = scopeOf(row.localPath)
       if (res.task) {
         knowledgeGraphTaskStatusMap.value = { ...knowledgeGraphTaskStatusMap.value, [normalized]: res.task }
       }
@@ -2037,7 +2041,7 @@ const doGenerateKnowledgeGraph = async () => {
     if (task) {
       knowledgeGraphTaskStatusMap.value = {
         ...knowledgeGraphTaskStatusMap.value,
-        [normalizedPath]: task
+        [scopeOf(row.path)]: task
       }
       ElMessage.success('已开始生成知识图谱')
       startKgPolling()
@@ -2050,7 +2054,7 @@ const doGenerateKnowledgeGraph = async () => {
       if (errorData?.runningTask) {
         knowledgeGraphTaskStatusMap.value = {
           ...knowledgeGraphTaskStatusMap.value,
-          [normalizedPath]: errorData.runningTask
+          [scopeOf(row.path)]: errorData.runningTask
         }
         startKgPolling()
       }
@@ -2078,9 +2082,9 @@ const doGenerateVector = async (row: GitRepositoryInfo, mode: 'full' | 'incremen
     if (result) {
       vectorGenerationStatusMap.value = {
         ...vectorGenerationStatusMap.value,
-        [normalizedPath]: {
+        [scopeOf(row.path)]: {
           id: 0,
-          projectPath: normalizedPath,
+          projectPath: scopeOf(row.path),
           status: 'PENDING',
           totalMethods: 0,
           processedMethods: 0,
@@ -2100,7 +2104,7 @@ const doGenerateVector = async (row: GitRepositoryInfo, mode: 'full' | 'incremen
       if (errorData?.runningTask) {
         vectorGenerationStatusMap.value = {
           ...vectorGenerationStatusMap.value,
-          [normalizedPath]: errorData.runningTask
+          [scopeOf(row.path)]: errorData.runningTask
         }
         startVectorPolling()
       }
@@ -2326,7 +2330,7 @@ const handleBatchGenerateKGRemote = async () => {
   }
   // 弹窗勾选后处理项，确认后批量入队
   pendingGenerateRow.value = null
-  pendingBatchPaths.value = selectedRemoteClonedProjects.value.map((p: RemoteProject) => normalizePath(p.localPath))
+  pendingBatchPaths.value = selectedRemoteClonedProjects.value.map((p: RemoteProject) => scopeOf(p.localPath))
   genVector.value = true
   genArchitecture.value = true
   generateDialogVisible.value = true
@@ -2341,7 +2345,7 @@ async function handleBatchGenerateKG() {
   }
   // 弹窗勾选后处理项（语义&向量 / 架构现状），确认后批量入队
   pendingGenerateRow.value = null
-  pendingBatchPaths.value = selectedProjects.value.map(p => normalizePath(p.path))
+  pendingBatchPaths.value = selectedProjects.value.map(p => scopeOf(p.path))
   genVector.value = true
   genArchitecture.value = true
   generateDialogVisible.value = true
@@ -2363,7 +2367,7 @@ const doBatchGenerateKG = async () => {
     if (tasks && tasks.length > 0) {
       // 更新任务状态 map
       for (const task of tasks) {
-        const normalizedPath = normalizePath(task.projectPath)
+        const normalizedPath = scopeOf(task.projectPath)
         knowledgeGraphTaskStatusMap.value = {
           ...knowledgeGraphTaskStatusMap.value,
           [normalizedPath]: task
@@ -2383,7 +2387,7 @@ async function handleRefreshProject(project: { path: string }) {
   try {
     const res = await knowledgeGraphApi.incrementalGenerate(project.path)
     if (res?.success) {
-      const normalized = normalizePath(project.path)
+      const normalized = scopeOf(project.path)
       if (res.task) {
         knowledgeGraphTaskStatusMap.value = { ...knowledgeGraphTaskStatusMap.value, [normalized]: res.task }
       }
@@ -2556,7 +2560,7 @@ const loadRemoteProjects = async () => {
 const loadRemoteProjectTaskStatuses = async () => {
   const clonedPaths = remoteProjects.value
     .filter(p => p.cloneStatus === 'CLONED' && p.localPath)
-    .map(p => normalizePath(p.localPath))
+    .map(p => scopeOf(p.localPath))
   if (clonedPaths.length === 0) return
 
   try {
@@ -2565,7 +2569,7 @@ const loadRemoteProjectTaskStatuses = async () => {
       const newMap = { ...knowledgeGraphTaskStatusMap.value }
       let hasRunning = false
       tasks.forEach(task => {
-        const key = normalizePath(task.projectPath)
+        const key = scopeOf(task.projectPath)
         newMap[key] = task
         if (task.status === 'PENDING' || task.status === 'RUNNING') hasRunning = true
       })
@@ -2578,7 +2582,7 @@ const loadRemoteProjectTaskStatuses = async () => {
       const batchResult = await knowledgeGraphApi.getBatchStatus(clonedPaths)
       batchResult.forEach(item => {
         if (item.projectPath) {
-          newStatusMap[normalizePath(item.projectPath)] = item
+          newStatusMap[scopeOf(item.projectPath)] = item
         }
       })
       knowledgeGraphStatusMap.value = newStatusMap
@@ -2592,7 +2596,7 @@ const loadRemoteProjectTaskStatuses = async () => {
         let hasRunning = false
         vectorTasks.forEach(task => {
           if (task) {
-            newVectorMap[normalizePath(task.projectPath)] = task
+            newVectorMap[scopeOf(task.projectPath)] = task
             if (task.status === 'PENDING' || task.status === 'RUNNING') hasRunning = true
           }
         })
@@ -2787,7 +2791,8 @@ const openScheduleDialog = async (row: RemoteProject) => {
 
   try {
     const schedules = await listKgSchedules() as unknown as Array<{ id: number; projectPath: string; cronExpression: string; buildMode: 'INCREMENTAL' | 'REUSE' | 'WIPE'; enabled: boolean; gitPullEnabled: boolean; branch: string; refreshDescription: boolean; refreshArchitecture: boolean }>
-    const match = schedules.find(s => normalizePath(s.projectPath) === normalizePath(row.localPath))
+    const match = schedules.find(s => normalizePath(s.projectPath) === normalizePath(row.localPath)
+      || normalizePath(s.projectPath) === scopeOf(row.localPath))
     if (match) {
       scheduleEditId.value = match.id
       scheduleForm.value = {
@@ -2814,7 +2819,7 @@ const handleScheduleSubmit = async () => {
   try {
     if (scheduleEditId.value != null) {
       await updateKgSchedule(scheduleEditId.value, {
-        projectPath: scheduleProjectPath.value,
+        projectPath: scopeOf(scheduleProjectPath.value),
         cronExpression: scheduleForm.value.cronExpression.trim(),
         buildMode: scheduleForm.value.buildMode,
         enabled: scheduleForm.value.enabled,
@@ -2826,7 +2831,7 @@ const handleScheduleSubmit = async () => {
       ElMessage.success('定时任务已更新')
     } else {
       await createKgSchedule({
-        projectPath: scheduleProjectPath.value,
+        projectPath: scopeOf(scheduleProjectPath.value),
         cronExpression: scheduleForm.value.cronExpression.trim(),
         buildMode: scheduleForm.value.buildMode,
         gitPullEnabled: scheduleForm.value.gitPullEnabled,

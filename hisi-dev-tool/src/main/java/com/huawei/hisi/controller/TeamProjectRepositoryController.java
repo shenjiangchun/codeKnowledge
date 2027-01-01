@@ -55,6 +55,7 @@ public class TeamProjectRepositoryController {
 
     private Map<String, Object> repositoryView(TeamProjectRepositoryService.Binding b) {
         Map<String, Object> out = new LinkedHashMap<>();
+        out.put("repoId", b.repoId());
         out.put("repositoryKey", b.repositoryKey());
         out.put("repositoryName", b.repositoryName());
         out.put("codehubUrl", b.codehubUrl());

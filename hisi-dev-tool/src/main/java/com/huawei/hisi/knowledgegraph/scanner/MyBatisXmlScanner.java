@@ -7,6 +7,7 @@ import org.springframework.stereotype.Component;
 import org.w3c.dom.Document;
 import org.w3c.dom.Element;
 import org.w3c.dom.NodeList;
+import com.huawei.hisi.v8.V8Identity;
 
 import javax.xml.parsers.DocumentBuilder;
 import javax.xml.parsers.DocumentBuilderFactory;
@@ -175,7 +176,7 @@ public class MyBatisXmlScanner {
     }
 
     private List<Path> findXmlFiles(String projectPath, List<String> excludePaths) throws Exception {
-        Path rootPath = Path.of(projectPath);
+        Path rootPath = V8Identity.javaPath(projectPath);
         if (!Files.exists(rootPath)) {
             return List.of();
         }
@@ -240,7 +241,7 @@ public class MyBatisXmlScanner {
             return null;
         }
 
-        String xmlFilePath = xmlFile.toString();
+        String xmlFilePath = V8Identity.storedFilePath(projectPath, xmlFile.toString());
 
         // 解析 SQL 语句
         List<SqlNode> sqlNodes = new ArrayList<>();

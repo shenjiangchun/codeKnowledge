@@ -22,6 +22,7 @@ import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { useAppStore } from '@/stores/app'
 import { startStatusAnalysis } from '@/api/ram'
+import { scopeKeysForPaths } from '@/utils/identityCatalog'
 import { emptyProjectCandidatesHint } from '@/api/project'
 import { loadMergedProjectOptions } from '@/components/layout/projectScanCache'
 import { projectGroupApi, type ProjectGroup } from '@/api/projectGroup'
@@ -173,8 +174,10 @@ async function onSubmit(): Promise<void> {
 
   submitting.value = true
   try {
+    const scopes = scopeKeysForPaths(projectPaths.value)
     const resp = await startStatusAnalysis({
-      projectPath: projectPaths.value[0],
+      projectPath: scopes[0],
+      projectPaths: scopes,
       mode: 'quick',
       question: statusQuestion.value.trim() || undefined
     })

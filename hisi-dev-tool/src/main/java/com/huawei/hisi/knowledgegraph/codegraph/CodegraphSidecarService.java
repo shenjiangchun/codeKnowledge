@@ -3,6 +3,7 @@ package com.huawei.hisi.knowledgegraph.codegraph;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
+import com.huawei.hisi.v8.V8Identity;
 
 import java.io.BufferedReader;
 import java.io.File;
@@ -66,14 +67,14 @@ public class CodegraphSidecarService {
         if (projectPath == null || projectPath.isBlank()) {
             throw new IllegalArgumentException("projectPath 不能为空");
         }
-        File projectDir = new File(projectPath);
+        File projectDir = V8Identity.file(projectPath);
         if (!projectDir.isDirectory()) {
             throw new IllegalArgumentException("项目目录不存在: " + projectPath);
         }
 
         File codegraphJs = resolveCodegraphEntry();
         // init 命令同时初始化并索引（-i 已废弃，索引默认开启）
-        String[] command = {"node", codegraphJs.getAbsolutePath(), "init", "-v", projectPath};
+        String[] command = {"node", codegraphJs.getAbsolutePath(), "init", "-v", projectDir.getAbsolutePath()};
         log.info("codegraph 执行: {}", String.join(" ", command));
 
         ProcessBuilder pb = new ProcessBuilder(command);

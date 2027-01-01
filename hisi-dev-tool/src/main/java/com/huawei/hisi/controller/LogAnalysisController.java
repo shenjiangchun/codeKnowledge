@@ -21,6 +21,7 @@ import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.*;
+import com.huawei.hisi.v8.V8Identity;
 
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
@@ -112,10 +113,12 @@ public class LogAnalysisController {
             report.setCreatedAt(LocalDateTime.now());
             report.setUpdatedAt(LocalDateTime.now());
 
-            // 6.5 设置 queryParams（包含 projectPath 用于 KG 检索）
-            if (request.getProjectPath() != null && !request.getProjectPath().isEmpty()) {
+            // 6.5 设置 queryParams（包含 projectPath 用于 KG 检索；v8 多仓：解析 token 后逗号拼接）
+            java.util.List<String> scopes = com.huawei.hisi.v8.V8Identity.resolveScopes(
+                    request.getProjectPath(), request.getProjectPaths(), request.getProjectId(), null, null, request.getRepoIds());
+            if (!scopes.isEmpty()) {
                 Map<String, Object> queryParams = new HashMap<>();
-                queryParams.put("projectPath", request.getProjectPath());
+                queryParams.put("projectPath", String.join(",", scopes));
                 report.setQueryParams(queryParams);
             }
 

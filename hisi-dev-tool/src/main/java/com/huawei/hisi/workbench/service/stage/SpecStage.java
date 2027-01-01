@@ -8,6 +8,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
+import com.huawei.hisi.v8.V8Identity;
 
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -111,7 +112,7 @@ public class SpecStage implements StageHandler {
         }
 
         List<String> mappings = mappingsOf(evidence);
-        Path project = Path.of(ctx.item().getProjectPath());
+        Path project = V8Identity.javaPath(ctx.item().getProjectPath());
         user.append("\nHTTP 接口清单（api 用例的路径只能取自这里）：\n");
         if (mappings.isEmpty()) {
             user.append("  （代码里没有找到接口映射；不要编写 api 用例，改用 unit 用例覆盖）\n");
@@ -145,7 +146,7 @@ public class SpecStage implements StageHandler {
         Map<String, Object> payload = null;
         List<String> problems = List.of("尚未生成");
         // 项目没有启动类时 E2E 阶段启动不了服务：校验与 E2E 阶段共用同一个判定，两边不会互相矛盾
-        boolean projectStartable = CommandRunner.hasSpringBootApplication(Path.of(ctx.item().getProjectPath()));
+        boolean projectStartable = CommandRunner.hasSpringBootApplication(V8Identity.javaPath(ctx.item().getProjectPath()));
         for (int attempt = 0; attempt < 2; attempt++) {
             String prompt = user.toString();
             if (attempt > 0) {

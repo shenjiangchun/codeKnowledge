@@ -6,6 +6,7 @@ import { Plus, Close } from '@element-plus/icons-vue'
 import { emptyProjectCandidatesHint, projectApi } from '@/api/project'
 import { listRemoteProjects } from '@/api/remote-project'
 import { listBranches, type ImageContent } from '@/api/merge-analysis'
+import { identityInfo, loadIdentity, normalizePath, rootKey } from '@/utils/identityCatalog'
 import type { GitRepositoryInfo } from '@/types/callchain'
 import type { RemoteProject } from '@/types/remote-project'
 import type { UploadFile } from 'element-plus'
@@ -14,7 +15,10 @@ const router = useRouter()
 
 interface ProjectItem {
   name: string
+  /** 选中值：v8 团队仓库用 repoId（后端解析回物理仓库），其余用物理路径 */
   path: string
+  /** 物理路径（去重用） */
+  canonicalRoot?: string
   source?: string
 }
 
@@ -43,19 +47,20 @@ const canProceed = computed(() =>
 async function fetchProjects() {
   loadingProjects.value = true
   try {
+    await loadIdentity()
     const [localResult, remoteResult] = await Promise.allSettled([
       projectApi.scanGitRepos() as Promise<unknown>,
       listRemoteProjects() as Promise<unknown>
     ])
 
-    const local = localResult.status === 'fulfilled' && Array.isArray(localResult.value)
+    const local: ProjectItem[] = localResult.status === 'fulfilled' && Array.isArray(localResult.value)
       ? (localResult.value as GitRepositoryInfo[]).map(p => ({
           name: p.name || '',
           path: p.path || '',
           source: p.source || 'scanned'
         }))
       : []
-    const cloned = remoteResult.status === 'fulfilled' && Array.isArray(remoteResult.value)
+    const cloned: ProjectItem[] = remoteResult.status === 'fulfilled' && Array.isArray(remoteResult.value)
       ? (remoteResult.value as RemoteProject[])
           .filter(r => r.cloneStatus === 'CLONED')
           .map(r => ({
@@ -66,10 +71,30 @@ async function fetchProjects() {
           }))
       : []
 
-    // Dedup by project name, prioritizing remote projects (correct KG path)
-    const clonedNames = new Set(cloned.map(p => p.name))
-    const dedupedLocal = local.filter(p => !clonedNames.has(p.name))
-    projects.value = [...cloned, ...dedupedLocal]
+    // v8：团队项目仓库（多仓库项目每个仓库一条，值为 repoId）
+    const teamRepos: ProjectItem[] = (identityInfo.value.repos || [])
+      .filter(r => Boolean(r.canonicalRoot))
+      .map(r => ({
+        name: r.projectName ? `${r.projectName} / ${r.repositoryName || r.repoId}` : (r.repositoryName || r.repoId),
+        path: r.repoId || normalizePath(r.canonicalRoot),
+        canonicalRoot: normalizePath(r.canonicalRoot),
+        source: 'team'
+      }))
+    // Dedup by physical root; team repo identity wins (so value is repoId), then remote, then scanned
+    const seenRoots = new Set<string>()
+    const merged: ProjectItem[] = []
+    for (const item of [...teamRepos, ...cloned, ...local]) {
+      const key = rootKey(item.canonicalRoot || item.path)
+      if (!key || seenRoots.has(key)) continue
+      // 同名远端项目优先于扫描本地（正确 KG 路径）——沿用原规则：只对非团队条目按名字去重
+      if (item.source !== 'team') {
+        const dupName = merged.some(m => m.source !== 'team' && m.name === item.name && (m.source === 'remote' || item.source === 'remote'))
+        if (dupName) continue
+      }
+      seenRoots.add(key)
+      merged.push(item)
+    }
+    projects.value = merged
   } catch {
     ElMessage.error('获取项目列表失败')
   } finally {

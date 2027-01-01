@@ -8,6 +8,7 @@ import com.huawei.hisi.workflow.DagNode;
 import com.huawei.hisi.workflow.NodeEventSink;
 import com.huawei.hisi.workflow.agent.ArchAgentToolRegistry;
 import lombok.extern.slf4j.Slf4j;
+import com.huawei.hisi.v8.V8Identity;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -71,7 +72,7 @@ public class PiReActAgentNode extends com.huawei.hisi.workflow.nodes.ArchReActAg
         List<Map<String, Object>> diagrams = generateDiagrams(evidencePack, projectPaths);
 
         String sessionId = "arch-" + UUID.randomUUID().toString().substring(0, 12);
-        Path workdir = projectPaths.isEmpty() ? Path.of(System.getProperty("user.dir")) : Path.of(projectPaths.get(0));
+        Path workdir = projectPaths.isEmpty() ? Path.of(System.getProperty("user.dir")) : V8Identity.javaPath(projectPaths.get(0));
         if (!Files.isDirectory(workdir)) {
             workdir = Path.of(System.getProperty("user.dir"));
         }

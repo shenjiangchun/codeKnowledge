@@ -13,6 +13,7 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
+import com.huawei.hisi.v8.V8Identity;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -39,7 +40,13 @@ public class RefreshController {
         if (request.projectPath() == null || request.projectPath().isBlank()) {
             return ResponseEntity.badRequest().body(ApiResponse.error(400, "projectPath is required"));
         }
-        String normalized = KnowledgeGraphCommonUtils.normalizePath(request.projectPath());
+        String scope;
+        try {
+            scope = com.huawei.hisi.v8.V8Identity.resolveSingleScope(request.projectPath());
+        } catch (IllegalArgumentException e) {
+            return ResponseEntity.badRequest().body(ApiResponse.error(400, e.getMessage()));
+        }
+        String normalized = KnowledgeGraphCommonUtils.normalizePath(scope);
         if (checkpointRepository.findByProjectPath(normalized).isEmpty()) {
             log.warn("Refresh rejected — no checkpoint: {}", normalized);
             return ResponseEntity.status(HttpStatus.CONFLICT)
@@ -47,7 +54,7 @@ public class RefreshController {
                             + normalized));
         }
         try {
-            KnowledgeGraphTask task = kgGenerationQueue.enqueueIncremental(request.projectPath());
+            KnowledgeGraphTask task = kgGenerationQueue.enqueueIncremental(normalized);
             Map<String, Object> out = new LinkedHashMap<>();
             out.put("queued", true);
             out.put("task", task);

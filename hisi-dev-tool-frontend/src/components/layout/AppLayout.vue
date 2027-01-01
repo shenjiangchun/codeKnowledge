@@ -7,9 +7,14 @@ import { useAuthStore } from '@/stores/auth'
 import { useTeamStore } from '@/stores/team'
 import { useShell } from '@/composables/useShell'
 import { useSelectEscape } from '@/composables/useSelectEscape'
+import { loadIdentity } from '@/utils/identityCatalog'
 
 const authStore = useAuthStore()
-onMounted(() => authStore.init())
+onMounted(() => {
+  authStore.init()
+  // v8：提前拉一次身份目录（物理路径 → repoId、团队多仓库清单），失败时各页按路径透传
+  void loadIdentity()
+})
 // 「登录后拉团队项目清单」的监听在 stores/team 里，布局根先把这个 store 建好：
 // 不管落在哪个页面、侧栏是展开还是折叠成图标轨，登录态一出现清单就会去拉（P18）
 useTeamStore()

@@ -6,6 +6,7 @@ import com.huawei.hisi.ram.nodes.ImplementLlmClient;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.annotation.Primary;
 import org.springframework.stereotype.Component;
+import com.huawei.hisi.v8.V8Identity;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -57,7 +58,7 @@ public class PiImplementLlmClient extends ClaudeImplementLlmClient implements Im
     static Path workdir(Map<String, Object> impactOutput) {
         Object paths = impactOutput == null ? null : impactOutput.get("project_paths");
         if (paths instanceof List<?> list && !list.isEmpty() && list.get(0) instanceof String first) {
-            Path path = Path.of(first);
+            Path path = V8Identity.javaPath(first);
             if (Files.isDirectory(path)) {
                 return path;
             }

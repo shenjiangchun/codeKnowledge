@@ -12,6 +12,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Service;
+import com.huawei.hisi.v8.V8Identity;
 
 import java.util.List;
 import java.util.Objects;
@@ -83,6 +84,12 @@ public class FailureLocatorService {
      */
     public String startDiagnose(DiagnoseRequest request) {
         Objects.requireNonNull(request, "request");
+        String scope = com.huawei.hisi.v8.V8Identity.resolveSingleScope(request.projectPath());
+        if (!scope.equals(request.projectPath())) {
+            request = new DiagnoseRequest(request.traceId(), scope, request.sessionId(),
+                    request.forceRefresh(), request.userNote());
+        }
+        final DiagnoseRequest normalizedRequest = request;
         if (Boolean.TRUE.equals(request.forceRefresh())) {
             dedupCache.invalidate(request.traceId(), request.projectPath());
         } else {
@@ -105,7 +112,7 @@ public class FailureLocatorService {
             return registered;
         }
 
-        executor.execute(() -> runPipeline(reportId, request));
+        executor.execute(() -> runPipeline(reportId, normalizedRequest));
         return reportId;
     }
 

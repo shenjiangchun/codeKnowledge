@@ -72,12 +72,18 @@ public class ProjectRegistryController {
                 ctx != null ? ctx.username() : null,
                 null, null, visibility);
         projectRepository.insert(project);
+        // v8：创建时即补齐仓库行（含 repo_id），不等下次启动回填
+        if (req.canonicalRoot() != null && !req.canonicalRoot().isBlank()) {
+            teamProjectRepositoryService.ensureRepositoryRow(project.id(), project.name(), req.canonicalRoot(),
+                    req.codehubUrl(), project.gitBranchDefault(), true);
+        }
         // 创建者自动成为项目负责人（v7.0 体验补全）：否则私有项目连创建者自己都看不到、也建不了单，
         // 还得再手动把自己任命一遍
         if (ctx != null && ctx.username() != null) {
             userRepository.findByUsername(ctx.username()).ifPresent(u ->
                     projectRepository.upsertMember(project.id(), u.id(), ProjectRepository.ROLE_LEAD));
         }
+        teamProjectRepositoryService.refreshIdentityRegistry();
         log.info("[TeamProject] 项目已创建 id={} name={} by={} visibility={}",
                 project.id(), project.name(), project.createdBy(), visibility);
         return ApiResponse.success(projectRepository.findById(project.id()).orElse(project));
@@ -171,10 +177,15 @@ public class ProjectRegistryController {
             return ApiResponse.<Project>builder().code(409)
                     .message("这个团队有多个代码仓库：仓库字段请用仓库管理接口（GET/POST /api/team/projects/" + id + "/repositories）修改").build();
         }
+        String nextBranch = req.gitBranchDefault() == null || req.gitBranchDefault().isBlank()
+                ? "master" : req.gitBranchDefault().trim();
         projectRepository.update(id, req.name().trim(), req.codehubUrl(), req.canonicalRoot(),
-                req.gitBranchDefault() == null || req.gitBranchDefault().isBlank()
-                        ? "master" : req.gitBranchDefault().trim(),
-                visibility);
+                nextBranch, visibility);
+        if (repoFieldChanged) {
+            teamProjectRepositoryService.applyLegacyRootChange(id, req.name().trim(), req.canonicalRoot(),
+                    req.codehubUrl(), nextBranch);
+        }
+        teamProjectRepositoryService.refreshIdentityRegistry();
         log.info("[TeamProject] 项目已更新 id={}", id);
         return ApiResponse.success(projectRepository.findById(id).orElse(null));
     }
@@ -188,6 +199,7 @@ public class ProjectRegistryController {
             return ApiResponse.<Void>builder().code(403).message("仅管理员或该项目负责人可删除项目").build();
         }
         projectRepository.delete(id);
+        teamProjectRepositoryService.refreshIdentityRegistry();
         log.info("[TeamProject] 项目已删除 id={}", id);
         return ApiResponse.success(null);
     }

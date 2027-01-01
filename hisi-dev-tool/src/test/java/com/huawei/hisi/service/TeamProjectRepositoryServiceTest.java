@@ -53,7 +53,7 @@ class TeamProjectRepositoryServiceTest {
                     repository_key TEXT NOT NULL, repository_name TEXT NOT NULL, codehub_url TEXT,
                     canonical_root TEXT NOT NULL, git_branch_default TEXT NOT NULL DEFAULT 'master',
                     is_primary INTEGER NOT NULL DEFAULT 0 CHECK (is_primary IN (0, 1)),
-                    source_group_app_id TEXT,
+                    source_group_app_id TEXT, repo_id TEXT,
                     created_at INTEGER NOT NULL DEFAULT (strftime('%s','now')),
                     updated_at INTEGER NOT NULL DEFAULT (strftime('%s','now')),
                     UNIQUE (project_id, repository_key),

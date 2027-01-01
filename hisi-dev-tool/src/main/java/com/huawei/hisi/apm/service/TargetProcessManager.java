@@ -5,6 +5,7 @@ import com.huawei.hisi.apm.model.TargetProcessInfo;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
+import com.huawei.hisi.v8.V8Identity;
 
 import jakarta.annotation.PreDestroy;
 import java.io.BufferedReader;
@@ -183,7 +184,7 @@ public class TargetProcessManager {
 
         // 4. Configure process builder
         ProcessBuilder pb = new ProcessBuilder(command);
-        pb.directory(new File(projectPath));
+        pb.directory(V8Identity.file(projectPath));
         pb.redirectErrorStream(true);
 
         Map<String, String> env = pb.environment();
@@ -395,7 +396,7 @@ public class TargetProcessManager {
         int resolvedPort = targetPort > 0 ? targetPort : allocatePort();
 
         ProcessBuilder pb = new ProcessBuilder(command);
-        pb.directory(new File(projectPath));
+        pb.directory(V8Identity.file(projectPath));
         pb.redirectErrorStream(true);
         Map<String, String> env = pb.environment();
         env.put("SERVER_PORT", String.valueOf(resolvedPort));
@@ -470,7 +471,7 @@ public class TargetProcessManager {
 
     private List<String> buildCommand(String projectPath) {
         boolean isWindows = System.getProperty("os.name").toLowerCase().contains("win");
-        File projectDir = new File(projectPath);
+        File projectDir = V8Identity.file(projectPath);
 
         // Maven
         if (new File(projectDir, "pom.xml").exists()) {

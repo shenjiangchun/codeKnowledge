@@ -897,6 +897,9 @@ public class SQLiteSchemaInitializer {
             """);
         log.info("[SQLite] Created vertical_domain_name table");
 
+        // v8：身份模型增量 schema（project_key / repo_id / path_id_mapping / v8_meta / 路径键表新列，幂等）
+        com.huawei.hisi.v8.V8Schema.ensureSchema(jdbcTemplate);
+
         log.info("[SQLite] Schema initialization complete - 18 tables ensured");
     }
 

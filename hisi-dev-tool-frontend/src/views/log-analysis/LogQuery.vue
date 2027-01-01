@@ -30,7 +30,7 @@
             识别到 <b>{{ parsedPreview.errorType }}</b><span v-if="parsedPreview.location"> · 位置 {{ parsedPreview.location }}</span>
           </div>
           <p class="form-hint">
-            <template v-if="analyzeProjectPath">会带着当前选中的代码仓库一起分析：{{ analyzeProjectPath }}</template>
+            <template v-if="analyzeProjectPaths.length">会带着当前选中的代码仓库一起分析：{{ analyzeProjectPaths.join('、') }}</template>
             <template v-else>
               没有带代码仓库：分析只用堆栈本身。
               <el-link type="primary" :underline="false" @click="openProjectPicker">先选一个代码仓库</el-link>
@@ -775,11 +775,8 @@ const openProjectPicker = () => { projectOpen.value = true }
 const appStore = useAppStore()
 /** 报告列表的空状态按身份区分（P37）：日志分析由管理员发起 */
 const reportsEmptyText = computed(() => analysisEmptyText('log', authStore.isAdmin))
-/** 粘贴堆栈分析带上的项目路径：只选了一个仓库时才带（多个仓库时后端不知道该看哪个） */
-const analyzeProjectPath = computed(() => {
-  const paths = appStore.getSelectedProjectPaths()
-  return paths.length === 1 ? paths[0] : undefined
-})
+/** 粘贴堆栈分析带上的项目范围（v8：多仓库项目把选中的全部仓库一起带上，后端统一解析 token） */
+const analyzeProjectPaths = computed(() => appStore.getSelectedScopeKeys())
 
 const loading = ref(false)
 const logs = ref<LogEntry[]>([])
@@ -1657,7 +1654,7 @@ const handlePasteAnalyze = async () => {
       stackTrace: pasteStack.value,
       errorType: parsed.errorType || undefined,
       traceId: parsed.traceId || undefined,
-      projectPath: analyzeProjectPath.value,
+      projectPaths: analyzeProjectPaths.value.length ? analyzeProjectPaths.value : undefined,
     })
     ElMessage.success('已提交分析，正在生成报告…')
     pasteStack.value = ''

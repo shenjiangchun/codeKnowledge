@@ -194,7 +194,11 @@ export function getRamHealth(): Promise<RamHealthResponse> {
 // ──────────────── Project Status Analysis ────────────────
 
 export interface StartStatusAnalysisPayload {
-  projectPath: string
+  projectPath?: string
+  /** v8：多仓库项目现状分析范围（repoId / projectId / 物理路径 token） */
+  projectPaths?: string[]
+  projectId?: string
+  repoIds?: string[]
   mode?: 'quick' | 'guided'
   question?: string  // User's question for customized analysis
 }

@@ -13,6 +13,7 @@ import com.huawei.hisi.workflow.DagNode;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Component;
+import com.huawei.hisi.v8.V8Identity;
 
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -142,7 +143,7 @@ public class ProjectOverviewNode implements DagNode {
     ProjectFactsScanner.Freshness refresh(String projectPath, ProjectOverviewContext ctx) {
         ProjectFactsScanner.ProjectFacts facts;
         try {
-            facts = ProjectFactsScanner.scan(Path.of(projectPath));
+            facts = ProjectFactsScanner.scan(V8Identity.javaPath(projectPath));
         } catch (RuntimeException e) {
             log.warn("[RAM][ProjectOverviewNode] 源码扫描失败，跳过确定性扫描: {}", e.getMessage());
             facts = ProjectFactsScanner.EMPTY;

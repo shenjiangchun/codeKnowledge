@@ -7,6 +7,7 @@ import com.huawei.hisi.repository.AppLogConfigRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.web.bind.annotation.*;
+import com.huawei.hisi.v8.V8Identity;
 
 import java.util.List;
 
@@ -72,6 +73,13 @@ public class AppLogConfigController {
         if (config.getProjectPath() == null || config.getProjectPath().isBlank()) {
             return ApiResponse.error(400, "projectPath 不能为空");
         }
+        // v8：projectPath 历史上允许逗号分隔多项目（一个配置映射多个仓库）；token 统一解析为作用域键
+        java.util.List<String> scopes = com.huawei.hisi.v8.V8Identity.resolveTokens(
+                java.util.Arrays.asList(config.getProjectPath().split(",")));
+        if (scopes.isEmpty()) {
+            return ApiResponse.error(400, "projectPath 不能为空");
+        }
+        config.setProjectPath(String.join(",", scopes));
         if (config.getDslQuery() == null || config.getDslQuery().isBlank()) {
             return ApiResponse.error(400, "dslQuery 不能为空");
         }

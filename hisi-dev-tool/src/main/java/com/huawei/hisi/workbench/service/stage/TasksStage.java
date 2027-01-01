@@ -6,6 +6,7 @@ import com.huawei.hisi.workbench.service.exec.CommandRunner;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
+import com.huawei.hisi.v8.V8Identity;
 
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -58,7 +59,7 @@ public class TasksStage implements StageHandler {
                 {"tasks":[{"title":"这一步做什么","file":"相对项目根的完整路径","anchor":"涉及的类或方法","verify":"引用 Spec 里的用例名"}]}
                 """;
         // 项目跑不起测试用例的缺口（没有测试依赖、surefire 太旧）：任务清单必须先把它补上
-        String gaps = CommandRunner.testSetupGaps(Path.of(ctx.item().getProjectPath()));
+        String gaps = CommandRunner.testSetupGaps(V8Identity.javaPath(ctx.item().getProjectPath()));
         StringBuilder user = new StringBuilder();
         user.append("待办：").append(ctx.item().getTitle()).append('\n');
         if (ctx.item().getLocation() != null) {
@@ -83,7 +84,7 @@ public class TasksStage implements StageHandler {
             user.append("HTTP 接口清单: ").append(spec.get("httpMappings")).append('\n');
         }
         user.append("\n项目现状的缺口").append(gaps.isEmpty() ? "：无" : "（第一个任务必须补齐）：\n" + gaps).append('\n');
-        String projectNote = CommandRunner.springContextNote(Path.of(ctx.item().getProjectPath()));
+        String projectNote = CommandRunner.springContextNote(V8Identity.javaPath(ctx.item().getProjectPath()));
         if (!projectNote.isEmpty()) {
             user.append("\n项目现状（测试类任务必须遵守）：\n").append(projectNote);
         }

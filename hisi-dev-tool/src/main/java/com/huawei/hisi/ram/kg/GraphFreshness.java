@@ -14,6 +14,7 @@ import org.eclipse.jgit.revwalk.RevWalk;
 import org.eclipse.jgit.storage.file.FileRepositoryBuilder;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Component;
+import com.huawei.hisi.v8.V8Identity;
 
 import java.io.File;
 import java.io.IOException;
@@ -80,7 +81,7 @@ public class GraphFreshness {
         if (projectPath == null || projectPath.isBlank()) {
             return unknownHead();
         }
-        Path root = Path.of(projectPath);
+        Path root = V8Identity.javaPath(projectPath);
         if (!Files.isDirectory(root)) {
             return unknownHead();
         }

@@ -9,6 +9,7 @@ import com.huawei.hisi.workbench.service.stage.DevelopStage;
 import com.huawei.hisi.workbench.service.stage.E2eStage;
 import com.huawei.hisi.workbench.service.stage.TestsStage;
 import lombok.extern.slf4j.Slf4j;
+import com.huawei.hisi.v8.V8Identity;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -158,7 +159,7 @@ public class TooledPiChainExecutor implements ChainExecutor {
             return Path.of(saved);
         }
         String codeRoot = ctx.codeRoot();
-        return isBlank(codeRoot) || !Files.isDirectory(Path.of(codeRoot)) ? null : Path.of(codeRoot);
+        return isBlank(codeRoot) || !Files.isDirectory(V8Identity.javaPath(codeRoot)) ? null : V8Identity.javaPath(codeRoot);
     }
 
     // ──────────────────────────── 开发 ────────────────────────────
@@ -711,11 +712,11 @@ public class TooledPiChainExecutor implements ChainExecutor {
             state.remove("worktree");
         }
         String codeRoot = ctx.codeRoot();
-        if (isBlank(codeRoot) || !Files.isDirectory(Path.of(codeRoot))) {
+        if (isBlank(codeRoot) || !Files.isDirectory(V8Identity.javaPath(codeRoot))) {
             throw new IllegalStateException("项目没有登记可用的代码目录，带工具的执行器无从下手。"
                     + "请在团队项目设置里登记代码目录（本机上的 git 仓库路径）后重新派发。");
         }
-        Path repo = Path.of(codeRoot).toAbsolutePath().normalize();
+        Path repo = V8Identity.javaPath(codeRoot).toAbsolutePath().normalize();
         String base = gitQuiet(repo, "rev-parse", "--abbrev-ref", "HEAD").trim();
         if (base.isEmpty() || "HEAD".equals(base)) {
             throw new IllegalStateException("项目代码目录不是 git 仓库或 HEAD 游离，无法创建修复分支：" + repo);

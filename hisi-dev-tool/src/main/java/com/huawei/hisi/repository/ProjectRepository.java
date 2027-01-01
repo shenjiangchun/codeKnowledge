@@ -43,12 +43,48 @@ public class ProjectRepository {
                     rs.getString("role"), rs.getString("status"), rs.getLong("created_at"));
 
     public void insert(Project project) {
+        if (hasColumn("sys_project", "project_key")) {
+            String key = uniqueProjectKey(project.name(), project.id());
+            jdbc.update("""
+                    INSERT INTO sys_project (id, name, codehub_url, canonical_root, git_branch_default, created_by, visibility, project_key)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    project.id(), project.name(), project.codehubUrl(), project.canonicalRoot(),
+                    project.gitBranchDefault(), project.createdBy(), project.visibility(), key);
+            return;
+        }
         jdbc.update("""
                 INSERT INTO sys_project (id, name, codehub_url, canonical_root, git_branch_default, created_by, visibility)
                 VALUES (?, ?, ?, ?, ?, ?, ?)
                 """,
                 project.id(), project.name(), project.codehubUrl(), project.canonicalRoot(),
                 project.gitBranchDefault(), project.createdBy(), project.visibility());
+    }
+
+    /** v8：项目稳定键（slug），同名项目自动加数字后缀。 */
+    private String uniqueProjectKey(String name, String id) {
+        String base = com.huawei.hisi.v8.V8Identity.slugify(name == null || name.isBlank() ? id : name);
+        String key = base;
+        int n = 1;
+        while (true) {
+            Integer cnt = jdbc.queryForObject(
+                    "SELECT COUNT(*) FROM sys_project WHERE project_key = ? AND id <> ?", Integer.class, key, id);
+            if (cnt == null || cnt == 0) {
+                return key;
+            }
+            n++;
+            key = base + "-" + n;
+        }
+    }
+
+    public boolean hasColumn(String table, String column) {
+        try {
+            Integer count = jdbc.queryForObject(
+                    "SELECT count(*) FROM pragma_table_info(?) WHERE name = ?", Integer.class, table, column);
+            return count != null && count > 0;
+        } catch (Exception e) {
+            return false;
+        }
     }
 
     public Optional<Project> findById(String id) {

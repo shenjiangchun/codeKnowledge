@@ -22,6 +22,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
+import com.huawei.hisi.v8.V8Identity;
 
 import java.io.File;
 import java.io.IOException;
@@ -142,7 +143,7 @@ public class E2eStage implements StageHandler {
             // 这时不能降级成「只验构建」：降级等于放宽验收，2026-12-19 真机一条修复流删掉 Spring Boot 启动类后
             // 只验了构建就判了完成，Spec 里的 api 用例一条没执行。与 Spec 阶段同一个基线口径（待办的项目目录）
             String baseline = ctx.item().getProjectPath();
-            if (baseline != null && !baseline.isBlank() && CommandRunner.hasSpringBootApplication(Path.of(baseline))) {
+            if (baseline != null && !baseline.isBlank() && CommandRunner.hasSpringBootApplication(V8Identity.javaPath(baseline))) {
                 steps.add("启动类：修复分支里找不到 @SpringBootApplication，修复前（" + baseline + "）有");
                 output.put("steps", steps);
                 output.put("passed", false);
@@ -354,7 +355,7 @@ public class E2eStage implements StageHandler {
                                      List<Map<String, Object>> apiResults, List<String> steps) {
         String baseline = ctx.item().getProjectPath();
         String baseBranch = ctx.run().getBaseBranch();
-        if (isBlank(baseline) || isBlank(baseBranch) || !Files.isDirectory(Path.of(baseline))) {
+        if (isBlank(baseline) || isBlank(baseBranch) || !Files.isDirectory(V8Identity.javaPath(baseline))) {
             return 0;
         }
         List<Integer> failing = new ArrayList<>();
@@ -448,7 +449,7 @@ public class E2eStage implements StageHandler {
         }
         String baseBranch = ctx.run().getBaseBranch();
         String baseline = ctx.item().getProjectPath();
-        Path baselineDir = isBlank(baseline) ? null : Path.of(baseline);
+        Path baselineDir = isBlank(baseline) ? null : V8Identity.javaPath(baseline);
         if (baselineDir == null || isBlank(baseBranch) || !Files.isDirectory(baselineDir)) {
             steps.add("常规启动检查：修复后按常规方式起不来（" + firstLine(fixFailure) + "），但没有基线可比，不下结论");
             ctx.log(steps.get(steps.size() - 1));

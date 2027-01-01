@@ -24,7 +24,7 @@ const LOG_FLOW_BASE = '/v2/log'
  * 提交分析时可以带上的项目路径（后端 LogAnalyzeRequest.projectPath，v7 试用 P39 / F07）：
  * 粘贴堆栈时把当前选中的代码仓库一起传过去，图谱取证才知道去哪个项目里找代码。
  */
-export type LogAnalyzeWithProject = LogAnalyzeRequest & { projectPath?: string }
+export type LogAnalyzeWithProject = LogAnalyzeRequest
 
 export const logAnalysisApi = {
   // 查询日志

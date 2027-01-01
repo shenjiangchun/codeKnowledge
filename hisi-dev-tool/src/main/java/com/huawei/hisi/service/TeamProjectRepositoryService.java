@@ -9,6 +9,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
+import com.huawei.hisi.v8.V8Identity;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -45,10 +46,10 @@ public class TeamProjectRepositoryService {
         this.transactions = new TransactionTemplate(txManager);
     }
 
-    /** 一条团队-仓库关系。 */
+    /** 一条团队-仓库关系。repoId 为 v8 稳定仓库标识（迁移脚本写入或自生成）。 */
     public record Binding(String projectId, String repositoryKey, String repositoryName, String codehubUrl,
                           String canonicalRoot, String gitBranchDefault, boolean primary,
-                          String sourceGroupAppId, Long createdAt, Long updatedAt) {
+                          String sourceGroupAppId, Long createdAt, Long updatedAt, String repoId) {
     }
 
     public record SyncOutcome(String projectId, String appId, int added, int updated, int removed, int unchanged,
@@ -81,13 +82,14 @@ public class TeamProjectRepositoryService {
     public List<Binding> listRepositories(String projectId) {
         List<Binding> rows = jdbc.query("""
                         SELECT project_id, repository_key, repository_name, codehub_url, canonical_root,
-                               git_branch_default, is_primary, source_group_app_id, created_at, updated_at
+                               git_branch_default, is_primary, source_group_app_id, created_at, updated_at, repo_id
                         FROM sys_project_repository WHERE project_id = ? ORDER BY is_primary DESC, id
                         """,
                 (rs, n) -> new Binding(rs.getString("project_id"), rs.getString("repository_key"),
                         rs.getString("repository_name"), rs.getString("codehub_url"), rs.getString("canonical_root"),
                         rs.getString("git_branch_default"), rs.getInt("is_primary") != 0,
-                        rs.getString("source_group_app_id"), rs.getLong("created_at"), rs.getLong("updated_at")),
+                        rs.getString("source_group_app_id"), rs.getLong("created_at"), rs.getLong("updated_at"),
+                        rs.getString("repo_id")),
                 projectId);
         if (!rows.isEmpty()) {
             return rows;
@@ -97,7 +99,8 @@ public class TeamProjectRepositoryService {
                 .map(p -> {
                     String root = normalizeRoot(p.canonicalRoot());
                     return List.of(new Binding(projectId, repositoryKeyOf(root), p.name(), p.codehubUrl(), root,
-                            p.gitBranchDefault() == null ? "master" : p.gitBranchDefault(), true, null, null, null));
+                            p.gitBranchDefault() == null ? "master" : p.gitBranchDefault(), true, null, null, null,
+                            com.huawei.hisi.v8.V8Identity.deterministicRepoIdForPath(root)));
                 })
                 .orElseGet(List::of);
     }
@@ -124,6 +127,7 @@ public class TeamProjectRepositoryService {
             return error("不是 Git 仓库（没有 .git）：" + root);
         }
         String key = repositoryKeyOf(root);
+        String repoId = com.huawei.hisi.v8.V8Identity.deterministicRepoIdForPath(root);
         String repoName = name == null || name.isBlank() ? Path.of(root).getFileName().toString() : name;
         String result = transactions.execute(status -> {
             if (primary) {
@@ -131,17 +135,18 @@ public class TeamProjectRepositoryService {
             }
             int updated = jdbc.update("""
                     UPDATE sys_project_repository SET repository_name = ?, codehub_url = ?,
-                           git_branch_default = ?, updated_at = strftime('%s','now')
+                           git_branch_default = ?, repo_id = COALESCE(NULLIF(repo_id, ''), ?),
+                           updated_at = strftime('%s','now')
                     WHERE project_id = ? AND repository_key = ?
-                    """, repoName, codehubUrl, branch == null ? "master" : branch, projectId, key);
+                    """, repoName, codehubUrl, branch == null ? "master" : branch, repoId, projectId, key);
             if (updated == 0) {
                 jdbc.update("""
                         INSERT INTO sys_project_repository
                             (project_id, repository_key, repository_name, codehub_url, canonical_root,
-                             git_branch_default, is_primary)
-                        VALUES (?, ?, ?, ?, ?, ?, ?)
+                             git_branch_default, is_primary, repo_id)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                         """, projectId, key, repoName, codehubUrl, root, branch == null ? "master" : branch,
-                        primary ? 1 : 0);
+                        primary ? 1 : 0, repoId);
             } else if (primary) {
                 jdbc.update("UPDATE sys_project_repository SET is_primary = 1 WHERE project_id = ? AND repository_key = ?",
                         projectId, key);
@@ -151,8 +156,81 @@ public class TeamProjectRepositoryService {
         if (primary) {
             syncLegacyFields(projectId, root, codehubUrl, branch == null ? "master" : branch);
         }
-        log.info("[TeamRepo] 关联仓库 project={} root={} primary={}", projectId, root, primary);
-        return Map.of("success", true, "repositoryKey", key);
+        syncIdentityRegistry();
+        log.info("[TeamRepo] 关联仓库 project={} root={} primary={} repoId={}", projectId, root, primary, repoId);
+        return Map.of("success", true, "repositoryKey", key, "repoId", repoId);
+    }
+
+    /**
+     * v8：不需要目录校验的仓库行补齐（项目创建/旧单仓字段修改时调用）：已存在同 key 跳过。
+     * 返回生成的 repoId；路径为空返回 null。
+     */
+    public String ensureRepositoryRow(String projectId, String name, String rootRaw, String codehubUrl,
+                                      String branch, boolean primary) {
+        if (rootRaw == null || rootRaw.isBlank()) {
+            return null;
+        }
+        String root = normalizeRoot(rootRaw);
+        if (root.isBlank()) {
+            return null;
+        }
+        String key = repositoryKeyOf(root);
+        String repoId = com.huawei.hisi.v8.V8Identity.deterministicRepoIdForPath(root);
+        String repoName = name == null || name.isBlank() ? root : name;
+        if (primary) {
+            jdbc.update("UPDATE sys_project_repository SET is_primary = 0 WHERE project_id = ?", projectId);
+        }
+        int updated = jdbc.update("""
+                UPDATE sys_project_repository SET repository_name = ?, codehub_url = ?,
+                       git_branch_default = ?, repo_id = COALESCE(NULLIF(repo_id, ''), ?),
+                       updated_at = strftime('%s','now')
+                WHERE project_id = ? AND repository_key = ?
+                """, repoName, codehubUrl, branch == null ? "master" : branch, repoId, projectId, key);
+        if (updated == 0) {
+            jdbc.update("""
+                    INSERT INTO sys_project_repository
+                        (project_id, repository_key, repository_name, codehub_url, canonical_root,
+                         git_branch_default, is_primary, repo_id)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    """, projectId, key, repoName, codehubUrl, root, branch == null ? "master" : branch,
+                    primary ? 1 : 0, repoId);
+        } else if (primary) {
+            jdbc.update("UPDATE sys_project_repository SET is_primary = 1 WHERE project_id = ? AND repository_key = ?",
+                    projectId, key);
+        }
+        syncIdentityRegistry();
+        return repoId;
+    }
+
+    /**
+     * 旧单仓字段（PUT /api/team/projects/{id} 的 canonicalRoot）变化后同步仓库行：
+     * 无仓库行 → 补一行；仅一行 → 替换为该路径；多仓项目的字段变更已由控制器 409 拦截。
+     */
+    public void applyLegacyRootChange(String projectId, String name, String rootRaw, String codehubUrl, String branch) {
+        Integer count = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM sys_project_repository WHERE project_id = ?", Integer.class, projectId);
+        if (count == null || count == 0) {
+            ensureRepositoryRow(projectId, name, rootRaw, codehubUrl, branch, true);
+            return;
+        }
+        if (count == 1) {
+            jdbc.update("DELETE FROM sys_project_repository WHERE project_id = ?", projectId);
+            ensureRepositoryRow(projectId, name, rootRaw, codehubUrl, branch, true);
+        }
+    }
+
+    /** 项目删除/改名等操作后刷新 v8 身份注册表。 */
+    public void refreshIdentityRegistry() {
+        syncIdentityRegistry();
+    }
+
+    private void syncIdentityRegistry() {
+        try {
+            com.huawei.hisi.v8.V8Identity.ensureIdentityRows(jdbc);
+            com.huawei.hisi.v8.V8Identity.loadFrom(jdbc, "teamRepo");
+        } catch (Exception e) {
+            log.debug("[TeamRepo] v8 身份注册表刷新跳过: {}", e.getMessage());
+        }
     }
 
     /** 解除关联（不删本地仓库）。主仓必须先另设或明确允许无主仓。 */
@@ -168,6 +246,7 @@ public class TeamProjectRepositoryService {
         transactions.executeWithoutResult(status ->
                 jdbc.update("DELETE FROM sys_project_repository WHERE project_id = ? AND repository_key = ?",
                         projectId, repositoryKey));
+        syncIdentityRegistry();
         log.info("[TeamRepo] 解除关联 project={} root={}", projectId, target.canonicalRoot());
         return Map.of("success", true);
     }
@@ -185,6 +264,7 @@ public class TeamProjectRepositoryService {
                     projectId, repositoryKey);
             syncLegacyFields(projectId, target.canonicalRoot(), target.codehubUrl(), target.gitBranchDefault());
         });
+        syncIdentityRegistry();
         return Map.of("success", true);
     }
 
@@ -238,12 +318,13 @@ public class TeamProjectRepositoryService {
                         c++;
                     }
                 } else {
+                    String newRepoId = com.huawei.hisi.v8.V8Identity.deterministicRepoIdForPath(e.getValue());
                     jdbc.update("""
                             INSERT INTO sys_project_repository
                                 (project_id, repository_key, repository_name, codehub_url, canonical_root,
-                                 git_branch_default, is_primary, source_group_app_id)
-                            VALUES (?, ?, ?, ?, ?, ?, 0, ?)
-                            """, projectId, e.getKey(), name, url, e.getValue(), branch, appId);
+                                 git_branch_default, is_primary, source_group_app_id, repo_id)
+                            VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)
+                            """, projectId, e.getKey(), name, url, e.getValue(), branch, appId, newRepoId);
                     a++;
                 }
             }
@@ -265,6 +346,7 @@ public class TeamProjectRepositoryService {
         }
         log.info("[TeamRepo] 聚合同步 project={} appId={} added={} updated={} removed={} unchanged={} warnings={}",
                 projectId, appId, added, updated, removed, unchanged, warnings.size());
+        syncIdentityRegistry();
         return new SyncOutcome(projectId, appId, added, updated, removed, unchanged, warnings);
     }
 

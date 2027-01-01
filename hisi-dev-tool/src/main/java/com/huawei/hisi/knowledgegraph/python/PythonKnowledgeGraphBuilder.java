@@ -17,6 +17,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
+import com.huawei.hisi.v8.V8Identity;
 
 import com.huawei.hisi.knowledgegraph.model.ClassExtends;
 import com.huawei.hisi.knowledgegraph.model.MethodOverride;
@@ -363,7 +364,7 @@ public class PythonKnowledgeGraphBuilder {
         List<MethodNode> allNodes = new ArrayList<>();
         List<PyModule> allModules = new ArrayList<>();
 
-        Path projectDir = Paths.get(projectPath);
+        Path projectDir = V8Identity.javaPath(projectPath);
         log.info("[Python KG] Project directory exists? {}", Files.exists(projectDir));
         if (Files.exists(projectDir)) {
             log.info("[Python KG] Project directory is directory? {}", Files.isDirectory(projectDir));
@@ -522,16 +523,19 @@ public class PythonKnowledgeGraphBuilder {
         // Normalize paths for consistent storage in Neo4j (forward slashes)
         String normalizedFilePath = PathUtils.normalize(filePath);
         String normalizedProjectPath = PathUtils.normalize(projectPath);
+        String physicalFilePath = PathUtils.normalize(V8Identity.physicalOfStored(filePath));
+        String fsProjectPath = PathUtils.normalize(V8Identity.fsPath(projectPath));
+        String storedFilePath = V8Identity.storedFilePath(projectPath, physicalFilePath);
 
-        String source = Files.readString(Path.of(filePath), StandardCharsets.UTF_8);
+        String source = Files.readString(Path.of(physicalFilePath), StandardCharsets.UTF_8);
         source = normalizeFstringsForParser(source);
         source = joinImplicitLineContinuations(source);
-        String relativePath = KnowledgeGraphCommonUtils.relativeFilePath(normalizedProjectPath, normalizedFilePath);
+        String relativePath = KnowledgeGraphCommonUtils.relativeFilePath(fsProjectPath, physicalFilePath);
         String modulePath = toModulePath(relativePath);
 
         Python3Lexer lexer = new Python3Lexer(CharStreams.fromString(source));
         Python3Parser parser = new Python3Parser(new CommonTokenStream(lexer));
-        PyModule module = new PythonAstVisitor().visit(parser.file_input(), filePath, modulePath);
+        PyModule module = new PythonAstVisitor().visit(parser.file_input(), storedFilePath, modulePath);
 
         List<MethodNode> nodes = new ArrayList<>();
 
@@ -543,13 +547,13 @@ public class PythonKnowledgeGraphBuilder {
                     .className(modulePath)
                     .methodName(func.getName())
                     .signature(signature)
-                    .filePath(normalizedFilePath)
+                    .filePath(storedFilePath)
                     .startLine(func.getLineStart())
                     .endLine(func.getLineEnd())
                     .language(LANGUAGE)
                     .projectPath(normalizedProjectPath)
-                    .complexity(calculateComplexity(filePath, func.getLineStart(), func.getLineEnd()))
-                    .methodBody(extractMethodBody(filePath, func.getLineStart(), func.getLineEnd()))
+                    .complexity(calculateComplexity(physicalFilePath, func.getLineStart(), func.getLineEnd()))
+                    .methodBody(extractMethodBody(physicalFilePath, func.getLineStart(), func.getLineEnd()))
                     .build());
         }
 
@@ -563,13 +567,13 @@ public class PythonKnowledgeGraphBuilder {
                         .className(pyClass.getName())
                         .methodName(method.getName())
                         .signature(signature)
-                        .filePath(normalizedFilePath)
+                        .filePath(storedFilePath)
                         .startLine(method.getLineStart())
                         .endLine(method.getLineEnd())
                         .language(LANGUAGE)
                         .projectPath(normalizedProjectPath)
-                        .complexity(calculateComplexity(filePath, method.getLineStart(), method.getLineEnd()))
-                        .methodBody(extractMethodBody(filePath, method.getLineStart(), method.getLineEnd()))
+                        .complexity(calculateComplexity(physicalFilePath, method.getLineStart(), method.getLineEnd()))
+                        .methodBody(extractMethodBody(physicalFilePath, method.getLineStart(), method.getLineEnd()))
                         .build());
             }
         }
@@ -585,7 +589,7 @@ public class PythonKnowledgeGraphBuilder {
                     .className(modulePath)
                     .methodName("__main__")
                     .signature(mainSignature)
-                    .filePath(normalizedFilePath)
+                    .filePath(storedFilePath)
                     .startLine(0)
                     .endLine(0)
                     .language(LANGUAGE)
@@ -1003,7 +1007,7 @@ public class PythonKnowledgeGraphBuilder {
             return 1;
         }
         try {
-            List<String> allLines = Files.readAllLines(Path.of(filePath), StandardCharsets.UTF_8);
+            List<String> allLines = Files.readAllLines(Path.of(V8Identity.physicalOfStored(filePath)), StandardCharsets.UTF_8);
             if (startLine > allLines.size()) return 1;
             int end = Math.min(endLine, allLines.size());
             List<String> bodyLines = allLines.subList(startLine - 1, end);
@@ -1045,7 +1049,7 @@ public class PythonKnowledgeGraphBuilder {
             return "";
         }
         try {
-            List<String> allLines = Files.readAllLines(Path.of(filePath), StandardCharsets.UTF_8);
+            List<String> allLines = Files.readAllLines(Path.of(V8Identity.physicalOfStored(filePath)), StandardCharsets.UTF_8);
             if (startLine > allLines.size()) return "";
             int end = Math.min(endLine, allLines.size());
             List<String> bodyLines = allLines.subList(startLine - 1, end);
@@ -1097,7 +1101,7 @@ public class PythonKnowledgeGraphBuilder {
      */
     private String extractProjectShortName(String projectPath) {
         if (projectPath == null || projectPath.isEmpty()) return "default";
-        Path p = Paths.get(projectPath);
+        Path p = V8Identity.javaPath(projectPath);
         String name = p.getFileName() != null ? p.getFileName().toString() : "default";
         return name.replaceAll("(^hisi-|-dev-tool$|-backend$|-service$|-api$)", "");
     }

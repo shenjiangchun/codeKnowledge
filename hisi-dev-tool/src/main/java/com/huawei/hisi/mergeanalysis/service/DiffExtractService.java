@@ -18,6 +18,7 @@ import org.eclipse.jgit.storage.file.FileRepositoryBuilder;
 import org.eclipse.jgit.treewalk.CanonicalTreeParser;
 import org.eclipse.jgit.treewalk.FileTreeIterator;
 import org.springframework.stereotype.Service;
+import com.huawei.hisi.v8.V8Identity;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
@@ -38,7 +39,7 @@ public class DiffExtractService {
 
     public List<String> listBranches(String projectPath) {
         Set<String> branchNames = new LinkedHashSet<>();
-        try (Git git = Git.open(new File(projectPath))) {
+        try (Git git = Git.open(V8Identity.file(projectPath))) {
             List<Ref> localBranches = git.branchList().call();
             for (Ref ref : localBranches) {
                 branchNames.add(Repository.shortenRefName(ref.getName()));
@@ -61,7 +62,7 @@ public class DiffExtractService {
         log.info("[DiffExtract] extractDiff called: projectPath={}, sourceBranch={}, targetBranch={}",
                 projectPath, sourceBranch, targetBranch);
 
-        try (Git git = Git.open(new File(projectPath))) {
+        try (Git git = Git.open(V8Identity.file(projectPath))) {
             Repository repository = git.getRepository();
 
             ObjectId sourceId = resolveRef(repository, sourceBranch);
@@ -170,7 +171,7 @@ public class DiffExtractService {
      * 只判冲突、不出 diff。仓库不在本机、打不开、分支解析不了的时候不抛，返回「无法判定：原因」。
      */
     public DiffResult.MergeConflict detectMergeConflict(String projectPath, String sourceBranch, String targetBranch) {
-        try (Git git = Git.open(new File(projectPath))) {
+        try (Git git = Git.open(V8Identity.file(projectPath))) {
             Repository repository = git.getRepository();
             ObjectId sourceId = resolveRef(repository, sourceBranch);
             ObjectId targetId = resolveRef(repository, targetBranch);
@@ -201,7 +202,7 @@ public class DiffExtractService {
 
         OpenedRepo opened;
         try {
-            opened = openWorktreeRepository(new File(projectPath));
+            opened = openWorktreeRepository(V8Identity.file(projectPath));
         } catch (IOException e) {
             log.error("Failed to open repository {}: {}", projectPath, e.getMessage());
             throw new RuntimeException("Failed to open repository: " + e.getMessage(), e);
@@ -256,7 +257,7 @@ public class DiffExtractService {
             Status status = new Git(repository).status().call();
             untracked.addAll(status.getUntracked());
             for (String folder : status.getUntrackedFolders()) {
-                Path dir = Path.of(projectPath, folder);
+                Path dir = Path.of(V8Identity.fsPath(projectPath), folder);
                 try (Stream<Path> walk = Files.walk(dir)) {
                     walk.filter(Files::isRegularFile).forEach(file -> {
                         String rel = dir.relativize(file).toString().replace('\\', '/');
@@ -275,7 +276,7 @@ public class DiffExtractService {
                 }
                 String text;
                 try {
-                    text = Files.readString(Path.of(projectPath, path));
+                    text = Files.readString(Path.of(V8Identity.fsPath(projectPath), path));
                 } catch (IOException e) {
                     log.warn("[DiffExtract] 未跟踪文件 {} 读取失败: {}", path, e.getMessage());
                     continue;

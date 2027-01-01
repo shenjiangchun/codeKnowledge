@@ -19,6 +19,7 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
+import com.huawei.hisi.v8.V8Identity;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -71,7 +72,8 @@ public class ArchitectureDiagnosisController {
 
     private List<String> expandPaths(List<String> projectPaths) {
         RemotePathIndex idx = remotePathIndex();
-        return ProjectPathResolver.expandToFullPaths(projectPaths, idx.fullByLocal(), idx.fullPaths());
+        return com.huawei.hisi.v8.V8Identity.resolveTokens(
+                ProjectPathResolver.expandToFullPaths(projectPaths, idx.fullByLocal(), idx.fullPaths()));
     }
 
     /** 单一报告端点：四层诊断报告（健康分 + 问题清单 + 各章数据）。persist=false 为实时查询，不落快照。 */
@@ -106,9 +108,12 @@ public class ArchitectureDiagnosisController {
             return ApiResponse.error(400, "scope or projectPath required");
         }
         RemotePathIndex idx = remotePathIndex();
-        String resolvedScope = ProjectPathResolver.expandToFullPaths(
-                        List.of(rawScope), idx.fullByLocal(), idx.fullPaths())
-                .stream().findFirst().orElse("");
+        List<String> expandedScopes = com.huawei.hisi.v8.V8Identity.resolveTokens(
+                ProjectPathResolver.expandToFullPaths(List.of(rawScope), idx.fullByLocal(), idx.fullPaths()));
+        if (expandedScopes.size() > 1) {
+            return ApiResponse.error(400, "快照历史按单个仓库查询：多仓库项目请指定 repoId / projectPath");
+        }
+        String resolvedScope = expandedScopes.stream().findFirst().orElse("");
         if (resolvedScope == null || resolvedScope.isBlank()) {
             return ApiResponse.error(400, "scope or projectPath required");
         }

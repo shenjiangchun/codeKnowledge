@@ -10,6 +10,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
+import com.huawei.hisi.v8.V8Identity;
 
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
@@ -113,6 +114,8 @@ public class SemanticSearchController {
             searchPaths.add(projects.get(0));
         }
 
+        // v8：token（repoId / projectId / 物理路径）→ 当前模式作用域键
+        searchPaths = com.huawei.hisi.v8.V8Identity.resolveTokens(searchPaths);
         // 绑定范围展开：给定任一目录，展开为「自身 + 绑定对中的对侧目录」
         List<String> expandedPaths = expandBindingScope(searchPaths);
 
@@ -202,7 +205,9 @@ public class SemanticSearchController {
             return ResponseEntity.ok(allHistory);
         }
 
-        LinkedList<String> history = searchHistoryMap.getOrDefault(projectPath, new LinkedList<>());
+        List<String> historyScopes = com.huawei.hisi.v8.V8Identity.resolveTokens(List.of(projectPath));
+        String historyKey = historyScopes.isEmpty() ? projectPath : historyScopes.get(0);
+        LinkedList<String> history = searchHistoryMap.getOrDefault(historyKey, new LinkedList<>());
         return ResponseEntity.ok(history.stream().limit(limit).collect(Collectors.toList()));
     }
 

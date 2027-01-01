@@ -5,6 +5,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.stereotype.Service;
+import com.huawei.hisi.v8.V8Identity;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -73,8 +74,8 @@ public class VerticalDomainNamer {
                 return NONE;
             }
             String first = projectPaths.get(0);
-            String background = "项目目录名: " + fileNameOf(first);
-            String readme = readmeExcerpt(Path.of(first));
+            String background = "项目目录名: " + fileNameOf(V8Identity.fsPath(first));
+            String readme = readmeExcerpt(V8Identity.javaPath(first));
             if (!readme.isEmpty()) {
                 background += "\n项目说明（README 开头）: " + readme;
             }

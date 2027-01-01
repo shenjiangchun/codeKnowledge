@@ -14,7 +14,16 @@ import { onServerConfigSaved } from '@/utils/request'
  */
 
 /** 抽屉里的一个项目：服务器上的本地 git 仓库，或已经克隆下来的远端项目 */
-export interface Proj { name: string; path: string }
+export interface Proj {
+  name: string
+  path: string
+  /** v8：团队仓库身份（/api/v8/identity 带来的，旧清单或未登记目录没有） */
+  repoId?: string
+  projectId?: string
+  projectName?: string
+  repositoryName?: string
+  primary?: boolean
+}
 
 /** 扫描的三部分里，某一部分取到了 / 没取到 */
 export type Part<T> = { ok: true; value: T } | { ok: false }
@@ -45,7 +54,15 @@ export function toLocalProjects(scanned: unknown): Proj[] {
   const out: Proj[] = []
   for (const repo of scanned) {
     const r = repo as Partial<Proj> | null
-    if (r && typeof r.name === 'string' && typeof r.path === 'string') out.push({ name: r.name, path: r.path })
+    if (r && typeof r.name === 'string' && typeof r.path === 'string') {
+      const item: Proj = { name: r.name, path: r.path }
+      if (typeof r.repoId === 'string') item.repoId = r.repoId
+      if (typeof r.projectId === 'string') item.projectId = r.projectId
+      if (typeof r.projectName === 'string') item.projectName = r.projectName
+      if (typeof r.repositoryName === 'string') item.repositoryName = r.repositoryName
+      if (typeof r.primary === 'boolean') item.primary = r.primary
+      out.push(item)
+    }
   }
   return out
 }
@@ -237,7 +254,13 @@ export function createScanCache(
       const base = mergeProjects(snapshot.value.local, snapshot.value.remote)
       const byPath = new Map(base.map(p => [p.path, p]))
       for (const p of snapshot.value.known) {
-        if (!byPath.has(p.path)) byPath.set(p.path, p)
+        const existing = byPath.get(p.path)
+        if (!existing) {
+          byPath.set(p.path, p)
+        } else if (!existing.repoId && p.repoId) {
+          // 同一个物理仓库：保留扫描结果的名称，补上 v8 仓库身份（repoId / 项目 / 仓库名）
+          byPath.set(p.path, { ...existing, ...p, name: existing.name || p.name })
+        }
       }
       return [...byPath.values()].sort((a, b) => a.name.localeCompare(b.name))
     }),
@@ -260,29 +283,51 @@ export const projectScanCache = createScanCache({
   scanGitRepos: () => projectApi.scanGitRepos(),
   listRemoteProjects: () => listRemoteProjects(),
   listKnownProjects: async () => {
-    // 已建图项目（/api/projects/list = KG distinctProjectPaths）+ 团队项目登记的代码目录——两者形状不同，这里统一成 {name,path}[]
-    const out: { name: string; path: string }[] = []
+    // v8：团队项目下全部仓库（含 repoId / 项目名 / 仓库名）；旧后端无此端点时回退到已建图项目 + 团队主仓
+    const out: Proj[] = []
+    let identityOk = false
     try {
-      const known = (await projectApi.getProjects()) as unknown
-      if (Array.isArray(known)) {
-        for (const item of known) {
-          if (typeof item === 'string' && item) {
-            const name = item.replace(/[\/]+$/, '').split(/[\/]/).pop() || item
-            out.push({ name, path: item })
+      const { getIdentity } = await import('@/api/identity')
+      const info = await getIdentity()
+      identityOk = Boolean(info && Array.isArray(info.repos))
+      for (const r of info?.repos || []) {
+        if (!r.canonicalRoot) continue
+        const path = r.canonicalRoot.replace(/\\/g, '/')
+        const name = r.repositoryName || path.replace(/[\/]+$/, '').split(/[\/]/).pop() || path
+        out.push({
+          name,
+          path,
+          repoId: r.repoId,
+          projectId: r.projectId,
+          projectName: r.projectName,
+          repositoryName: r.repositoryName,
+          primary: r.primary,
+        })
+      }
+    } catch { /* 身份目录拿不到时走旧逻辑 */ }
+    if (!identityOk) {
+      try {
+        const known = (await projectApi.getProjects()) as unknown
+        if (Array.isArray(known)) {
+          for (const item of known) {
+            if (typeof item === 'string' && item) {
+              const name = item.replace(/[\/]+$/, '').split(/[\/]/).pop() || item
+              if (!out.some(p => p.path === item)) out.push({ name, path: item })
+            }
           }
         }
-      }
-    } catch { /* 已建图清单拿不到不影响扫描主体 */ }
-    try {
-      const { teamApi } = await import('@/api/team')
-      const teams = await teamApi.listProjects()
-      for (const t of teams) {
-        if (t.canonicalRoot && !out.some(p => p.path === t.canonicalRoot)) {
-          const name = String(t.canonicalRoot).replace(/[\/]+$/, '').split(/[\/]/).pop() || String(t.canonicalRoot)
-          out.push({ name, path: t.canonicalRoot })
+      } catch { /* 已建图清单拿不到不影响扫描主体 */ }
+      try {
+        const { teamApi } = await import('@/api/team')
+        const teams = await teamApi.listProjects()
+        for (const t of teams) {
+          if (t.canonicalRoot && !out.some(p => p.path === t.canonicalRoot)) {
+            const name = String(t.canonicalRoot).replace(/[\/]+$/, '').split(/[\/]/).pop() || String(t.canonicalRoot)
+            out.push({ name, path: t.canonicalRoot })
+          }
         }
-      }
-    } catch { /* 团队项目清单拿不到不影响 */ }
+      } catch { /* 团队项目清单拿不到不影响 */ }
+    }
     return out
   },
   getGroups: () => projectNameGroupApi.getGroups(),

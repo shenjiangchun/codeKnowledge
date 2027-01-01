@@ -1,6 +1,7 @@
 package com.huawei.hisi.knowledgegraph.util;
 
 import lombok.extern.slf4j.Slf4j;
+import com.huawei.hisi.v8.V8Identity;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -41,7 +42,7 @@ public final class ProjectLanguageDetector {
      * @return detected language (defaults to JAVA if no clear signal)
      */
     public static Language detectLanguage(String projectPath) {
-        Path root = Paths.get(projectPath);
+        Path root = V8Identity.javaPath(projectPath);
         if (!Files.exists(root)) {
             log.warn("[LanguageDetector] Project path does not exist: {}, defaulting to JAVA", projectPath);
             return Language.JAVA;

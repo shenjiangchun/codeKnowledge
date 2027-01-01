@@ -10,6 +10,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.annotation.DependsOn;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
 import org.springframework.stereotype.Service;
+import com.huawei.hisi.v8.V8Identity;
 
 import java.io.File;
 import java.time.Instant;
@@ -657,7 +658,7 @@ public class KgGenerationQueue {
 
     /** 有 package.json 且不是 Java 项目 → 前端项目。 */
     private boolean isFrontendProject(String projectPath) {
-        File dir = new File(projectPath);
+        File dir = V8Identity.file(projectPath);
         boolean hasPackageJson = new File(dir, "package.json").isFile();
         boolean isJava = new File(dir, "src/main/java").isDirectory()
                 || new File(dir, "pom.xml").isFile() || new File(dir, "build.gradle").isFile();
@@ -759,7 +760,7 @@ public class KgGenerationQueue {
     }
 
     private void validateProjectPath(String projectPath) {
-        File dir = new File(projectPath);
+        File dir = V8Identity.file(projectPath);
         if (!dir.exists() || !dir.isDirectory()) {
             throw new IllegalArgumentException("项目路径不存在: " + projectPath);
         }

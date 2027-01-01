@@ -17,6 +17,7 @@ import com.huawei.hisi.workbench.service.exec.HttpMappingScanner;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
+import com.huawei.hisi.v8.V8Identity;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -165,7 +166,7 @@ public class EvidenceStage implements StageHandler {
                     // 出问题的类不在接入层（Service/Repository 等没有 @*Mapping 注解）时，单类扫不出接口。
                     // 回退到全项目扫描：修复可能触达 Controller，Spec 仍应有真实接口路径可依，
                     // 否则 httpMappings 为空会让 Spec 合法地不写 api/e2e 用例，而 E2E 阶段又要求它们（互相矛盾）。
-                    mappings = HttpMappingScanner.scan(Path.of(item.getProjectPath()));
+                    mappings = HttpMappingScanner.scan(V8Identity.javaPath(item.getProjectPath()));
                     if (mappings.size() > 40) {
                         mappings = mappings.subList(0, 40);
                     }
@@ -196,7 +197,7 @@ public class EvidenceStage implements StageHandler {
         if (!output.containsKey("httpMappings")
                 && (WorkbenchItem.SOURCE_ARCH_AI.equals(item.getSource())
                     || WorkbenchItem.SOURCE_ARCH_RULE.equals(item.getSource()))) {
-            List<String> all = HttpMappingScanner.scan(Path.of(item.getProjectPath()));
+            List<String> all = HttpMappingScanner.scan(V8Identity.javaPath(item.getProjectPath()));
             if (!all.isEmpty()) {
                 output.put("httpMappings", new ArrayList<>(all.subList(0, Math.min(all.size(), 40))));
             }
@@ -434,7 +435,7 @@ public class EvidenceStage implements StageHandler {
         if (projectRoot == null || className == null) {
             return new References(0, List.of());
         }
-        Path root = Path.of(projectRoot);
+        Path root = V8Identity.javaPath(projectRoot);
         if (!Files.isDirectory(root)) {
             return new References(0, List.of());
         }
@@ -677,7 +678,7 @@ public class EvidenceStage implements StageHandler {
         if (className == null || className.contains(".")) {
             return className;
         }
-        Path root = Path.of(projectRoot);
+        Path root = V8Identity.javaPath(projectRoot);
         for (Path sourceRoot : sourceRoots(root)) {
             try (var files = Files.walk(sourceRoot)) {
                 Path found = files.filter(p -> p.getFileName() != null
@@ -711,7 +712,7 @@ public class EvidenceStage implements StageHandler {
     static Path sourceFileOf(String projectRoot, String className) {
         String outer = className.contains("$") ? className.substring(0, className.indexOf('$')) : className;
         Path relative = Path.of("src", "main", "java", outer.replace('.', '/') + ".java");
-        Path root = Path.of(projectRoot);
+        Path root = V8Identity.javaPath(projectRoot);
         List<Path> candidates = new ArrayList<>();
         candidates.add(root.resolve(relative));
         try (var modules = Files.list(root)) {

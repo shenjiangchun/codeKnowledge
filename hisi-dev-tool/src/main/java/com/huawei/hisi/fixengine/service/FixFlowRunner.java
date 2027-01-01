@@ -15,6 +15,7 @@ import com.huawei.hisi.ram.repository.AgentEventRepository;
 import com.huawei.hisi.repository.LogAnalysisRepository;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
+import com.huawei.hisi.v8.V8Identity;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -674,7 +675,7 @@ public class FixFlowRunner {
         if (throwPointSig != null && !throwPointSig.isBlank()) {
             String relative = sigToFilePath(throwPointSig);
             for (String repo : repos) {
-                Path candidate = Path.of(repo, relative);
+                Path candidate = Path.of(V8Identity.fsPath(repo), relative);
                 if (Files.exists(candidate)) {
                     log.info("[FixFlowRunner] throwPointSig 命中仓库 {} (file={})", repo, relative);
                     return repo;
@@ -739,7 +740,7 @@ public class FixFlowRunner {
      * 软探测：用 Files.walk 最多扫到目标文件名出现即停（最多 6 层深度限制成本）。
      */
     private static String probeRepoForJavaFile(String repoRoot, String relativePathTail) {
-        Path repoPath = Paths.get(repoRoot);
+        Path repoPath = V8Identity.javaPath(repoRoot);
         if (!Files.isDirectory(repoPath)) return null;
         // 先尝试直接拼接（标准 Maven 单工程）
         Path direct = repoPath.resolve(relativePathTail);

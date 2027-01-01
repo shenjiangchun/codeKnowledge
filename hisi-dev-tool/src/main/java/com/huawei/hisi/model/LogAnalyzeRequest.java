@@ -73,4 +73,15 @@ public class LogAnalyzeRequest {
      * 项目路径（可选，用于 KG 检索增强分析）
      */
     private String projectPath;
+
+    /**
+     * 多仓库项目路径列表（v8；与 projectPath 合并解析，token 支持 repoId / projectId / 物理路径）
+     */
+    private java.util.List<String> projectPaths;
+
+    /** v8：项目 ID（单仓库项目可直接用；多仓库项目展开全部仓库） */
+    private String projectId;
+
+    /** v8：仓库 ID 列表（repo_xxx） */
+    private java.util.List<String> repoIds;
 }

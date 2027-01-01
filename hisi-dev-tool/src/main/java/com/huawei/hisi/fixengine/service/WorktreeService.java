@@ -4,6 +4,7 @@ import com.huawei.hisi.fixengine.executor.GitExecutor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
+import com.huawei.hisi.v8.V8Identity;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -39,7 +40,7 @@ public class WorktreeService {
         // 使用外部基础目录，不在主仓库内部创建 worktree
         String worktreePath = worktreeBaseDir + "/" + branchName;
         log.info("[WorktreeService] creating worktree {} -> {}", branchName, worktreePath);
-        gitExecutor.createWorktree(repoPath, worktreePath, branchName, targetBranch);
+        gitExecutor.createWorktree(V8Identity.fsPath(repoPath), worktreePath, branchName, targetBranch);
         return worktreePath;
     }
 
@@ -49,7 +50,7 @@ public class WorktreeService {
      * @return 当前分支名；探测失败或 detached HEAD 时返回 null
      */
     public String currentBranch(String repoPath) {
-        return gitExecutor.currentBranch(repoPath);
+        return gitExecutor.currentBranch(V8Identity.fsPath(repoPath));
     }
 
     /**

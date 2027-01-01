@@ -10,6 +10,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.scheduling.TaskScheduler;
 import org.springframework.scheduling.support.CronTrigger;
 import org.springframework.stereotype.Service;
+import com.huawei.hisi.v8.V8Identity;
 
 import java.io.File;
 import java.util.ArrayList;
@@ -106,7 +107,7 @@ public class KgSchedulerService {
      *  限时 5 分钟且持续消费子进程输出：网络卡住时不能永久占用调度线程（线程池只有 2 个），
      *  输出写满管道缓冲时 git 会阻塞在 write 上、永远等不到 exit。 */
     private void gitPull(KgSchedule schedule) {
-        File dir = new File(schedule.getProjectPath());
+        File dir = V8Identity.file(schedule.getProjectPath());
         if (!new File(dir, ".git").exists()) {
             log.warn("[KgScheduler] 非 Git 仓库，跳过 git pull: {}", schedule.getProjectPath());
             return;

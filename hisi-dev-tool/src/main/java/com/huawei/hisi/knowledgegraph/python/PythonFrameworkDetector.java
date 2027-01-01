@@ -8,6 +8,7 @@ import java.nio.file.Paths;
 import java.util.EnumSet;
 import java.util.Locale;
 import java.util.Set;
+import com.huawei.hisi.v8.V8Identity;
 
 import lombok.extern.slf4j.Slf4j;
 
@@ -61,7 +62,7 @@ public final class PythonFrameworkDetector {
         }
 
         for (String manifest : MANIFEST_FILES) {
-            Path p = Paths.get(projectPath, manifest);
+            Path p = Paths.get(V8Identity.fsPath(projectPath), manifest);
             if (!Files.isRegularFile(p)) {
                 continue;
             }
@@ -82,7 +83,7 @@ public final class PythonFrameworkDetector {
         // Fallback: if no manifest found, scan Python source files for framework imports
         if (found.isEmpty()) {
             log.info("[Python KG] No manifest files found, trying import-based detection");
-            try (java.util.stream.Stream<Path> walk = Files.walk(Paths.get(projectPath))) {
+            try (java.util.stream.Stream<Path> walk = Files.walk(V8Identity.javaPath(projectPath))) {
                 String importLines = walk
                     .filter(p -> p.toString().endsWith(".py"))
                     .limit(100)

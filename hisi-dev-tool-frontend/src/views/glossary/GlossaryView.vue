@@ -79,6 +79,7 @@ import { glossaryApi } from '@/api/glossary'
 import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
 import type { GlossaryTerm } from '@/types/glossary'
+import { scopeKeysForPaths } from '@/utils/identityCatalog'
 
 const appStore = useAppStore()
 const authStore = useAuthStore()
@@ -101,13 +102,21 @@ function formatTime(epoch?: number): string {
   return new Date(epoch * 1000).toLocaleString('zh-CN')
 }
 
+/** v8：优先用顶栏「在看项目」选中的仓库作用域；未选择时回退到旧的项目目录 */
+function activeScopes(): string[] {
+  const selected = scopeKeysForPaths(appStore.getSelectedProjectPaths())
+  if (selected.length > 0) return selected
+  const root = (appStore.projectDir || '').trim()
+  return root ? [root] : []
+}
+
 async function loadTerms() {
-  const projectPath = appStore.projectDir
-  if (!projectPath) return
+  const scopes = activeScopes()
+  if (scopes.length === 0) return
 
   loading.value = true
   try {
-    terms.value = await glossaryApi.list(projectPath) as unknown as GlossaryTerm[]
+    terms.value = await glossaryApi.list(scopes) as unknown as GlossaryTerm[]
   } catch {
     ElMessage.error('加载术语列表失败')
   } finally {
@@ -139,7 +148,7 @@ async function handleSubmit() {
     return
   }
 
-  const projectPath = appStore.projectDir
+  const projectPath = activeScopes()[0]
   if (!projectPath) {
     ElMessage.warning('请先选择项目')
     return

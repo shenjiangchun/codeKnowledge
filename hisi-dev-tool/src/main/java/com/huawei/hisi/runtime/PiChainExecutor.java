@@ -4,6 +4,7 @@ import com.huawei.hisi.agentcli.CliRunRequest;
 import com.huawei.hisi.agentcli.CliRunResult;
 import com.huawei.hisi.agentcli.PiCliAdapter;
 import lombok.extern.slf4j.Slf4j;
+import com.huawei.hisi.v8.V8Identity;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -65,7 +66,7 @@ public class PiChainExecutor implements ChainExecutor {
 
     private Path workdirOf(ChainContext ctx) {
         if (ctx.codeRoot() != null && !ctx.codeRoot().isBlank()) {
-            Path root = Path.of(ctx.codeRoot());
+            Path root = V8Identity.javaPath(ctx.codeRoot());
             if (Files.isDirectory(root)) {
                 return root;
             }

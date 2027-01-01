@@ -16,6 +16,7 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
+import com.huawei.hisi.v8.V8Identity;
 
 import java.time.LocalDateTime;
 import java.util.HashMap;
@@ -80,9 +81,11 @@ public class LogAnalysisV2Controller {
             report.setServiceName(request.getServiceName());
             report.setCreatedAt(LocalDateTime.now());
             report.setUpdatedAt(LocalDateTime.now());
-            if (request.getProjectPath() != null && !request.getProjectPath().isEmpty()) {
+            java.util.List<String> scopes = com.huawei.hisi.v8.V8Identity.resolveScopes(
+                    request.getProjectPath(), request.getProjectPaths(), request.getProjectId(), null, null, request.getRepoIds());
+            if (!scopes.isEmpty()) {
                 Map<String, Object> queryParams = new HashMap<>();
-                queryParams.put("projectPath", request.getProjectPath());
+                queryParams.put("projectPath", String.join(",", scopes));
                 report.setQueryParams(queryParams);
             }
 

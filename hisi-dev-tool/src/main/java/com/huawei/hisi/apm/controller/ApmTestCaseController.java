@@ -14,6 +14,7 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
+import com.huawei.hisi.v8.V8Identity;
 
 import java.util.List;
 import java.util.Map;
@@ -40,7 +41,8 @@ public class ApmTestCaseController {
     @GetMapping
     public ApiResponse<List<ApmTestCase>> list(@RequestParam String projectPath) {
         try {
-            List<ApmTestCase> cases = testCaseRepository.findByProjectPath(projectPath);
+            String scope = com.huawei.hisi.v8.V8Identity.resolveSingleScope(projectPath);
+            List<ApmTestCase> cases = testCaseRepository.findByProjectPath(scope);
             return ApiResponse.success(cases);
         } catch (Exception e) {
             log.error("[ApmTestCase] Failed to list test cases for project {}", projectPath, e);

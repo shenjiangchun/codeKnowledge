@@ -10,6 +10,7 @@ import com.huawei.hisi.neo4j.repository.Neo4jServiceNodeRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
+import com.huawei.hisi.v8.V8Identity;
 
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -63,7 +64,7 @@ public class CrossServiceFactService {
     /** 开始一次建图：解析服务清单，绑定类型求解器。 */
     public Session begin(String projectPath, CombinedTypeSolver solver,
                          BiFunction<String, MethodDeclaration, String> methodNodeIdOf) {
-        ServiceManifest manifest = manifestResolver.resolve(Path.of(projectPath));
+        ServiceManifest manifest = manifestResolver.resolve(V8Identity.javaPath(projectPath));
         Session session = new Session(projectPath, manifest);
         session.nodeIdOf = methodNodeIdOf;
         sessionProjectPath.set(projectPath);
@@ -119,7 +120,7 @@ public class CrossServiceFactService {
                         .bind(safeProject).to("project").bind(fqn).to("fqn").bind(nested).to("nested")
                         .fetch().one().map(r -> r.get("filePath")).orElse(null);
             }
-            return filePath == null ? null : Path.of(String.valueOf(filePath));
+            return filePath == null ? null : V8Identity.javaPathOfStored(String.valueOf(filePath));
         } catch (Exception e) {
             log.debug("[XService] 定位 {} 的外部源文件失败: {}", fqn, e.getMessage());
             return null;

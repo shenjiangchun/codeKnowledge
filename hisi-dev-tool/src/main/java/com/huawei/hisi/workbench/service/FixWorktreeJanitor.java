@@ -10,6 +10,7 @@ import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.event.EventListener;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
+import com.huawei.hisi.v8.V8Identity;
 
 import java.io.IOException;
 import java.nio.file.FileVisitResult;
@@ -131,8 +132,9 @@ public class FixWorktreeJanitor {
     /** 先让 git 删（顺带清掉主仓库里的登记）；git 删不掉或主仓库已不在，再直接删目录。 */
     private boolean recycle(WorkbenchFixRun run, Path dir) {
         String repo = run.getProjectPath();
-        boolean mainRepoExists = repo != null && Files.exists(Path.of(repo, ".git"));
-        if (mainRepoExists && gitExecutor.removeWorktree(repo, dir.toString())) {
+        java.nio.file.Path repoDir = repo == null || repo.isBlank() ? null : V8Identity.javaPath(repo);
+        boolean mainRepoExists = repoDir != null && Files.exists(repoDir.resolve(".git"));
+        if (mainRepoExists && gitExecutor.removeWorktree(V8Identity.fsPath(repo), dir.toString())) {
             return true;
         }
         return deleteRecursively(dir);

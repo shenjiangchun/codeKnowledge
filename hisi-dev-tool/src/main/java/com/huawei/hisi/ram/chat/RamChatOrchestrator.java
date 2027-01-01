@@ -14,6 +14,7 @@ import jakarta.annotation.PreDestroy;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 import reactor.core.Disposable;
+import com.huawei.hisi.v8.V8Identity;
 
 import java.time.Instant;
 import java.util.LinkedHashMap;
@@ -380,7 +381,7 @@ public class RamChatOrchestrator {
     /** 会话工作目录：第一个项目路径；没有就退到进程目录。 */
     private static java.nio.file.Path workdir(List<String> projectPaths) {
         if (projectPaths != null && !projectPaths.isEmpty()) {
-            java.nio.file.Path path = java.nio.file.Path.of(projectPaths.get(0));
+            java.nio.file.Path path = V8Identity.javaPath(projectPaths.get(0));
             if (java.nio.file.Files.isDirectory(path)) {
                 return path;
             }

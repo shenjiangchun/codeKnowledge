@@ -6,6 +6,7 @@ import io.modelcontextprotocol.spec.McpSchema;
 import org.springaicommunity.mcp.context.McpSyncRequestContext;
 import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Component;
+import com.huawei.hisi.v8.V8Identity;
 
 import java.util.Collection;
 import java.util.LinkedHashMap;
@@ -98,7 +99,8 @@ public class McpToolSupport {
     }
 
     public void setScope(McpSyncRequestContext ctx, List<String> projectPaths) {
-        scopes.put(key(ctx), new ScopeEntry(paths(projectPaths), System.currentTimeMillis()));
+        scopes.put(key(ctx), new ScopeEntry(
+                com.huawei.hisi.v8.V8Identity.resolveTokens(paths(projectPaths)), System.currentTimeMillis()));
         evictExpired();
     }
 
@@ -114,7 +116,7 @@ public class McpToolSupport {
     public Scope resolvePaths(McpSyncRequestContext ctx, List<String> explicit_projectPaths, boolean strict) {
         List<String> explicit = paths(explicit_projectPaths);
         if (explicit != null && !explicit.isEmpty()) {
-            return new Scope(explicit);
+            return new Scope(com.huawei.hisi.v8.V8Identity.resolveTokens(explicit));
         }
         List<String> scoped = scopeOf(ctx);
         if (scoped != null) {
@@ -130,7 +132,7 @@ public class McpToolSupport {
     public String resolvePath(McpSyncRequestContext ctx, String explicit_projectPath, boolean strict) {
         String explicit = path(explicit_projectPath);
         if (explicit != null && !explicit.isBlank()) {
-            return explicit;
+            return com.huawei.hisi.v8.V8Identity.resolveSingleScope(explicit);
         }
         List<String> scoped = scopeOf(ctx);
         if (scoped != null && !scoped.isEmpty()) {
@@ -153,6 +155,12 @@ public class McpToolSupport {
         List<String> explicitPaths = paths(explicit_projectPaths);
         String explicitPath = path(explicit_projectPath);
         if ((explicitPaths != null && !explicitPaths.isEmpty()) || (explicitPath != null && !explicitPath.isBlank())) {
+            if (explicitPaths != null && !explicitPaths.isEmpty()) {
+                explicitPaths = com.huawei.hisi.v8.V8Identity.resolveTokens(explicitPaths);
+            }
+            if (explicitPath != null && !explicitPath.isBlank()) {
+                explicitPath = com.huawei.hisi.v8.V8Identity.resolveSingleScope(explicitPath);
+            }
             return new BothScope(explicitPaths, explicitPath);
         }
         List<String> scoped = scopeOf(ctx);

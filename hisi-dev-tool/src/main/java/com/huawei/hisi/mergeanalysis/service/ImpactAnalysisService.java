@@ -13,6 +13,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
+import com.huawei.hisi.v8.V8Identity;
 
 import java.nio.file.Path;
 import java.util.*;
@@ -342,7 +343,7 @@ public class ImpactAnalysisService {
         boolean wired = graphFreshness != null;
         SourceFreshness.Index index;
         try {
-            index = SourceFreshness.index(Path.of(projectPath));
+            index = SourceFreshness.index(V8Identity.javaPath(projectPath));
         } catch (RuntimeException e) {
             log.warn("[ImpactAnalysis] 源码索引建不起来，跳过过期入口过滤: {}", e.getMessage());
             index = SourceFreshness.index(null);

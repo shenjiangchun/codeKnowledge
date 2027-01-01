@@ -21,6 +21,7 @@ import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
+import com.huawei.hisi.v8.V8Identity;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -100,9 +101,18 @@ public class MergeAnalysisController {
         return null;
     }
 
-    public record DiffRequest(String projectPath, String sourceBranch, String targetBranch) {}
+    public record DiffRequest(String projectPath, String sourceBranch, String targetBranch, String repoId) {
+        public DiffRequest(String projectPath, String sourceBranch, String targetBranch) {
+            this(projectPath, sourceBranch, targetBranch, null);
+        }
+    }
     public record StartRequest(String projectPath, String sourceBranch, String targetBranch,
-                               java.util.List<java.util.Map<String, Object>> images) {}
+                               java.util.List<java.util.Map<String, Object>> images, String repoId) {
+        public StartRequest(String projectPath, String sourceBranch, String targetBranch,
+                            java.util.List<java.util.Map<String, Object>> images) {
+            this(projectPath, sourceBranch, targetBranch, images, null);
+        }
+    }
     /** queuePosition：排队位置——1 = 正在执行；N ≥ 2 = 排队中，前面还有 N-1 个（v6.0 T1.5）。 */
     public record StartResponse(String sessionHandle, int queuePosition) {}
     /** queuePosition：口径同 {@link StartResponse}；null = 不在队列（已结束）。 */
@@ -111,11 +121,13 @@ public class MergeAnalysisController {
     public record QueueStatus(boolean running, int waiting, String currentSessionId) {}
 
     @GetMapping("/branches")
-    public ApiResponse<List<String>> listBranches(@RequestParam String projectPath) {
+    public ApiResponse<List<String>> listBranches(@RequestParam(required = false) String projectPath,
+                                                   @RequestParam(required = false) String repoId) {
         // 2026-12-31 探索：非 git 路径/不存在路径原本抛 RuntimeException → 全局 500「服务内部错误」；
         // 这是调用方给错路径，属于输入错误，转成 400 并保留简短原因。
         try {
-            List<String> branches = diffExtractService.listBranches(projectPath);
+            String scope = com.huawei.hisi.v8.V8Identity.resolveSingleScope(projectPath, repoId);
+            List<String> branches = diffExtractService.listBranches(scope);
             return ApiResponse.success(branches);
         } catch (RuntimeException e) {
             return ApiResponse.error(400, "无法读取仓库分支：" + e.getMessage());
@@ -124,11 +136,13 @@ public class MergeAnalysisController {
 
     /** 冲突预检（F3）：只做三方合并探测，不解析 diff；开始分析前可以先问一句「这两个分支能不能自动合并」。 */
     @GetMapping("/conflict")
-    public ApiResponse<DiffResult.MergeConflict> detectConflict(@RequestParam String projectPath,
+    public ApiResponse<DiffResult.MergeConflict> detectConflict(@RequestParam(required = false) String projectPath,
+                                                               @RequestParam(required = false) String repoId,
                                                                @RequestParam String sourceBranch,
                                                                @RequestParam String targetBranch) {
         try {
-            return ApiResponse.success(diffExtractService.detectMergeConflict(projectPath, sourceBranch, targetBranch));
+            String scope = com.huawei.hisi.v8.V8Identity.resolveSingleScope(projectPath, repoId);
+            return ApiResponse.success(diffExtractService.detectMergeConflict(scope, sourceBranch, targetBranch));
         } catch (RuntimeException e) {
             return ApiResponse.error(400, "无法读取仓库做冲突预检：" + e.getMessage());
         }
@@ -137,8 +151,9 @@ public class MergeAnalysisController {
     @PostMapping("/diff")
     public ApiResponse<DiffResult> getDiff(@RequestBody DiffRequest request) {
         try {
+            String scope = com.huawei.hisi.v8.V8Identity.resolveSingleScope(request.projectPath(), request.repoId());
             DiffResult result = diffExtractService.extractDiff(
-                    request.projectPath(), request.sourceBranch(), request.targetBranch());
+                    scope, request.sourceBranch(), request.targetBranch());
             return ApiResponse.success(result);
         } catch (RuntimeException e) {
             return ApiResponse.error(400, "无法提取分支差异：" + e.getMessage());
@@ -148,8 +163,9 @@ public class MergeAnalysisController {
     @PostMapping("/sessions")
     public ApiResponse<StartResponse> startSession(@RequestBody StartRequest request) {
         String handle = UUID.randomUUID().toString();
+        String scope = com.huawei.hisi.v8.V8Identity.resolveSingleScope(request.projectPath(), request.repoId());
         long id = mergeAnalysisService.createSession(
-                request.projectPath(), request.sourceBranch(), request.targetBranch());
+                scope, request.sourceBranch(), request.targetBranch());
         sessionIdMap.put(handle, id);
         // Store uuid/intent for history list and restart recovery
         // (projectPaths/sourceBranch/targetBranch already set in createSession)
@@ -159,7 +175,7 @@ public class MergeAnalysisController {
             sessionRepository.update(s);
         });
         // v6.0 T1.5：触发改单飞队列（同一时刻只执行一个），立即返回排队位置
-        int position = mergeAnalysisQueue.enqueue(id, request.projectPath(), request.sourceBranch(),
+        int position = mergeAnalysisQueue.enqueue(id, scope, request.sourceBranch(),
                 request.targetBranch(), request.images());
         if (request.images() != null && !request.images().isEmpty()) {
             log.info("[MergeAnalysis][POST /sessions] included {} images in request", request.images().size());

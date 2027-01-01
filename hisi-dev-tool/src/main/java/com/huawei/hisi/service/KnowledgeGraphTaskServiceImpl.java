@@ -11,6 +11,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.Lazy;
 import org.springframework.stereotype.Service;
+import com.huawei.hisi.v8.V8Identity;
 
 import java.io.File;
 import java.time.Instant;
@@ -65,7 +66,7 @@ public class KnowledgeGraphTaskServiceImpl implements KnowledgeGraphTaskService 
                                         com.huawei.hisi.knowledgegraph.service.BuildMode buildMode) {
         // Git 校验仍在此处做，队列只管执行
         final String projectPath = com.huawei.hisi.knowledgegraph.util.KnowledgeGraphCommonUtils.normalizePath(rawProjectPath);
-        File projectDir = new File(projectPath);
+        File projectDir = V8Identity.file(projectPath);
         if (!projectDir.exists() || !projectDir.isDirectory()) {
             throw new IllegalArgumentException("项目路径不存在: " + projectPath);
         }
@@ -159,7 +160,7 @@ public class KnowledgeGraphTaskServiceImpl implements KnowledgeGraphTaskService 
         KnowledgeGraphTask task = new KnowledgeGraphTask();
         task.setId(gt.getId());
         task.setProjectPath(gt.getProjectPath());
-        task.setProjectName(gt.getProjectPath() != null ? new File(gt.getProjectPath()).getName() : null);
+        task.setProjectName(gt.getProjectPath() != null ? V8Identity.javaPath(gt.getProjectPath()).getFileName().toString() : null);
         task.setStatus(gt.getStatus());
         // 排队位置实时取自队列：PENDING 任务据此显示"排队中第 N 位"，随轮询前进
         task.setQueuePosition(kgGenerationQueue.positionOf(gt.getId()));

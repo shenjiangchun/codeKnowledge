@@ -24,6 +24,7 @@ import com.huawei.hisi.knowledgegraph.util.MethodBodyCompressor;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
+import com.huawei.hisi.v8.V8Identity;
 
 import java.io.File;
 import java.io.FileInputStream;
@@ -123,7 +124,7 @@ public class CodeAnalysisCoreService {
                 : excludePaths;
 
         try {
-            return Files.walk(Paths.get(projectPath))
+            return Files.walk(V8Identity.javaPath(projectPath))
                 .filter(Files::isRegularFile)
                 .filter(p -> p.toString().endsWith(".java"))
                 .filter(p -> !KnowledgeGraphCommonUtils.shouldExclude(p.toString(), effective))

@@ -7,6 +7,7 @@ import com.huawei.hisi.ram.nodes.CodeContextItem;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.annotation.Primary;
 import org.springframework.stereotype.Component;
+import com.huawei.hisi.v8.V8Identity;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -82,7 +83,7 @@ public class PiClarifyLlmClient extends ClaudeClarifyLlmClient implements Clarif
         if (hintPaths == null || hintPaths.isEmpty()) {
             return Path.of(System.getProperty("user.dir"));
         }
-        Path path = Path.of(hintPaths.get(0));
+        Path path = V8Identity.javaPath(hintPaths.get(0));
         return Files.isDirectory(path) ? path : Path.of(System.getProperty("user.dir"));
     }
 }

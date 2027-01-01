@@ -11,6 +11,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
+import com.huawei.hisi.v8.V8Identity;
 
 import java.time.Instant;
 import java.time.LocalDateTime;
@@ -38,7 +39,7 @@ public class VectorGenerationController {
     @GetMapping("/status")
     public ResponseEntity<ApiResponse<VectorGenerationTask>> getStatus(
             @RequestParam String projectPath) {
-        projectPath = normalizePath(projectPath);
+        projectPath = normalizePath(com.huawei.hisi.v8.V8Identity.resolveSingleScope(projectPath));
         VectorGenerationTask task = vectorGenerationService.getTaskStatus(projectPath);
         return ResponseEntity.ok(ApiResponse.success(task));
     }
@@ -46,7 +47,7 @@ public class VectorGenerationController {
     @PostMapping("/start")
     public ResponseEntity<ApiResponse<String>> startGeneration(
             @RequestParam String projectPath) {
-        projectPath = normalizePath(projectPath);
+        projectPath = normalizePath(com.huawei.hisi.v8.V8Identity.resolveSingleScope(projectPath));
         try {
             vectorGenerationService.startVectorGeneration(projectPath);
             return ResponseEntity.ok(ApiResponse.success("向量生成任务已启动"));
@@ -65,11 +66,13 @@ public class VectorGenerationController {
         String[] paths = projectPaths.split(",");
 
         for (String path : paths) {
-            String normalizedPath = normalizePath(path.trim());
-            if (!normalizedPath.isEmpty()) {
-                VectorGenerationTask task = vectorGenerationService.getTaskStatus(normalizedPath);
-                if (task != null) {
-                    tasks.add(task);
+            for (String scope : com.huawei.hisi.v8.V8Identity.resolveTokens(java.util.List.of(path.trim()))) {
+                String normalizedPath = normalizePath(scope);
+                if (!normalizedPath.isEmpty()) {
+                    VectorGenerationTask task = vectorGenerationService.getTaskStatus(normalizedPath);
+                    if (task != null) {
+                        tasks.add(task);
+                    }
                 }
             }
         }
@@ -86,7 +89,7 @@ public class VectorGenerationController {
             @RequestParam String projectPath,
             @RequestParam(defaultValue = "50") int limit) {
         try {
-            projectPath = normalizePath(projectPath);
+            projectPath = normalizePath(com.huawei.hisi.v8.V8Identity.resolveSingleScope(projectPath));
             if (projectPath.isEmpty()) {
                 return ResponseEntity.badRequest().body(ApiResponse.error("projectPath 不能为空"));
             }
@@ -129,7 +132,7 @@ public class VectorGenerationController {
     @PostMapping("/refresh-missing")
     public ResponseEntity<ApiResponse<String>> refreshMissing(
             @RequestParam String projectPath) {
-        projectPath = normalizePath(projectPath);
+        projectPath = normalizePath(com.huawei.hisi.v8.V8Identity.resolveSingleScope(projectPath));
         long missingCount = neo4jMethodNodeRepository.countMissingDescriptionEmbedding(projectPath);
         if (missingCount == 0) {
             return ResponseEntity.ok(ApiResponse.success("所有方法已有向量，无需补齐"));
@@ -150,7 +153,7 @@ public class VectorGenerationController {
     @PostMapping("/regenerate")
     public ResponseEntity<ApiResponse<String>> regenerateAll(
             @RequestParam String projectPath) {
-        projectPath = normalizePath(projectPath);
+        projectPath = normalizePath(com.huawei.hisi.v8.V8Identity.resolveSingleScope(projectPath));
         try {
             vectorGenerationService.regenerateAll(projectPath);
             return ResponseEntity.ok(ApiResponse.success("全量重新生成任务已启动"));

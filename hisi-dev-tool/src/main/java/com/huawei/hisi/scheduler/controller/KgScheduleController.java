@@ -7,6 +7,7 @@ import com.huawei.hisi.scheduler.service.KgSchedulerService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.web.bind.annotation.*;
+import com.huawei.hisi.v8.V8Identity;
 
 import java.util.List;
 import java.util.Map;
@@ -48,8 +49,9 @@ public class KgScheduleController {
     public ApiResponse<ScheduleResponse> create(@RequestBody CreateRequest request) {
         try {
             validateCreate(request);
+            String scope = com.huawei.hisi.v8.V8Identity.resolveSingleScope(request.projectPath());
             KgSchedule schedule = KgSchedule.builder()
-                .projectPath(request.projectPath())
+                .projectPath(scope)
                 .cronExpression(request.cronExpression())
                 .buildMode(request.buildMode())
                 .enabled(true)
@@ -77,7 +79,9 @@ public class KgScheduleController {
             KgSchedule existing = repository.findById(id)
                 .orElseThrow(() -> new IllegalArgumentException("Schedule not found: id=" + id));
 
-            if (request.projectPath() != null) existing.setProjectPath(request.projectPath());
+            if (request.projectPath() != null) {
+                existing.setProjectPath(com.huawei.hisi.v8.V8Identity.resolveSingleScope(request.projectPath()));
+            }
             if (request.cronExpression() != null) existing.setCronExpression(request.cronExpression());
             if (request.buildMode() != null) existing.setBuildMode(request.buildMode());
             if (request.enabled() != null) existing.setEnabled(request.enabled());

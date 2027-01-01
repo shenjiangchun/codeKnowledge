@@ -104,6 +104,9 @@ public class WorkbenchSchemaInitializer {
         // P0-2 待确认中心按归属过滤：记录发起者，老库补列后存量行为 NULL（视为管理员级）
         addColumnIfAbsent("workbench_fix_run", "created_by", "TEXT");
 
+        // v8：workbench_item 等路径键表补 project_id / repo_id 列（幂等）
+        com.huawei.hisi.v8.V8Schema.ensureSchema(jdbcTemplate);
+
         log.info("[Workbench-SQLite] Schema initialization complete - 3 tables ensured");
     }
 
