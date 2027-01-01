@@ -4,7 +4,7 @@ spring:
   profiles:
     active: dev,local
   datasource:
-    url: jdbc:sqlite:${user.home}/.hisi-devtool/devtool.db?foreign_keys=on
+    url: jdbc:sqlite:${user.home}/.hisi-devtool/devtool-v8.db?foreign_keys=on
     hikari:
       connection-init-sql: PRAGMA foreign_keys = ON
   # WebSocket 配置 - 保持长连接
@@ -266,7 +266,7 @@ neo4j:
     data-directory: ${NEO4J_DATA_DIR:./neo4j-data}
   # 外部服务器模式（embedded.enabled=false 时生效）
   uri: bolt://127.0.0.1:7687
-  database: ${NEO4J_DATABASE:codeKnowledge}
+  database: ${NEO4J_DATABASE:codeknowledge-v8}
   username: neo4j
   password: ${NEO4J_PASSWORD:}
   pool:

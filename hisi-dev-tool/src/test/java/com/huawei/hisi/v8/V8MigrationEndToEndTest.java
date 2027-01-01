@@ -107,6 +107,8 @@ class V8MigrationEndToEndTest {
                     Map.of("eid", knownRoot + ":GET:/foo", "p", knownRoot, "mid", methodNodeId)).consume();
             s.run("CREATE (g:Method {nodeId: $mid, projectPath: $p, filePath: $fp, className: 'com.Gamma', methodName: 'run'})",
                     Map.of("mid", graphOnly + ":com.Gamma.run.def456", "p", graphOnly, "fp", graphOnly + "/src/Gamma.java")).consume();
+            // 裸路径（相对目录名）的节点：ID 前缀要替换，但中间的 target 服务名 user-service 不能被改
+            s.run("CREATE (x:Method {nodeId: 'external:FEIGN:user-service:com.Demo', projectPath: 'external', className: 'external.feign', methodName: 'x'})").consume();
             s.run("MATCH (a:Method {nodeId: $a}), (b:Method {nodeId: $b}) CREATE (a)-[:CALLS {projectPath: $p, callLine: 12}]->(b)",
                     Map.of("a", methodNodeId, "b", graphOnly + ":com.Gamma.run.def456", "p", knownRoot)).consume();
         }
@@ -121,7 +123,7 @@ class V8MigrationEndToEndTest {
         assertThat(sha256(srcSqlite)).isEqualTo(sourceSqliteShaBefore);
         // 源图谱未被改动：节点/关系数量与原始路径属性原样保留
         try (Session s = srcDriver.session(SessionConfig.forDatabase("neo4j"))) {
-            assertThat(s.run("MATCH (n) RETURN count(n) AS c").single().get("c").asLong()).isEqualTo(4);
+            assertThat(s.run("MATCH (n) RETURN count(n) AS c").single().get("c").asLong()).isEqualTo(5);
             assertThat(s.run("MATCH ()-[r]->() RETURN count(r) AS c").single().get("c").asLong()).isEqualTo(1);
             assertThat(s.run("MATCH (m:Method {className: 'com.Foo'}) RETURN m.projectPath AS p, m.nodeId AS id")
                     .single().get("p").asString()).isEqualTo(knownRoot);
@@ -171,7 +173,7 @@ class V8MigrationEndToEndTest {
         try (Session s = dstDriver.session(SessionConfig.forDatabase("neo4j"))) {
             long nodes = s.run("MATCH (n) RETURN count(n) AS c").single().get("c").asLong();
             long rels = s.run("MATCH ()-[r]->() RETURN count(r) AS c").single().get("c").asLong();
-            assertThat(nodes).isEqualTo(4);
+            assertThat(nodes).isEqualTo(5);
             assertThat(rels).isEqualTo(1);
 
             Result m = s.run("MATCH (m:Method {className: 'com.Foo'}) RETURN m.nodeId AS id, m.projectPath AS p, m.filePath AS fp, m.descriptionEmbedding AS emb");
@@ -181,6 +183,9 @@ class V8MigrationEndToEndTest {
             assertThat(rec.get("fp").asString()).isEqualTo(alphaRepoId + "/src/main/java/com/Foo.java");
             assertThat(rec.get("emb").asList(v -> v.asDouble()))
                     .containsExactly(0.1, 0.2, 0.3);
+            String embType = s.run("MATCH (m:Method {className: 'com.Foo'}) RETURN valueType(m.descriptionEmbedding) AS t")
+                    .single().get("t").asString();
+            assertThat(embType).contains("FLOAT");
 
             String cid = s.run("MATCH (c:Class) RETURN c.classId AS v").single().get("v").asString();
             assertThat(cid).isEqualTo(alphaRepoId + ":com.Foo");
@@ -194,6 +199,13 @@ class V8MigrationEndToEndTest {
             org.neo4j.driver.Record rr = rel.single();
             assertThat(rr.get("p").asString()).isEqualTo(alphaRepoId);
             assertThat(rr.get("bp").asString()).startsWith("repo_");
+
+            // 裸路径（相对目录名）节点的 projectPath / nodeId 前缀被替换成 repoId，中间 target 服务名保持原样
+            org.neo4j.driver.Record bare = s.run(
+                    "MATCH (x:Method {className: 'external.feign'}) RETURN x.projectPath AS p, x.nodeId AS id").single();
+            String bareRepoId = bare.get("p").asString();
+            assertThat(bareRepoId).startsWith("repo_");
+            assertThat(bare.get("id").asString()).isEqualTo(bareRepoId + ":FEIGN:user-service:com.Demo");
 
             // 临时标签/属性/索引已清理干净
             long leftover = s.run("MATCH (n) WHERE n._v8_src IS NOT NULL OR '__V8Src' IN labels(n) RETURN count(n) AS c")

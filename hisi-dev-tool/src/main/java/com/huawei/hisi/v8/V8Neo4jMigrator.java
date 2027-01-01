@@ -235,7 +235,7 @@ public final class V8Neo4jMigrator {
         Map<String, Object> out = new LinkedHashMap<>();
         for (Map.Entry<String, Object> e : props.entrySet()) {
             Object original = e.getValue();
-            Object rewritten = rules.rewriteProperty(original);
+            Object rewritten = rules.rewriteProperty(e.getKey(), original);
             if (rewritten != original) {
                 counter[0]++;
             }

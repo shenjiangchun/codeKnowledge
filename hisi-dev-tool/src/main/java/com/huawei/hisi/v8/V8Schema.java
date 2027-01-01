@@ -39,6 +39,31 @@ public final class V8Schema {
     );
 
     public static void ensureSchema(JdbcTemplate jdbc) {
+        // 早期 v7 库（多仓方案之前）可能还没有 sys_project_repository 表：迁移脚本直接对旧库副本执行，
+        // 这里先按当前 DDL 幂等建表，保证旧库也能完成仓库映射初始化。
+        try {
+            jdbc.execute("""
+                    CREATE TABLE IF NOT EXISTS sys_project_repository (
+                        id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+                        project_id          TEXT NOT NULL,
+                        repository_key      TEXT NOT NULL,
+                        repository_name     TEXT NOT NULL,
+                        codehub_url         TEXT,
+                        canonical_root      TEXT NOT NULL,
+                        git_branch_default  TEXT NOT NULL DEFAULT 'master',
+                        is_primary          INTEGER NOT NULL DEFAULT 0 CHECK (is_primary IN (0, 1)),
+                        source_group_app_id TEXT,
+                        created_at          INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+                        updated_at          INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+                        UNIQUE (project_id, repository_key),
+                        FOREIGN KEY (project_id) REFERENCES sys_project(id) ON DELETE CASCADE
+                    )
+                    """);
+            jdbc.execute("CREATE INDEX IF NOT EXISTS idx_sys_project_repository_project ON sys_project_repository(project_id)");
+            jdbc.execute("CREATE INDEX IF NOT EXISTS idx_sys_project_repository_root ON sys_project_repository(canonical_root)");
+        } catch (Exception ignored) {
+            // sys_project 也缺失（极简测试库）等场景：忽略
+        }
         addColumn(jdbc, "sys_project", "project_key", "TEXT");
         addColumn(jdbc, "sys_project_repository", "repo_id", "TEXT");
         try {

@@ -76,6 +76,8 @@ class V8SqliteMigratorTest {
         jdbc.update("""
                 INSERT INTO generation_task (task_type, project_path, status) VALUES ('ENTRY', ?, 'PENDING')
                 """, knownRoot);
+        // 全局配置（PROJECT_DIR 扫描根）是物理路径，不能被改写成 ID
+        jdbc.update("INSERT OR REPLACE INTO app_config (key, value) VALUES ('PROJECT_DIR', ?)", knownRoot);
         jdbc.update("""
                 INSERT INTO workbench_item (item_key, source, project_path, title)
                 VALUES ('log:D:/proj/alpha:42', 'log', 'D:/proj/alpha', 'NPE')
@@ -128,6 +130,8 @@ class V8SqliteMigratorTest {
         // project_group 是团队仓库同步/前端分组配置的物理路径事实源，保持原样（不重写为 ID）
         assertThat(jdbc.queryForObject("SELECT project_paths FROM project_group", String.class))
                 .isEqualTo("[\"D:/proj/alpha\"]");
+        assertThat(jdbc.queryForObject("SELECT value FROM app_config WHERE key='PROJECT_DIR'", String.class))
+                .isEqualTo(knownRoot);
         assertThat(jdbc.queryForObject("SELECT project_paths FROM agent_session", String.class))
                 .contains(alphaRepoId).doesNotContain("D:/proj/alpha");
 
@@ -185,10 +189,40 @@ class V8SqliteMigratorTest {
     }
 
     @Test
+    void bareRelativePathMapsOnlyStructuredValuesNotNamesOrFreeText() {
+        jdbc.update("INSERT INTO sys_project (id, name, canonical_root, visibility) VALUES ('p-us', 'user-service', 'D:/x/user-service', 'PRIVATE')");
+        jdbc.update("""
+                INSERT INTO sys_project_repository (project_id, repository_key, repository_name, canonical_root, is_primary)
+                VALUES ('p-us', 'rk-us', 'user-service', 'D:/x/user-service', 1)
+                """);
+        jdbc.update("INSERT INTO generation_task (task_type, project_path, status) VALUES ('ENTRY', 'user-service', 'PENDING')");
+        jdbc.update("INSERT INTO workbench_item (item_key, source, project_path, title) VALUES ('log:user-service:42', 'log', 'user-service', 'NPE in user-service')");
+
+        V8SqliteMigrator.migrate(jdbc, List.of(), s -> { });
+
+        String bareRepoId = jdbc.queryForObject("SELECT repo_id FROM path_id_mapping WHERE old_path = 'user-service'", String.class);
+        assertThat(bareRepoId).startsWith("repo_");
+        // 结构化路径列 / item_key 精确映射到 bare 路径自己的 repoId
+        assertThat(jdbc.queryForObject("SELECT project_path FROM generation_task", String.class)).isEqualTo(bareRepoId);
+        assertThat(jdbc.queryForObject("SELECT item_key FROM workbench_item", String.class))
+                .isEqualTo("log:" + bareRepoId + ":42");
+        // 项目名 / 仓库名 / 普通文案保持原样（不能被裸目录名子串替换）
+        assertThat(jdbc.queryForObject("SELECT name FROM sys_project WHERE id='p-us'", String.class)).isEqualTo("user-service");
+        assertThat(jdbc.queryForObject("SELECT project_key FROM sys_project WHERE id='p-us'", String.class)).isEqualTo("user-service");
+        assertThat(jdbc.queryForObject("SELECT repository_name FROM sys_project_repository WHERE project_id='p-us'", String.class))
+                .isEqualTo("user-service");
+        assertThat(jdbc.queryForObject("SELECT title FROM workbench_item", String.class)).isEqualTo("NPE in user-service");
+        assertThat(jdbc.queryForObject("SELECT canonical_root FROM sys_project WHERE id='p-us'", String.class))
+                .isEqualTo("D:/x/user-service");
+    }
+
+    @Test
     void rewritesPathVariantsAndLists() {
         V8PathRewriter.Rules rules = V8PathRewriter.build(Map.of(
                 "C:\\Users\\dev\\proj", "repo_abc123",
-                "C:/Users/dev/proj", "repo_abc123"));
+                "C:/Users/dev/proj", "repo_abc123",
+                "external", "repo_ext",
+                "C:/proj/user-service", "repo_yyy"));
         assertThat(rules.rewrite("C:\\Users\\dev\\proj:com.Foo")).isEqualTo("repo_abc123:com.Foo");
         assertThat(rules.rewrite("C:/Users/dev/proj/src/Main.java")).isEqualTo("repo_abc123/src/Main.java");
         assertThat(rules.rewrite("c:/users/dev/proj/src/Main.java")).isEqualTo("repo_abc123/src/Main.java");
@@ -198,5 +232,19 @@ class V8SqliteMigratorTest {
                 .contains("repo_abc123").doesNotContain("Users");
         assertThat(rules.rewriteProperty(List.of("C:/Users/dev/proj:a", "plain")))
                 .isEqualTo(List.of("repo_abc123:a", "plain"));
+        // 裸路径（相对目录名）：自由文本不做子串替换；结构化值/ID 前缀精确替换
+        V8PathRewriter.Rules withBare = V8PathRewriter.build(Map.of(
+                "external", "repo_ext", "user-service", "repo_us", "C:/proj/user-service", "repo_yyy"));
+        assertThat(withBare.rewrite("project user-service name")).isEqualTo("project user-service name");
+        assertThat(withBare.rewriteStructuredScope("user-service")).isEqualTo("repo_us");
+        assertThat(withBare.rewriteStructuredScope("user-service,C:/proj/user-service"))
+                .isEqualTo("repo_us,repo_yyy");
+        assertThat(withBare.rewriteItemKey("log:user-service:42")).isEqualTo("log:repo_us:42");
+        assertThat(withBare.rewriteItemKey("log:C:/proj/user-service:42")).isEqualTo("log:repo_yyy:42");
+        assertThat(withBare.rewriteLeading("user-service:com.Foo")).isEqualTo("repo_us:com.Foo");
+        assertThat(withBare.rewriteLeading("C:/proj/user-service/src/A.java")).isEqualTo("repo_yyy/src/A.java");
+        // 只替换开头的项目前缀，中间同名目标服务名（external:FEIGN:user-service:...）不能被改
+        assertThat(withBare.rewriteLeading("external:FEIGN:user-service:com.Foo"))
+                .isEqualTo("repo_ext:FEIGN:user-service:com.Foo");
     }
 }

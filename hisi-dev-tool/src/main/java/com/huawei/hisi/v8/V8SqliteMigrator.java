@@ -61,14 +61,15 @@ public final class V8SqliteMigrator {
 
     /** 物理路径是事实源、绝不能改写成 ID 的列。 */
     private static final Map<String, Set<String>> PROTECTED_COLUMNS = Map.ofEntries(
-            Map.entry("sys_project", Set.of("canonical_root")),
-            Map.entry("sys_project_repository", Set.of("canonical_root")),
+            Map.entry("sys_project", Set.of("*")),
+            Map.entry("sys_project_repository", Set.of("*")),
             Map.entry("remote_project", Set.of("local_path", "full_path", "ssh_key_path")),
             Map.entry("team_issue_attachment", Set.of("path")),
             Map.entry("agent_file_change", Set.of("path")),
             Map.entry("workbench_fix_run", Set.of("worktree_path")),
             Map.entry("fix_session", Set.of("worktree_path")),
             Map.entry("project_group", Set.of("project_paths")),
+            Map.entry("app_config", Set.of("*")),
             Map.entry("path_id_mapping", Set.of("*")),
             Map.entry("v8_meta", Set.of("*")),
             Map.entry("schema_migration", Set.of("*"))
@@ -408,7 +409,7 @@ public final class V8SqliteMigrator {
                     if (!(val instanceof String s)) {
                         continue;
                     }
-                    String rw = rules.rewrite(s);
+                    String rw = rewriteCell(table, col, rules, s);
                     if (!rw.equals(s)) {
                         Object[] args = new Object[2];
                         args[0] = rw;
@@ -536,6 +537,23 @@ public final class V8SqliteMigrator {
         } catch (Exception e) {
             return false;
         }
+    }
+
+    /**
+     * 单元格重写策略：
+     * - 待办 item_key（log:/arch:ai:/arch:rule: 前缀）→ 前缀精确映射；
+     * - 路径键列（project_path / scope）→ 整值精确映射（支持逗号多路径；裸目录名也映射，不做子串替换）；
+     * - 其余文本列 → 仅绝对路径子串替换（不碰同名的项目/仓库名与普通文案）。
+     */
+    private static String rewriteCell(String table, String col, V8PathRewriter.Rules rules, String value) {
+        if ("item_key".equals(col)) {
+            return rules.rewriteItemKey(value);
+        }
+        String scopeCol = PATH_TABLE_COLUMNS.get(table);
+        if (scopeCol != null && scopeCol.equals(col)) {
+            return rules.rewriteStructuredScope(value);
+        }
+        return rules.rewrite(value);
     }
 
     private static String quoteIdent(String ident) {
