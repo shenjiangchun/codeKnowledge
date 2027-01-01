@@ -143,4 +143,16 @@ class V8IdentityTest {
         assertThat(V8Identity.slugify("My Project 中文!")).isEqualTo("my-project-中文");
         assertThat(V8Identity.slugify("  ")).isEqualTo("project");
     }
+
+    @Test
+    void scopeDescriptionsCarryDisplayNameAndPhysicalPathForAgentPrompts() {
+        assertThat(V8Identity.labelOfScope("repo_aaa")).isEqualTo("alpha-web");
+        assertThat(V8Identity.labelOfScope("D:/proj/alpha")).isEqualTo("alpha-web");
+        assertThat(V8Identity.describeScope("repo_aaa"))
+                .contains("repo_aaa")
+                .contains("仓库 alpha-web")
+                .contains("物理路径 d:/proj/alpha");
+        assertThat(V8Identity.describeScope("unknown-token")).isEqualTo("unknown-token");
+        assertThat(V8Identity.labelOfScope("unknown-token")).isEqualTo("unknown-token");
+    }
 }

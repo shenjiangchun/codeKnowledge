@@ -115,7 +115,7 @@ public class WorkflowController {
         if (def == null) {
             return ApiResponse.error(400, "unknown workflowType: " + request.workflowType());
         }
-        Map<String, Object> input = request.input() == null ? Map.of() : request.input();
+        Map<String, Object> input = resolveInputProjectPaths(request.input());
         if (!(input.get("projectPaths") instanceof List<?> paths) || paths.isEmpty()) {
             return ApiResponse.error(400, "input.projectPaths is required");
         }
@@ -140,6 +140,32 @@ public class WorkflowController {
                     return null;
                 });
         return ApiResponse.success(new StartResponse(handle));
+    }
+
+    /**
+     * v8：工作流入参里的 projectPaths 允许传物理路径 / repo_id / project_id / project_key，
+     * 统一解析成当前身份模式下的作用域键列表后再交给 DAG 节点（节点按作用域键查图谱/源码）。
+     */
+    public static Map<String, Object> resolveInputProjectPaths(Map<String, Object> rawInput) {
+        Map<String, Object> input = rawInput == null ? new LinkedHashMap<>() : new LinkedHashMap<>(rawInput);
+        Object raw = input.get("projectPaths");
+        List<String> tokens = new ArrayList<>();
+        if (raw instanceof List<?> list) {
+            for (Object o : list) {
+                if (o instanceof String s && !s.isBlank()) {
+                    tokens.add(s);
+                }
+            }
+        } else if (raw instanceof String s && !s.isBlank()) {
+            tokens.add(s);
+        }
+        if (!tokens.isEmpty()) {
+            List<String> resolved = com.huawei.hisi.v8.V8Identity.resolveTokens(tokens);
+            if (!resolved.isEmpty()) {
+                input.put("projectPaths", resolved);
+            }
+        }
+        return input;
     }
 
     // ──────────────────────────── Definition endpoints ────────────────────────────

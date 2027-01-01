@@ -43,9 +43,9 @@ public class ChatContextBuilder {
     private final AgentEventRepository eventRepo;
     private final ObjectMapper objectMapper;
 
-    /** 与 RamChatOrchestrator 同一个配置：一轮对话的时限（秒）。 */
-    @Value("${ram.chat.timeout-seconds:300}")
-    private long timeoutSeconds = 300;
+    /** 与 RamChatOrchestrator 同一个配置：一轮对话的时限（秒）。复杂多仓项目需要更充裕的探索时间。 */
+    @Value("${ram.chat.timeout-seconds:900}")
+    private long timeoutSeconds = 900;
 
     public record ChatContext(String systemPrompt, String userPrompt) {}
 
@@ -229,9 +229,20 @@ public class ChatContextBuilder {
     }
 
     String buildSystemPrompt(List<String> projectPaths, Set<String> tools) {
-        String pathsBlock = projectPaths == null || projectPaths.isEmpty()
-                ? "(未指定)"
-                : String.join(", ", projectPaths);
+        String pathsBlock;
+        if (projectPaths == null || projectPaths.isEmpty()) {
+            pathsBlock = "(未指定)";
+        } else if (projectPaths.size() == 1) {
+            pathsBlock = com.huawei.hisi.v8.V8Identity.describeScope(projectPaths.get(0));
+        } else {
+            StringBuilder pb = new StringBuilder();
+            for (String path : projectPaths) {
+                pb.append(pb.length() == 0 ? "- " : "\n- ")
+                        .append(com.huawei.hisi.v8.V8Identity.describeScope(path));
+            }
+            pb.append("\n（本会话绑定多个仓库：请按仓库名/物理路径对应查询与读文件，引用代码时写清所属仓库，不要混淆不同仓库。）");
+            pathsBlock = pb.toString();
+        }
         String toolsBlock;
         if (tools == null || tools.isEmpty()) {
             toolsBlock = "                   （本会话没有绑定工具，直接根据已有信息回答）";

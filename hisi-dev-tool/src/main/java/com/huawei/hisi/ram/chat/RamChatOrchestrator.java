@@ -40,7 +40,7 @@ public class RamChatOrchestrator {
     private final ObjectMapper objectMapper;
     private final TurnRegistry turnRegistry;
 
-    @Value("${ram.chat.timeout-seconds:300}")
+    @Value("${ram.chat.timeout-seconds:900}")
     private long timeoutSeconds;
 
     /** 输出增量落库的合并粒度：攒够这么多字、或隔这么久，才写一条。WebSocket 仍然逐条推。 */

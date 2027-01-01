@@ -15,6 +15,8 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.beans.factory.ObjectProvider;
 
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.List;
@@ -39,6 +41,9 @@ class ProjectOverviewNodeFreshnessTest {
 
     @TempDir
     Path repo;
+
+    @TempDir
+    Path otherRepo;
 
     @Mock
     KgMcpClient kg;
@@ -163,6 +168,61 @@ class ProjectOverviewNodeFreshnessTest {
                 .contains("| lib/src/main | `com.x.svc` | 1 | 320 |")
                 .contains("| `com.x.svc.BigController` |")
                 .doesNotContain("请先生成知识图谱");
+    }
+
+    @Test
+    @DisplayName("多仓：每个仓库按自身源码过滤入口和扫描，不把主仓源码套到其它仓库")
+    void multiRepoScansAndFiltersEachRepoAgainstItsOwnSource() throws Exception {
+        SourceRepoFixture.build(repo);
+        Path diag = otherRepo.resolve("src/main/java/com/y/web/DiagController.java");
+        Files.createDirectories(diag.getParent());
+        Files.writeString(diag, "package com.y.web;\npublic class DiagController {}\n", StandardCharsets.UTF_8);
+        String pathA = repo.toString();
+        String pathB = otherRepo.toString();
+        when(kg.entryPoints(anyList(), anyString())).thenReturn(List.of(
+                new Entry("e1", "com.x.web.OrderController", "list", "HTTP", pathA, null, null, null, null),
+                new Entry("e2", "com.x.web.GoneController", "gone", "HTTP", pathA, null, null, null, null),
+                new Entry("e3", "com.y.web.DiagController", "diagnose", "HTTP", pathB, null, null, null, null),
+                new Entry("e4", "com.y.web.MissingController", "missing", "HTTP", pathB, null, null, null, null)));
+        when(kg.bridgeStats(anyList())).thenReturn(BridgeStats.builder().build());
+        when(kg.classSearch(anyString(), anyList(), anyInt())).thenReturn(List.of());
+        when(kg.hybridSearch(anyString(), anyList(), anyInt())).thenReturn(List.of());
+        when(kg.rootEntries(any(), any(), anyList())).thenReturn(List.of());
+        modelAnswers("多仓模型报告");
+        when(checkpointProvider.getIfAvailable()).thenReturn(null);
+
+        Map<String, Object> out = node().execute(Map.of("projectPaths", List.of(pathA, pathB)));
+
+        @SuppressWarnings("unchecked")
+        List<Entry> entries = (List<Entry>) out.get("entry_points");
+        assertThat(entries).extracting(Entry::className)
+                .containsExactly("com.x.web.OrderController", "com.y.web.DiagController");
+        assertThat(out.get("stale_entry_points_filtered")).isEqualTo(2);
+        @SuppressWarnings("unchecked")
+        List<String> examples = (List<String>) out.get("stale_entry_examples");
+        assertThat(examples).anyMatch(s -> s.endsWith("com.x.web.GoneController"))
+                .anyMatch(s -> s.endsWith("com.y.web.MissingController"));
+
+        ArgumentCaptor<String> prompt = ArgumentCaptor.forClass(String.class);
+        verify(llm).completeJson(anyString(), prompt.capture(), anyInt());
+        String text = prompt.getValue();
+        assertThat(text)
+                .contains("多仓 2 个仓库")
+                .contains("### 仓库 ")
+                .contains(pathA).contains(pathB)
+                .contains("com.y.web.DiagController")
+                .contains("HTTP: com.y.web.DiagController#diagnose")
+                .doesNotContain("HTTP: com.x.web.GoneController#gone")
+                .doesNotContain("HTTP: com.y.web.MissingController#missing");
+        String report = (String) out.get("markdown_report");
+        assertThat(report)
+                .contains("数据新鲜度（多仓 2 个仓库）")
+                .contains(pathA).contains(pathB)
+                .contains("多仓模型报告");
+        @SuppressWarnings("unchecked")
+        Map<String, Object> freshness = (Map<String, Object>) out.get("freshness");
+        assertThat(freshness).containsKey("repos");
+        assertThat((List<?>) freshness.get("repos")).hasSize(2);
     }
 
     @Test

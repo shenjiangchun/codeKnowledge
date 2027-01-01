@@ -100,7 +100,12 @@ public class ProjectOverviewNode implements DagNode {
         ProjectOverviewContext context = collectKgData(projectPaths, question);
 
         // Step 1.5: 确定性扫描 + 图谱新鲜度；图谱里已不存在的类从入口清单里过滤掉
-        ProjectFactsScanner.Freshness freshness = refresh(primaryPath, context);
+        // 多仓：逐个仓库扫描并按入口所属仓库过滤，不能拿主仓源码去判定其它仓库的类是否已删除
+        List<RepoScan> repoScans = scanRepos(projectPaths, context);
+        ProjectFactsScanner.Freshness freshness = repoScans.size() <= 1
+                ? (repoScans.isEmpty() ? singleEmptyFreshness(primaryPath) : repoScans.get(0).freshness())
+                : aggregateFreshness(repoScans);
+        boolean multiRepo = repoScans.size() > 1;
 
         // Step 1.6: 核心入口调用链按入口重要度取样——放在过滤之后，已不存在的类不占名额
         collectEntryChains(context);
@@ -121,19 +126,111 @@ public class ProjectOverviewNode implements DagNode {
         output.put("tech_stack", report.getOrDefault("tech_stack", Map.of()));
         output.put("recommendations", report.getOrDefault("recommendations", List.of()));
         // 新鲜度与确定性扫描的结论写在报告最前面，不依赖模型；核心入口调用链是图谱直接展开的，同样不经过模型
-        output.put("markdown_report", preamble(freshness) + entryChainsSection(context.entryChains)
+        String preambleText = multiRepo ? multiPreamble(repoScans) : preamble(freshness);
+        output.put("markdown_report", preambleText + entryChainsSection(context.entryChains)
                 + report.getOrDefault("markdown_report", ""));
         output.put("entry_chains", context.entryChains.stream()
                 .map(c -> Map.of("label", c.label(), "className", String.valueOf(c.tree().className()),
                         "methodName", String.valueOf(c.tree().methodName()), "size", c.size()))
                 .toList());
-        output.put("freshness", freshnessToMap(freshness));
-        output.put("stale_entry_points_filtered", freshness.staleClasses());
-        output.put("stale_entry_examples", freshness.staleExamples());
-        output.put("deterministic_scan", factsToMap(freshness.facts()));
+        output.put("freshness", multiRepo ? multiFreshnessToMap(repoScans) : freshnessToMap(freshness));
+        output.put("stale_entry_points_filtered", multiRepo
+                ? repoScans.stream().mapToInt(s -> s.freshness().staleClasses()).sum()
+                : freshness.staleClasses());
+        output.put("stale_entry_examples", multiRepo ? multiStaleExamples(repoScans) : freshness.staleExamples());
+        output.put("deterministic_scan", factsToMap(multiRepo ? mergedFacts(repoScans) : freshness.facts()));
+        output.put("repos", repoScans.stream().map(s -> Map.of(
+                "projectPath", s.projectPath(),
+                "label", s.label(),
+                "staleClasses", s.freshness().staleClasses(),
+                "sourceScanApplicable", s.freshness().scanApplicable(),
+                "sourceFiles", s.facts().sourceFiles())).toList());
         output.put("success", true);
 
         return output;
+    }
+
+    /** 多仓扫描按仓库逐个做确定性扫描/新鲜度/入口过滤；单个仓库时保持原有输出与语义完全一致。 */
+    List<RepoScan> scanRepos(List<String> projectPaths, ProjectOverviewContext ctx) {
+        if (ctx.entryPoints == null) {
+            ctx.entryPoints = List.of();
+        }
+        boolean multi = projectPaths.size() > 1;
+        Map<String, ProjectFactsScanner.ProjectFacts> factsByPath = new LinkedHashMap<>();
+        List<RepoScan> scans = new ArrayList<>();
+        Map<String, Set<String>> missingByPath = new LinkedHashMap<>();
+        Map<String, Boolean> applicableByPath = new LinkedHashMap<>();
+        for (String path : projectPaths) {
+            ProjectFactsScanner.ProjectFacts facts;
+            try {
+                facts = ProjectFactsScanner.scan(V8Identity.javaPath(path));
+            } catch (RuntimeException e) {
+                log.warn("[RAM][ProjectOverviewNode] 源码扫描失败，跳过确定性扫描 path={}: {}", path, e.getMessage());
+                facts = ProjectFactsScanner.EMPTY;
+            }
+            factsByPath.put(path, facts);
+            applicableByPath.put(path, !facts.isEmpty());
+            List<Entry> entries = multi
+                    ? ctx.entryPoints.stream().filter(e -> path.equals(e.projectPath())).toList()
+                    : ctx.entryPoints;
+            List<String> classNames = entries.stream()
+                    .map(Entry::className)
+                    .filter(Objects::nonNull)
+                    .distinct()
+                    .toList();
+            SourceFreshness.Result check = !facts.isEmpty()
+                    ? SourceFreshness.check(facts.index(), classNames)
+                    : new SourceFreshness.Result(List.of(), List.of());
+            Set<String> missing = new LinkedHashSet<>(check.missing());
+            missingByPath.put(path, missing);
+            List<String> examples = check.missing().stream().limit(MAX_STALE_EXAMPLES).toList();
+            GenerationCheckpointNode graph = graphCheckpoint(path);
+            ProjectFactsScanner.Freshness freshness = new ProjectFactsScanner.Freshness(
+                    facts,
+                    graph == null ? null : graph.getLastCommit(),
+                    graph == null ? null : graph.getLastBranch(),
+                    graph == null ? null : graph.getGeneratedAt(),
+                    facts.gitHead(), check.missingCount(), examples, !facts.isEmpty());
+            scans.add(new RepoScan(path, V8Identity.labelOfScope(path), facts, freshness));
+        }
+        // 过滤入口：多仓时每个入口只按自己所属仓库的源码判断；未带 projectPath 的保守保留
+        int entryCountBefore = ctx.entryPoints.size();
+        ctx.entryPoints = ctx.entryPoints.stream().filter(e -> {
+            if (!multi) {
+                Set<String> missing = missingByPath.getOrDefault(projectPaths.get(0), Set.of());
+                return e.className() == null || !missing.contains(e.className());
+            }
+            String owner = e.projectPath();
+            if (owner == null || !missingByPath.containsKey(owner)) {
+                return true;
+            }
+            if (!Boolean.TRUE.equals(applicableByPath.get(owner))) {
+                return true;
+            }
+            return e.className() == null || !missingByPath.getOrDefault(owner, Set.of()).contains(e.className());
+        }).toList();
+        if (multi) {
+            for (RepoScan scan : scans) {
+                Set<String> missing = missingByPath.getOrDefault(scan.projectPath(), Set.of());
+                if (!missing.isEmpty()) {
+                    log.info("[RAM][ProjectOverviewNode] 仓库 {} 图谱入口所属类在源码里已不存在，已过滤: {}",
+                            scan.label(), missing);
+                }
+            }
+        } else if (!scans.isEmpty()) {
+            Set<String> missing = missingByPath.getOrDefault(projectPaths.get(0), Set.of());
+            int staleEntries = entryCountBefore - ctx.entryPoints.size();
+            if (!missing.isEmpty()) {
+                log.info("[RAM][ProjectOverviewNode] 图谱入口里有 {} 个所属的类在源码里已不存在，已过滤: {}",
+                        staleEntries, missing);
+            }
+        }
+        ctx.repoScans = scans;
+        ctx.facts = scans.size() <= 1 ? (scans.isEmpty() ? ProjectFactsScanner.EMPTY : scans.get(0).facts())
+                : mergedFacts(scans);
+        ctx.freshness = scans.size() <= 1 ? (scans.isEmpty() ? singleEmptyFreshness(projectPaths.get(0)) : scans.get(0).freshness())
+                : aggregateFreshness(scans);
+        return scans;
     }
 
     /**
@@ -141,45 +238,149 @@ public class ProjectOverviewNode implements DagNode {
      * 扫描不了（目录不可读、不是 Java / Kotlin 仓库）时不过滤，如实写「扫描不适用」。
      */
     ProjectFactsScanner.Freshness refresh(String projectPath, ProjectOverviewContext ctx) {
-        ProjectFactsScanner.ProjectFacts facts;
-        try {
-            facts = ProjectFactsScanner.scan(V8Identity.javaPath(projectPath));
-        } catch (RuntimeException e) {
-            log.warn("[RAM][ProjectOverviewNode] 源码扫描失败，跳过确定性扫描: {}", e.getMessage());
-            facts = ProjectFactsScanner.EMPTY;
-        }
-        ctx.facts = facts;
-        if (ctx.entryPoints == null) {
-            ctx.entryPoints = List.of();
-        }
-        boolean applicable = !facts.isEmpty();
-        List<String> classNames = ctx.entryPoints.stream()
-                .map(Entry::className)
-                .filter(Objects::nonNull)
-                .distinct()
-                .toList();
-        SourceFreshness.Result check = applicable
-                ? SourceFreshness.check(facts.index(), classNames) : new SourceFreshness.Result(List.of(), List.of());
-        Set<String> missing = new LinkedHashSet<>(check.missing());
-        List<Entry> fresh = ctx.entryPoints.stream()
-                .filter(e -> e.className() == null || !missing.contains(e.className()))
-                .toList();
-        int staleEntries = ctx.entryPoints.size() - fresh.size();
-        ctx.entryPoints = fresh;
-        if (staleEntries > 0) {
-            log.info("[RAM][ProjectOverviewNode] 图谱入口里有 {} 个所属的类在源码里已不存在，已过滤: {}",
-                    staleEntries, missing);
-        }
-        List<String> examples = check.missing().stream().limit(MAX_STALE_EXAMPLES).toList();
+        scanRepos(List.of(projectPath), ctx);
+        return ctx.freshness;
+    }
+
+    private ProjectFactsScanner.Freshness singleEmptyFreshness(String projectPath) {
         GenerationCheckpointNode graph = graphCheckpoint(projectPath);
-        ProjectFactsScanner.Freshness freshness = new ProjectFactsScanner.Freshness(
-                facts,
+        return new ProjectFactsScanner.Freshness(ProjectFactsScanner.EMPTY,
                 graph == null ? null : graph.getLastCommit(),
                 graph == null ? null : graph.getLastBranch(),
                 graph == null ? null : graph.getGeneratedAt(),
-                facts.gitHead(), check.missingCount(), examples, applicable);
-        ctx.freshness = freshness;
-        return freshness;
+                null, 0, List.of(), false);
+    }
+
+    private static ProjectFactsScanner.ProjectFacts mergedFacts(List<RepoScan> scans) {
+        if (scans == null || scans.isEmpty()) {
+            return ProjectFactsScanner.EMPTY;
+        }
+        if (scans.size() == 1) {
+            return scans.get(0).facts();
+        }
+        int sourceFiles = 0, kotlinFiles = 0, testFiles = 0;
+        long sourceLines = 0, testLines = 0;
+        List<ProjectFactsScanner.InfraHolder> holders = new ArrayList<>();
+        List<ProjectFactsScanner.PackageStat> packages = new ArrayList<>();
+        List<ProjectFactsScanner.ClassStat> largest = new ArrayList<>();
+        ProjectFactsScanner.GitHead head = null;
+        for (RepoScan scan : scans) {
+            ProjectFactsScanner.ProjectFacts f = scan.facts();
+            if (f == null) {
+                continue;
+            }
+            sourceFiles += f.sourceFiles();
+            kotlinFiles += f.kotlinFiles();
+            sourceLines += f.sourceLines();
+            testFiles += f.testFiles();
+            testLines += f.testLines();
+            if (head == null && f.gitHead() != null) {
+                head = f.gitHead();
+            }
+            for (ProjectFactsScanner.InfraHolder h : f.controllersHoldingInfra()) {
+                holders.add(new ProjectFactsScanner.InfraHolder(h.className(), scan.label() + " :: " + h.file(), h.holds()));
+            }
+            for (ProjectFactsScanner.PackageStat p : f.packages()) {
+                packages.add(new ProjectFactsScanner.PackageStat(scan.label() + " :: " + p.module(), p.pkg(), p.files(), p.lines()));
+            }
+            for (ProjectFactsScanner.ClassStat c : f.largestClasses()) {
+                largest.add(new ProjectFactsScanner.ClassStat(c.className(), scan.label() + " :: " + c.file(), c.lines()));
+            }
+        }
+        packages.sort((a, b) -> Long.compare(b.lines(), a.lines()));
+        largest.sort((a, b) -> Long.compare(b.lines(), a.lines()));
+        return new ProjectFactsScanner.ProjectFacts(
+                sourceFiles, kotlinFiles, sourceLines,
+                holders.stream().limit(ProjectFactsScanner.MAX_INFRA_HOLDERS).toList(),
+                packages.stream().limit(ProjectFactsScanner.MAX_PACKAGES).toList(),
+                largest.stream().limit(ProjectFactsScanner.MAX_LARGEST_CLASSES).toList(),
+                head,
+                SourceFreshness.index(null), testFiles, testLines);
+    }
+
+    private static ProjectFactsScanner.Freshness aggregateFreshness(List<RepoScan> scans) {
+        if (scans.size() == 1) {
+            return scans.get(0).freshness();
+        }
+        int stale = scans.stream().mapToInt(s -> s.freshness().staleClasses()).sum();
+        List<String> examples = multiStaleExamples(scans);
+        boolean applicable = scans.stream().anyMatch(s -> s.freshness().scanApplicable());
+        ProjectFactsScanner.Freshness first = scans.isEmpty() ? null : scans.get(0).freshness();
+        return new ProjectFactsScanner.Freshness(
+                mergedFacts(scans),
+                first == null ? null : first.graphCommit(),
+                first == null ? null : first.graphBranch(),
+                first == null ? null : first.graphGeneratedAt(),
+                first == null ? null : first.codeHead(),
+                stale, examples, applicable);
+    }
+
+    private static List<String> multiStaleExamples(List<RepoScan> scans) {
+        List<String> examples = new ArrayList<>();
+        for (RepoScan scan : scans) {
+            for (String ex : scan.freshness().staleExamples()) {
+                if (examples.size() >= MAX_STALE_EXAMPLES) {
+                    return examples;
+                }
+                examples.add(scan.label() + ":" + ex);
+            }
+        }
+        return examples;
+    }
+
+    static String multiPreamble(List<RepoScan> scans) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("> **数据新鲜度（多仓 ").append(scans.size()).append(" 个仓库）**：\n");
+        for (RepoScan scan : scans) {
+            sb.append("> - **").append(scan.label()).append("**（").append(scan.projectPath()).append("）：")
+                    .append(scan.freshness().summary()).append("\n");
+        }
+        ProjectFactsScanner.ProjectFacts merged = mergedFacts(scans);
+        if (merged != null && !merged.isEmpty()) {
+            sb.append("\n> **确定性扫描（多仓合计）**：主源码 ").append(merged.sourceFiles()).append(" 个文件、")
+                    .append(merged.sourceLines()).append(" 行；")
+                    .append(merged.testFiles() == 0 ? "没扫到测试源码" : "测试源码 " + merged.testFiles() + " 个文件、"
+                            + merged.testLines() + " 行")
+                    .append("；直接持有仓库 / Mapper / EntityManager / 数据库驱动的控制器 ")
+                    .append(merged.controllersHoldingInfra().size()).append(" 个。\n");
+        }
+        return sb.append("\n---\n\n").toString();
+    }
+
+    private static Map<String, Object> multiFreshnessToMap(List<RepoScan> scans) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        StringBuilder summary = new StringBuilder("多仓（").append(scans.size()).append(" 个仓库）：");
+        for (int i = 0; i < scans.size(); i++) {
+            RepoScan scan = scans.get(i);
+            summary.append(i == 0 ? "" : "；").append(scan.label()).append("：").append(scan.freshness().summary());
+        }
+        out.put("summary", summary.toString());
+        ProjectFactsScanner.Freshness first = scans.isEmpty() ? null : scans.get(0).freshness();
+        out.put("graph_commit", first == null ? null : first.graphCommit());
+        out.put("graph_branch", first == null ? null : first.graphBranch());
+        out.put("graph_generated_at", first == null || first.graphGeneratedAt() == null ? null : first.graphGeneratedAt().toString());
+        out.put("code_commit", first == null || first.codeHead() == null ? null : first.codeHead().commit());
+        out.put("code_commit_time", first == null || first.codeHead() == null || first.codeHead().commitTime() == null
+                ? null : ProjectFactsScanner.formatTime(first.codeHead().commitTime()));
+        out.put("stale_classes", scans.stream().mapToInt(s -> s.freshness().staleClasses()).sum());
+        out.put("stale_examples", multiStaleExamples(scans));
+        out.put("source_scan_applicable", scans.stream().anyMatch(s -> s.freshness().scanApplicable()));
+        out.put("repos", scans.stream().map(s -> {
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("projectPath", s.projectPath());
+            row.put("label", s.label());
+            row.put("summary", s.freshness().summary());
+            row.put("stale_classes", s.freshness().staleClasses());
+            row.put("source_scan_applicable", s.freshness().scanApplicable());
+            row.put("code_commit", s.freshness().codeHead() == null ? null : s.freshness().codeHead().commit());
+            row.put("graph_commit", s.freshness().graphCommit());
+            return row;
+        }).toList());
+        return out;
+    }
+
+    record RepoScan(String projectPath, String label, ProjectFactsScanner.ProjectFacts facts,
+                    ProjectFactsScanner.Freshness freshness) {
     }
 
     /** 图库记下的这个项目的构建提交与时间；读不到时为 null。 */
@@ -353,7 +554,9 @@ public class ProjectOverviewNode implements DagNode {
         ctx.rootEntries = new ArrayList<>();
         for (Entry entry : ctx.entryPoints.stream().limit(8).toList()) {
             try {
-                List<Entry> roots = kgClient.rootEntries(entry.className(), entry.methodName(), projectPaths);
+                List<String> entryPaths = entry.projectPath() != null && !entry.projectPath().isBlank()
+                        ? List.of(entry.projectPath()) : projectPaths;
+                List<Entry> roots = kgClient.rootEntries(entry.className(), entry.methodName(), entryPaths);
                 ctx.rootEntries.addAll(roots);
             } catch (Exception e) {
                 log.debug("[RAM][ProjectOverviewNode] rootEntries failed for {}: {}", entry.nodeId(), e.getMessage());
@@ -378,7 +581,28 @@ public class ProjectOverviewNode implements DagNode {
         String className = classMethod.substring(0, secondLastDot);
         String methodName = classMethod.substring(secondLastDot + 1, lastDot);
 
-        return kgClient.calleesTree(className, methodName, projectPaths, 3);
+        String nodeScope = scopeOfNodeId(seed.nodeId(), projectPaths);
+        List<String> treePaths = nodeScope != null ? List.of(nodeScope) : projectPaths;
+        return kgClient.calleesTree(className, methodName, treePaths, 3);
+    }
+
+    /** 从 nodeId 解析所属作用域（id 模式 repo_xxx:...；path 模式匹配已知路径前缀）。 */
+    private static String scopeOfNodeId(String nodeId, List<String> projectPaths) {
+        if (nodeId == null || nodeId.isBlank()) {
+            return null;
+        }
+        if (nodeId.startsWith("repo_")) {
+            int colon = nodeId.indexOf(':');
+            return colon > 0 ? nodeId.substring(0, colon) : null;
+        }
+        if (projectPaths != null) {
+            for (String p : projectPaths) {
+                if (p != null && !p.isBlank() && nodeId.startsWith(p + ":")) {
+                    return p;
+                }
+            }
+        }
+        return null;
     }
 
     @SuppressWarnings("unchecked")
@@ -407,6 +631,8 @@ public class ProjectOverviewNode implements DagNode {
         /** 确定性扫描的结果与图谱新鲜度说明，拼提示词时作为「以此为准」的事实；没扫过时为 null。 */
         ProjectFactsScanner.ProjectFacts facts;
         ProjectFactsScanner.Freshness freshness;
+        /** 多仓时每个仓库各自的确定性扫描与新鲜度；单仓时长度为 0 或 1（由 facts/freshness 兼容旧字段）。 */
+        List<RepoScan> repoScans = new ArrayList<>();
     }
 
     /**
@@ -452,8 +678,10 @@ public class ProjectOverviewNode implements DagNode {
                 continue;
             }
             try {
+                List<String> chainPaths = entry.projectPath() != null && !entry.projectPath().isBlank()
+                        ? List.of(entry.projectPath()) : ctx.projectPaths;
                 CallTreeNode tree = kgClient.calleesTree(entry.className(), entry.methodName(),
-                        ctx.projectPaths, CHAIN_DEPTH);
+                        chainPaths, CHAIN_DEPTH);
                 if (tree != null && !tree.children().isEmpty()) {
                     ctx.entryChains.add(new EntryChain(entryLabel(entry), tree));
                 }

@@ -183,6 +183,38 @@ class LogKgEvidenceNodeV2Test {
     }
 
     @Test
+    void narrowsGraphQueriesToMatchedRepoWhenSameClassExistsInMultipleRepos() {
+        String v5 = "repo_v5";
+        String v4 = "repo_v4";
+        String matchedId = v5 + ":com.svc.order.OrderService.deduct.1a2b";
+        when(kg.representativeMethod(eq("com.svc.order.OrderService"), anyList(), anyInt())).thenReturn(List.of(
+                new Seed(matchedId, 1.0, null)));
+        when(kg.calleesTree(eq("com.svc.order.OrderService"), eq("deduct"), eq(List.of(v5)), anyInt())).thenReturn(
+                new CallTreeNode(matchedId, "com.svc.order.OrderService", "deduct", 0,
+                        List.of(new CallTreeNode(v5 + ":com.svc.model.Api.success.4a", "com.svc.model.Api", "success", 1,
+                                List.of()))));
+
+        Map<String, Object> input = new LinkedHashMap<>();
+        input.put("projectPath", v5 + ", " + v4);
+        input.put("stackTrace", "java.lang.NullPointerException: x\n\tat com.svc.order.OrderService.deduct(OrderService.java:88)");
+        input.put("rootCauseFrames", List.of(frame("com.svc.order.OrderService", "deduct", "88")));
+
+        node.execute(input);
+
+        verify(kg).calleesTree(eq("com.svc.order.OrderService"), eq("deduct"), eq(List.of(v5)), anyInt());
+        verify(kg, never()).calleesTree(anyString(), anyString(), eq(List.of(v5, v4)), anyInt());
+        verify(kg).rootEntries(eq("com.svc.order.OrderService"), eq("deduct"), eq(List.of(v5)));
+        verify(kg).affecting(eq("com.svc.order.OrderService"), eq("deduct"), eq(List.of(v5)), anyInt());
+    }
+
+    @Test
+    void pathOfNodeIdHandlesBothIdModeAndWindowsPathScopes() {
+        assertEquals("repo_v5", LogKgEvidenceNodeV2.pathOfNodeId("repo_v5:com.a.B.c.123", List.of("repo_v5", "repo_v4")));
+        assertEquals("D:/repo/svc", LogKgEvidenceNodeV2.pathOfNodeId("D:/repo/svc:com.a.B.c.123", List.of("D:/repo/svc")));
+        assertNull(LogKgEvidenceNodeV2.pathOfNodeId("python-node-42", List.of("D:/repo/svc")));
+    }
+
+    @Test
     @SuppressWarnings("unchecked")
     void ordersFramesByStackTraceAndMarksTheThrowSite() {
         Map<String, Object> input = new LinkedHashMap<>();

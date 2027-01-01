@@ -57,6 +57,10 @@ public class RamStatusController {
     private final ProjectOverviewNode projectOverviewNode;
     private final ExecutorService asyncExecutor;
 
+    /** 现状分析超时（秒）：复杂多仓项目需要更充裕的扫描与模型分析时间。 */
+    @org.springframework.beans.factory.annotation.Value("${ram.status.timeout-seconds:900}")
+    private long timeoutSeconds = 900;
+
     @Autowired
     public RamStatusController(SessionMappingService sessionMappingService,
                                 AgentSessionRepository sessionRepository,
@@ -176,10 +180,10 @@ public class RamStatusController {
                 sessionRepository.updateStatus(backendId, SessionStatus.FAILED);
             }
         }, asyncExecutor)
-        .orTimeout(5, TimeUnit.MINUTES)
+        .orTimeout(timeoutSeconds, TimeUnit.SECONDS)
         .exceptionally(ex -> {
             log.error("[RAM][status] timeout for handle={} backendId={}: {}", handle, backendId, ex.getMessage());
-            appendStatusError(backendId, "Analysis timed out after 5 minutes: " + ex.getMessage());
+            appendStatusError(backendId, "Analysis timed out after " + timeoutSeconds + " seconds: " + ex.getMessage());
             sessionRepository.updateStatus(backendId, SessionStatus.FAILED);
             return null;
         });

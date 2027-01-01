@@ -238,6 +238,57 @@ public final class V8Identity {
         return repo == null ? null : repo.scopeKey(snapshot.idMode);
     }
 
+    /** 作用域的展示名：优先仓库名，其次项目名，未登记时原样返回 token。 */
+    public static String labelOfScope(String token) {
+        if (token == null || token.isBlank()) {
+            return "";
+        }
+        String key = token.trim();
+        RepoInfo r = snapshot.byRepoId.get(key);
+        if (r == null) {
+            r = repoByPath(key);
+        }
+        if (r == null) {
+            return key;
+        }
+        if (r.repositoryName() != null && !r.repositoryName().isBlank()) {
+            return r.repositoryName();
+        }
+        if (r.projectName() != null && !r.projectName().isBlank()) {
+            return r.projectName();
+        }
+        return key;
+    }
+
+    /**
+     * 给 agent 提示词用的作用域说明：token 本身 + 仓库/项目展示名 + 物理目录（若已登记）。
+     * 多仓场景下让模型不必靠猜目录或反复列目录来找源码位置。
+     */
+    public static String describeScope(String token) {
+        if (token == null || token.isBlank()) {
+            return "";
+        }
+        String key = token.trim();
+        RepoInfo r = snapshot.byRepoId.get(key);
+        if (r == null) {
+            r = repoByPath(key);
+        }
+        if (r == null) {
+            return key;
+        }
+        List<String> parts = new ArrayList<>();
+        if (r.repositoryName() != null && !r.repositoryName().isBlank()) {
+            parts.add("仓库 " + r.repositoryName());
+        }
+        if (r.projectName() != null && !r.projectName().isBlank()) {
+            parts.add("项目 " + r.projectName());
+        }
+        if (r.canonicalRoot() != null && !r.canonicalRoot().isBlank()) {
+            parts.add("物理路径 " + normalize(r.canonicalRoot()));
+        }
+        return parts.isEmpty() ? key : key + "（" + String.join("；", parts) + "）";
+    }
+
     /** 仓库物理路径下的作用域键（id 模式返回 repo_id；path 模式/未知路径返回规范化路径）。 */
     public static String scopeKeyOfPath(String pathOrScope) {
         if (pathOrScope == null) {

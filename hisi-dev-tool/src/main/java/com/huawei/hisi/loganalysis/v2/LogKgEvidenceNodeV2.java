@@ -358,12 +358,20 @@ public class LogKgEvidenceNodeV2 implements LogAnalysisDagNode {
         // 1. 逐帧定位：精确优先，未命中才回退语义检索
         List<String> matchedNodeIds = new ArrayList<>();
         List<String> exactRefs = new ArrayList<>();
+        // 精确命中的节点所属仓库/作用域：多条仓库里有同名类时，下游/上游/入口查询不能再用全量多仓，
+        // 否则 calleesTree/rootEntries 按 className+methodName 会命中另一个仓库的同名类（v8 多仓实测：
+        // LogAnalysisController 同时存在于 v5-root / v4 / legacy，抛出点命中 v5-root，下游 ApiResponse 却取到 v4）。
+        Map<String, String> exactPathByRef = new LinkedHashMap<>();
         for (FrameRef f : projectFrames) {
             List<Seed> seeds = safe(() -> kg.representativeMethod(f.className(), paths, 30), "representativeMethod");
             List<Seed> exact = seeds.stream().filter(s -> f.methodName().equals(methodOf(s.nodeId()))).toList();
             if (!exact.isEmpty()) {
                 matchedNodeIds.add(exact.get(0).nodeId());
                 exactRefs.add(f.methodRef());
+                String nodePath = pathOfNodeId(exact.get(0).nodeId(), paths);
+                if (nodePath != null && !nodePath.isBlank()) {
+                    exactPathByRef.put(f.methodRef(), nodePath);
+                }
                 pack.add("method", "精确命中 " + f.methodRef() + "（" + exact.size() + " 个重载）",
                         exact.get(0).nodeId(), f.className(), f.methodName(), null, true);
             } else {
@@ -382,7 +390,8 @@ public class LogKgEvidenceNodeV2 implements LogAnalysisDagNode {
         FrameRef throwSite = frames.get(0);
         List<String> calleeNodeIds = new ArrayList<>();
         if (!isFrameworkThrowSite(throwSite.role()) && exactRefs.contains(throwSite.methodRef())) {
-            CallTreeNode tree = safeCall(() -> kg.calleesTree(throwSite.className(), throwSite.methodName(), paths, 2), "calleesTree");
+            List<String> throwPaths = pathsForFrame(throwSite, exactPathByRef, paths);
+            CallTreeNode tree = safeCall(() -> kg.calleesTree(throwSite.className(), throwSite.methodName(), throwPaths, 2), "calleesTree");
             List<String> callees = new ArrayList<>();
             flatten(tree, 12, callees);
             if (!callees.isEmpty()) {
@@ -410,7 +419,8 @@ public class LogKgEvidenceNodeV2 implements LogAnalysisDagNode {
 
         // 4. 上游调用链：抛出点优先，再看一个项目内的调用方
         for (FrameRef f : projectFrames.stream().limit(2).filter(f -> exactRefs.contains(f.methodRef())).toList()) {
-            List<Entry> callers = safe(() -> kg.affecting(f.className(), f.methodName(), paths, upstreamDepth), "affecting");
+            List<String> framePaths = pathsForFrame(f, exactPathByRef, paths);
+            List<Entry> callers = safe(() -> kg.affecting(f.className(), f.methodName(), framePaths, upstreamDepth), "affecting");
             List<String> chain = callers.stream()
                     .map(e -> methodRef(e.nodeId()))
                     .filter(r -> r != null)
@@ -431,7 +441,8 @@ public class LogKgEvidenceNodeV2 implements LogAnalysisDagNode {
             entryTargets = projectFrames.stream().limit(1).toList();
         }
         for (FrameRef f : entryTargets) {
-            List<Entry> entries = safe(() -> kg.rootEntries(f.className(), f.methodName(), paths), "rootEntries");
+            List<String> framePaths = pathsForFrame(f, exactPathByRef, paths);
+            List<Entry> entries = safe(() -> kg.rootEntries(f.className(), f.methodName(), framePaths), "rootEntries");
             entryPoints.addAll(entries);
             if (!entries.isEmpty()) {
                 pack.add("entry", "可达 " + f.methodRef() + " 的入口点：" + entries.stream()
@@ -466,6 +477,31 @@ public class LogKgEvidenceNodeV2 implements LogAnalysisDagNode {
         // 8. 日志里的请求地址对应的控制器方法：规则结论里的「相关位置」靠它落到具体方法上
         LogExceptionRules.Facts facts = LogExceptionRules.factsOf(input);
         return facts.requestPath() == null ? null : resolveRequestController(kg, paths, facts, pack);
+    }
+
+    /** 从 nodeId 解析所属作用域（id 模式 repo_xxx:...；path 模式匹配已知路径前缀）。 */
+    static String pathOfNodeId(String nodeId, List<String> paths) {
+        if (nodeId == null || nodeId.isBlank()) {
+            return null;
+        }
+        if (nodeId.startsWith("repo_")) {
+            int colon = nodeId.indexOf(':');
+            return colon > 0 ? nodeId.substring(0, colon) : null;
+        }
+        if (paths != null) {
+            for (String p : paths) {
+                if (p != null && !p.isBlank() && nodeId.startsWith(p + ":")) {
+                    return p;
+                }
+            }
+        }
+        return null;
+    }
+
+    /** 精确命中节点所属的作用域清单；未知时退回全部入参路径。 */
+    private static List<String> pathsForFrame(FrameRef f, Map<String, String> exactPathByRef, List<String> allPaths) {
+        String p = exactPathByRef.get(f.methodRef());
+        return p != null && !p.isBlank() ? List.of(p) : allPaths;
     }
 
     /**

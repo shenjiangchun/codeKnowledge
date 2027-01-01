@@ -309,6 +309,12 @@ ram:
     pool-size: 2
     # SSE 轮询间隔（毫秒）
     poll-interval-ms: 500
+  chat:
+    # 一轮 RAM 对话的时限（秒）：复杂多仓/高代码量项目需要更多探索与查证时间
+    timeout-seconds: ${RAM_CHAT_TIMEOUT_SECONDS:900}
+  status:
+    # 项目现状分析超时（秒）
+    timeout-seconds: ${RAM_STATUS_TIMEOUT_SECONDS:900}
 
 # 意图感知多通道检索配置
 search:

@@ -266,7 +266,10 @@ public class ArchReActAgentNode {
                 .append("最终报告只保留 confirmed 与 downgraded 的问题，false_positive 需在报告中标明已被过滤。\n\n")
                 .append("若证据包 projectPaths 含多个项目，需跨项目聚合对比：")
                 .append("分别归纳各项目的问题与架构健康度，并在执行摘要中对比项目间的共性与差异，")
-                .append("产出一份跨项目报告书（而非每个项目各出一份）。");
+                .append("产出一份跨项目报告书（而非每个项目各出一份）。\n")
+                .append("证据包/工具入参里的 projectPaths 是作用域键；projectScopes 给出每个作用域对应的仓库名与物理目录。")
+                .append("调用图谱/源码工具时仍传 projectPaths 里的作用域键（不要拿物理目录或仓库名当作用域键），")
+                .append("引用源码位置时写清所属仓库，不要把某个仓库的文件/模块归到另一个仓库。");
         return sb.toString();
     }
 
@@ -283,6 +286,19 @@ public class ArchReActAgentNode {
     protected String userPrompt(Map<?, ?> evidencePack, List<Map<String, Object>> history, String fullEvidenceFile) {
         Map<String, Object> manifest = new LinkedHashMap<>();
         manifest.put("projectPaths", evidencePack.get("projectPaths"));
+        List<Map<String, String>> projectScopes = new java.util.ArrayList<>();
+        if (evidencePack.get("projectPaths") instanceof List<?> paths) {
+            for (Object raw : paths) {
+                if (raw instanceof String scope && !scope.isBlank()) {
+                    Map<String, String> row = new LinkedHashMap<>();
+                    row.put("scope", scope);
+                    row.put("label", com.huawei.hisi.v8.V8Identity.labelOfScope(scope));
+                    row.put("physicalPath", com.huawei.hisi.v8.V8Identity.fsPath(scope));
+                    projectScopes.add(row);
+                }
+            }
+        }
+        manifest.put("projectScopes", projectScopes);
         manifest.put("language", evidencePack.get("language"));
         manifest.put("healthScore", evidencePack.get("healthScore"));
         manifest.put("grade", evidencePack.get("grade"));

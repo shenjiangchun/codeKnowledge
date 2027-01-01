@@ -322,6 +322,43 @@ class DebtItemSyncServiceTest {
 
     @Test
     @SuppressWarnings("unchecked")
+    void multiRepoAiAnalysisCreatesOneItemPerIssueAndAttributesByEvidenceRepo() {
+        LogAnalysisRepository logs = mock(LogAnalysisRepository.class);
+        ArchDiagnosisSnapshotRepository snapshots = mock(ArchDiagnosisSnapshotRepository.class);
+        AgentEventRepository events = mock(AgentEventRepository.class);
+        WorkbenchRepository repo = mock(WorkbenchRepository.class);
+        when(logs.findByStatus("completed")).thenReturn(List.of());
+        String checkpointPayload = """
+                {"nodeName":"arch_react_agent","output":{
+                  "projectPaths":["C:/proj/a","C:/proj/b"],
+                  "rootCauseResult":{"issues":[
+                    {"ref":"I-01","title":"b 的循环依赖","severity":"HIGH","verdict":"confirmed",
+                     "evidenceRefs":["C:/proj/b:domain:order","C:/proj/b:domain:pay"]},
+                    {"ref":"I-02","title":"无仓库线索的全局问题","severity":"MEDIUM","verdict":"confirmed",
+                     "evidenceRefs":"['risks[0] cyclic']"}]}}}
+                """;
+        AgentEvent event = AgentEvent.builder()
+                .payload(checkpointPayload)
+                .createdAt(System.currentTimeMillis() / 1000L - 3600)
+                .build();
+        when(events.findCheckpointsContaining(anyString(), org.mockito.ArgumentMatchers.anyLong()))
+                .thenReturn(List.of(event));
+        DebtItemSyncService service = service(logs, mock(AppLogConfigRepository.class), snapshots, events, repo);
+
+        service.sync();
+
+        ArgumentCaptor<WorkbenchItem> captor = ArgumentCaptor.forClass(WorkbenchItem.class);
+        verify(repo, org.mockito.Mockito.times(2)).upsertItem(captor.capture());
+        java.util.Set<String> keys = new java.util.HashSet<>();
+        for (WorkbenchItem item : captor.getAllValues()) {
+            keys.add(item.getItemKey());
+        }
+        assertEquals(java.util.Set.of("arch:ai:C:/proj/b:I-01", "arch:ai:C:/proj/a:I-02"), keys);
+        verify(snapshots, never()).findLatestByScope(anyString());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
     void ruleSnapshotIsTheFallbackWithoutFreshAiAnalysis() {
         LogAnalysisRepository logs = mock(LogAnalysisRepository.class);
         ArchDiagnosisSnapshotRepository snapshots = mock(ArchDiagnosisSnapshotRepository.class);

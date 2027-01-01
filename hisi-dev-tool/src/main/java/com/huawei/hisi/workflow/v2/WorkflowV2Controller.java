@@ -70,7 +70,7 @@ public class WorkflowV2Controller extends WorkflowController {
         if (def == null) {
             return ApiResponse.error(400, "unknown workflowType: " + request.workflowType());
         }
-        Map<String, Object> input = request.input() == null ? Map.of() : request.input();
+        Map<String, Object> input = resolveInputProjectPaths(request.input());
         if (!(input.get("projectPaths") instanceof List<?> paths) || paths.isEmpty()) {
             return ApiResponse.error(400, "input.projectPaths is required");
         }

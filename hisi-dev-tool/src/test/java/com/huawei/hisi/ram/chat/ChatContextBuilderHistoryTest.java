@@ -134,7 +134,18 @@ class ChatContextBuilderHistoryTest {
                 .doesNotContain("generate_project_overview")
                 .doesNotContain("grep_project")
                 .doesNotContain("工具调用上限 10 轮")
-                .contains("约 300 秒");
+                .contains("约 900 秒");
+    }
+
+    @Test
+    @DisplayName("多仓提示词：列出的每个作用域都带仓库/物理路径说明")
+    void multipleScopesIncludeCatalogHints() {
+        String prompt = builder.buildSystemPrompt(List.of("repo_a", "repo_b"));
+        assertThat(prompt)
+                .contains("[项目路径 / Project Path]")
+                .contains("- repo_a")
+                .contains("- repo_b")
+                .contains("本会话绑定多个仓库");
     }
 
     @Test

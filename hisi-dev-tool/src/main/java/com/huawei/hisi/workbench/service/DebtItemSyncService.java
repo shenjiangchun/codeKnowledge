@@ -26,6 +26,7 @@ import java.time.LocalDate;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -428,8 +429,8 @@ public class DebtItemSyncService {
         Set<String> ruleProjects = new LinkedHashSet<>();
         long freshAfter = System.currentTimeMillis() / 1000L - ARCH_AI_FRESH_SECONDS;
 
-        // 每个项目取 7 天内最新一次深度分析；项目名集合同时供规则快照回退
-        Map<String, ArchAnalysis> aiIssuesByProject = new HashMap<>();
+        // 每个项目取 7 天内最新一次深度分析；项目名集合同时供规则快照回退（LinkedHashMap 保持入参项目顺序，供多仓归属兜底）
+        Map<String, ArchAnalysis> aiIssuesByProject = new LinkedHashMap<>();
         for (AgentEvent event : agentEventRepository.findCheckpointsContaining(ARCH_REACT_NODE, freshAfter)) {
             Map<String, Object> payload = parseJson(event.getPayload());
             if (payload == null || !ARCH_REACT_NODE.equals(asString(payload.get("nodeName")))) {
@@ -455,9 +456,23 @@ public class DebtItemSyncService {
             }
         }
 
+        // 同一次多仓深度分析会出现在它覆盖的每个项目下：待办只落一份，按问题证据所属仓库归属，
+        // 不能把同一批跨仓问题复制到每个仓库的待办表里（v8 多仓实测：4 仓分析会把每条问题复制 4 份）。
+        Map<Long, ArchAnalysis> activeAnalysis = new LinkedHashMap<>();
+        Map<Long, List<String>> projectsByAnalysis = new LinkedHashMap<>();
         for (Map.Entry<String, ArchAnalysis> entry : aiIssuesByProject.entrySet()) {
-            for (Map<String, Object> issue : entry.getValue().issues()) {
-                items.add(toArchAiItem(entry.getKey(), issue, entry.getValue()));
+            ArchAnalysis analysis = entry.getValue();
+            activeAnalysis.putIfAbsent(analysis.sessionId(), analysis);
+            projectsByAnalysis.computeIfAbsent(analysis.sessionId(), k -> new ArrayList<>()).add(entry.getKey());
+        }
+        for (ArchAnalysis analysis : activeAnalysis.values()) {
+            List<String> projects = projectsByAnalysis.getOrDefault(analysis.sessionId(), List.of());
+            if (projects.isEmpty()) {
+                continue;
+            }
+            for (Map<String, Object> issue : analysis.issues()) {
+                String target = targetProjectOf(issue, projects);
+                items.add(toArchAiItem(target, issue, analysis));
             }
         }
 
@@ -646,6 +661,24 @@ public class DebtItemSyncService {
             }
         }
         return out;
+    }
+
+    /** 多仓分析的问题归属：优先取问题证据里引用的仓库作用域；没有线索时退到第一个仓库。 */
+    static String targetProjectOf(Map<String, Object> issue, List<String> projects) {
+        if (projects == null || projects.isEmpty()) {
+            return "";
+        }
+        if (projects.size() == 1) {
+            return projects.get(0);
+        }
+        String text = String.valueOf(issue).toLowerCase(java.util.Locale.ROOT);
+        for (String project : projects) {
+            if (project != null && !project.isBlank()
+                    && text.contains(project.toLowerCase(java.util.Locale.ROOT))) {
+                return project;
+            }
+        }
+        return projects.get(0);
     }
 
     /** 证据引用在报告里是形如 "['a', 'b']" 的字符串，拆回条目。 */

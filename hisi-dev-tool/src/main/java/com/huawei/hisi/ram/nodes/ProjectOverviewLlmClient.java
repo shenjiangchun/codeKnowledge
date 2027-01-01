@@ -226,13 +226,29 @@ public class ProjectOverviewLlmClient {
     private String buildUserPrompt(ProjectOverviewNode.ProjectOverviewContext ctx, String projectPath,
                                    String question, Map<String, Object> nodeInput) {
         StringBuilder sb = new StringBuilder();
+        List<ProjectOverviewNode.RepoScan> scans = ctx.repoScans == null ? List.of() : ctx.repoScans;
+        boolean multiRepo = scans.size() > 1;
 
-        sb.append("## 项目路径\n").append(projectPath).append("\n\n");
-        sb.append(RejectionFeedback.promptBlock(RejectionFeedback.of(nodeInput)));
-
-        // 先给确定性事实：包体量、控制器依赖、图谱新鲜度都以此为准，图谱数据只用来补充调用关系
-        if (ctx.facts != null) {
-            sb.append(ProjectFactsScanner.promptBlock(ctx.facts, ctx.freshness)).append("\n");
+        if (!multiRepo) {
+            sb.append("## 项目路径\n").append(projectPath).append("\n\n");
+            sb.append(RejectionFeedback.promptBlock(RejectionFeedback.of(nodeInput)));
+            // 先给确定性事实：包体量、控制器依赖、图谱新鲜度都以此为准，图谱数据只用来补充调用关系
+            if (ctx.facts != null) {
+                sb.append(ProjectFactsScanner.promptBlock(ctx.facts, ctx.freshness)).append("\n");
+            }
+        } else {
+            sb.append("## 项目路径（多仓 ").append(scans.size()).append(" 个仓库）\n");
+            for (ProjectOverviewNode.RepoScan scan : scans) {
+                sb.append("- **").append(scan.label()).append("**：")
+                        .append(com.huawei.hisi.v8.V8Identity.describeScope(scan.projectPath())).append("\n");
+            }
+            sb.append("\n本项目绑定多个仓库：请按仓库分别归纳，结论与证据必须标明所属仓库；"
+                    + "不要把某个仓库的模块、类、入口或统计归到另一个仓库；每个仓库的确定性扫描与新鲜度见下。\n\n");
+            sb.append(RejectionFeedback.promptBlock(RejectionFeedback.of(nodeInput)));
+            for (ProjectOverviewNode.RepoScan scan : scans) {
+                sb.append("### 仓库 ").append(scan.label()).append("（").append(scan.projectPath()).append("）\n");
+                sb.append(ProjectFactsScanner.promptBlock(scan.facts(), scan.freshness())).append("\n");
+            }
         }
 
         // User's question (if provided)
@@ -244,12 +260,23 @@ public class ProjectOverviewLlmClient {
         sb.append("## 入口点数据\n");
         List<Entry> entries = ctx.entryPoints == null ? List.of() : ctx.entryPoints;
         sb.append("共 ").append(entries.size()).append(" 个入口点");
-        if (ctx.freshness != null && ctx.freshness.staleClasses() > 0) {
-            sb.append("（图谱里所属的类已不存在、被过滤掉的另有 ").append(ctx.freshness.staleClasses()).append(" 个）");
+        int staleCount = ctx.freshness == null ? 0 : ctx.freshness.staleClasses();
+        if (staleCount > 0) {
+            sb.append("（图谱里所属的类在所属仓库源码里已不存在、被过滤掉的另有 ").append(staleCount).append(" 个）");
         }
         sb.append("：\n");
         for (Entry e : entries.stream().limit(20).toList()) {
-            sb.append("- ").append(e.type() != null ? e.type() : "UNKNOWN")
+            if (multiRepo) {
+                String label = labelOfProjectPath(scans, e.projectPath());
+                if (!label.isBlank()) {
+                    sb.append("- [").append(label).append("] ");
+                } else {
+                    sb.append("- ");
+                }
+            } else {
+                sb.append("- ");
+            }
+            sb.append(e.type() != null ? e.type() : "UNKNOWN")
               .append(": ").append(e.className() != null ? e.className() : "?")
               .append("#").append(e.methodName() != null ? e.methodName() : "?");
             // HTTP 入口带上动词和路径，模型才说得出这条链是哪个业务接口
@@ -344,12 +371,26 @@ public class ProjectOverviewLlmClient {
         return basis.stripLeading().replaceFirst("^依据\\s*[:：]?\\s*", "").strip();
     }
 
+    private static String labelOfProjectPath(List<ProjectOverviewNode.RepoScan> scans, String projectPath) {
+        if (projectPath == null || projectPath.isBlank()) {
+            return "";
+        }
+        for (ProjectOverviewNode.RepoScan scan : scans) {
+            if (projectPath.equals(scan.projectPath())) {
+                return scan.label();
+            }
+        }
+        return com.huawei.hisi.v8.V8Identity.labelOfScope(projectPath);
+    }
+
     private Map<String, Object> minimalOutput(ProjectOverviewNode.ProjectOverviewContext ctx, String question) {
         Map<String, Object> out = new LinkedHashMap<>();
         int entries = ctx.entryPoints != null ? ctx.entryPoints.size() : 0;
         out.put("entry_points_summary", "共 " + entries + " 个入口点");
         out.put("core_call_chains", List.of());
-        boolean scanned = ctx.facts != null && !ctx.facts.isEmpty();
+        boolean multiRepo = ctx.repoScans != null && ctx.repoScans.size() > 1;
+        boolean scanned = (ctx.facts != null && !ctx.facts.isEmpty())
+                || (ctx.repoScans != null && ctx.repoScans.stream().anyMatch(s -> s.facts() != null && !s.facts().isEmpty()));
         out.put("modules_analysis", scanned
                 ? "模型不可用：各包体量、最大的类见报告里的确定性扫描结果。"
                 : "请先生成知识图谱以获取详细模块分析");
@@ -373,11 +414,30 @@ public class ProjectOverviewLlmClient {
 
     /** 模型不可用时的报告：把确定性扫描结果排成表。 */
     private String deterministicReport(ProjectOverviewNode.ProjectOverviewContext ctx, String question) {
+        if (ctx.repoScans != null && ctx.repoScans.size() > 1) {
+            StringBuilder md = new StringBuilder("## 多仓项目现状（确定性扫描，模型不可用）\n\n");
+            if (question != null && !question.isBlank()) {
+                md.append("用户问题「").append(question).append("」需要模型结合图谱数据回答，本次没有生成。\n\n");
+            }
+            for (ProjectOverviewNode.RepoScan scan : ctx.repoScans) {
+                md.append("### 仓库 ").append(scan.label()).append("（").append(scan.projectPath()).append("）\n\n");
+                md.append(scan.freshness().summary()).append("\n\n");
+                md.append(deterministicReportForFacts(scan.facts()));
+                md.append("\n");
+            }
+            return md.toString();
+        }
         ProjectFactsScanner.ProjectFacts facts = ctx.facts;
         StringBuilder md = new StringBuilder("## 项目现状（确定性扫描，模型不可用）\n\n");
         if (question != null && !question.isBlank()) {
             md.append("用户问题「").append(question).append("」需要模型结合图谱数据回答，本次没有生成。\n\n");
         }
+        md.append(deterministicReportForFacts(facts));
+        return md.toString();
+    }
+
+    private static String deterministicReportForFacts(ProjectFactsScanner.ProjectFacts facts) {
+        StringBuilder md = new StringBuilder();
         md.append("主源码 ").append(facts.sourceFiles()).append(" 个文件（Kotlin ").append(facts.kotlinFiles())
                 .append(" 个），共 ").append(facts.sourceLines()).append(" 行；");
         md.append(facts.testFiles() == 0 ? "没扫到测试源码" : "测试源码 " + facts.testFiles() + " 个文件、"

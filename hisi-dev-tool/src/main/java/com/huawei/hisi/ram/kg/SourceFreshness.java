@@ -107,8 +107,9 @@ public final class SourceFreshness {
         }
     }
 
-    /** 构建产物与工具目录：里面即使有源码也不是主源码。 */
-    private static final Set<String> SKIPPED_DIRS = Set.of(".git", "target", "build", "node_modules", "dist", ".gradle", ".idea");
+    /** 构建产物与工具目录：里面即使有源码也不是主源码（含 git worktree 副本、harness 状态目录）。 */
+    private static final Set<String> SKIPPED_DIRS = Set.of(".git", "target", "build", "node_modules", "dist",
+            ".gradle", ".idea", ".worktrees", ".claude", ".hisi-devtool");
     /** 测试源集：只在测试里有的类不算「主源码里还存在」。 */
     private static final Set<String> TEST_SOURCE_SETS = Set.of(
             "test", "tests", "androidtest", "testfixtures", "integrationtest", "unittests");
