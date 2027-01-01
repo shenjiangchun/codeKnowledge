@@ -4,6 +4,7 @@ import lombok.Data;
 import lombok.Builder;
 import lombok.NoArgsConstructor;
 import lombok.AllArgsConstructor;
+import org.springframework.data.annotation.Transient;
 import org.springframework.data.neo4j.core.schema.Id;
 import org.springframework.data.neo4j.core.schema.Node;
 import org.springframework.data.neo4j.core.schema.Property;
@@ -94,14 +95,18 @@ public class EntryPointNode {
 
     /**
      * 简要描述向量（用于语义检索）
+     *
+     * <p>2026-12-30 性能采样治理：标 @Transient，不参与 SDN 实体读写。两个 4096 维向量在
+     * {@code List<Double>} 下每个入口点要装箱 8192 个 Double，而所有实体查询/调用方都不读它
+     * （向量的写入走 Cypher {@code updateDescriptionAndEmbedding}，检索走向量索引/Cypher）。</p>
      */
-    @Property("briefEmbedding")
+    @Transient
     private List<Double> briefEmbedding;
 
     /**
-     * 详细描述向量（用于语义检索）
+     * 详细描述向量（用于语义检索）——同上，@Transient 避免实体加载时整列装箱。
      */
-    @Property("detailedEmbedding")
+    @Transient
     private List<Double> detailedEmbedding;
 
     /**

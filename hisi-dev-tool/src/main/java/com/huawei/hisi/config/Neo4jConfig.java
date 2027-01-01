@@ -183,11 +183,14 @@ public class Neo4jConfig {
             if (source == null || source.isNull()) {
                 return null;
             }
-            // 使用驱动内置转换，将每个 FloatValue 解包为 Java Double
-            List<Double> list = source.asList(org.neo4j.driver.Value::asDouble);
-            float[] result = new float[list.size()];
-            for (int i = 0; i < list.size(); i++) {
-                result[i] = list.get(i).floatValue();
+            // 2026-12-30 性能采样治理：不再 asList(Value::asDouble) 先装箱成 List<Double> 再转 float[]；
+            // 逐个元素取基本类型 float（asFloat 无 Double 装箱、无中间 List）。4096 维向量每读一次
+            // 原实现要额外分配 4096 个 Double 对象，JFR 采样中 Double.valueOf 占全部新分配的 31.8%。
+            int size = source.size();
+            float[] result = new float[size];
+            for (int i = 0; i < size; i++) {
+                org.neo4j.driver.Value element = source.get(i);
+                result[i] = element == null || element.isNull() ? 0f : element.asFloat();
             }
             return result;
         }
