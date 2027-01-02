@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test'
 
-import { api, loginToken, TARGET_PATH, waitFor } from './helpers/real'
+import { api, loginToken, targetScopeKeys, waitFor } from './helpers/real'
 
 /**
  * 修复排队（真实后端）：在途（RUNNING）满员时新运行进入 QUEUED，
@@ -14,11 +14,12 @@ const MAX_CONCURRENT = 2
 test('在途满员时新运行排队，槽位空出后自动开始', async ({ request }) => {
   const token = await loginToken(request)
 
-  // ── 1) 聚合待办，取本项目下可修复的 NEW 待办 ──
+  // ── 1) 聚合待办，取本项目下可修复的 NEW 待办（v8 id 模式下项目路径为 repoId） ──
   await api(request, token, 'POST', '/api/workbench/items/sync')
+  const scopeKeys = await targetScopeKeys(request, token)
   const items = await api(request, token, 'GET', '/api/workbench/items')
   const fresh = (items.body?.data ?? []).filter(
-    (i: any) => i.status === 'NEW' && i.projectPath === TARGET_PATH && !i.currentRunId,
+    (i: any) => i.status === 'NEW' && i.source === 'log' && scopeKeys.includes(i.projectPath) && !i.currentRunId,
   )
   const need = MAX_CONCURRENT + 1
   test.skip(

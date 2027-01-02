@@ -65,6 +65,22 @@ export async function api(request: APIRequestContext, token: string, method: 'GE
   return { status: response.status(), body }
 }
 
+/**
+ * v8：被分析项目在接口返回里的合法作用域键集合。
+ * 旧库/path 模式下是物理路径；id 模式下后端把 projectPath 归一成 repoId，两类值都接受。
+ */
+export async function targetScopeKeys(request: APIRequestContext, token: string): Promise<string[]> {
+  const normalize = (s: string) => s.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
+  const keys = new Set<string>([TARGET_PATH, TARGET_PATH.replace(/\\/g, '/')])
+  const identity = await api(request, token, 'GET', '/api/v8/identity')
+  for (const r of identity.body?.data?.repos ?? []) {
+    if (r.repoId && r.canonicalRoot && normalize(String(r.canonicalRoot)) === normalize(TARGET_PATH)) {
+      keys.add(String(r.repoId))
+    }
+  }
+  return [...keys]
+}
+
 /** 每隔几秒检查一次，直到条件成立或超时；返回满足条件的值。模型调用的耗时以分钟计。 */
 export async function waitFor<T>(
   probe: () => Promise<T>,

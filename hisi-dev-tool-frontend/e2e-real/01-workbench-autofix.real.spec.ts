@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test'
 
-import { api, loginToken, openAsAdmin, TARGET_PATH } from './helpers/real'
+import { api, loginToken, openAsAdmin, targetScopeKeys } from './helpers/real'
 
 /**
  * 技术债看板 + 自动修复 agent 流（真实后端、真实模型调用，被分析的项目是 java-spring-test）。
@@ -73,9 +73,13 @@ test('技术债看板聚合待办，自动修复流在监视器里确认方案�
   const finalStatus = ((await finalBadge.getAttribute('class')) ?? '').match(/\b(DONE|FAILED|ABORTED)\b/)?.[1] ?? ''
   await monitor.screenshot({ path: test.info().outputPath('02-final.png') })
 
-  // 运行记录：确认跑的是被分析项目、落在了哪个分支、改了什么
-  const runs = await api(request, await loginToken(request), 'GET', '/api/workbench/runs')
-  const run = (runs.body?.data ?? []).find((r: { projectPath: string }) => r.projectPath === TARGET_PATH)
+  // 运行记录：确认跑的是被分析项目、落在了哪个分支、改了什么（v8 id 模式下 projectPath 是 repoId）
+  const token = await loginToken(request)
+  const scopeKeys = await targetScopeKeys(request, token)
+  const runs = await api(request, token, 'GET', '/api/workbench/runs')
+  const run = (runs.body?.data ?? [])
+    .filter((r: { projectPath: string }) => scopeKeys.includes(r.projectPath))
+    .sort((a: { id: number | string }, b: { id: number | string }) => Number(b.id) - Number(a.id))[0]
   expect(run, '运行记录应指向被分析项目').toBeTruthy()
   test.info().annotations.push(
     { type: 'run', description: `runId=${run.id} status=${run.status} branch=${run.branchName ?? '-'} commit=${run.commitHash ?? '-'} error=${run.errorMessage ?? '-'}` },

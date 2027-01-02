@@ -74,14 +74,21 @@ test('日志分析：在页面上对 java-spring-test 的异常报告重新分�
   await page.screenshot({ path: test.info().outputPath('02-report-detail.png'), fullPage: true })
 })
 
-/** 已有的本项目报告：错误类型与服务名都对得上的那一条。 */
+/**
+ * 已有的本项目报告：错误类型、服务名与目标堆栈（createUser）都对得上的那一条。
+ * 旧库里可能有同服务同异常类型但指向别的堆栈的报告（如 getUserById），不能只按类型挑。
+ */
 async function findReport(token: string, request: APIRequestContext) {
   const listed = await api(request, token, 'GET', '/api/log/reports?page=1&pageSize=50')
-  const hit = (listed.body?.data?.list ?? []).find(
+  const candidates = (listed.body?.data?.list ?? []).filter(
     (r: { serviceName?: string; errorType?: string }) =>
       r.serviceName === SERVICE_NAME && r.errorType === 'NullPointerException',
   )
-  return hit ? String(hit.reportId) : ''
+  for (const candidate of candidates) {
+    const detail = await api(request, token, 'GET', `/api/v2/log/report/${candidate.reportId}`)
+    if (JSON.stringify(detail.body ?? '').includes('createUser')) return String(candidate.reportId)
+  }
+  return ''
 }
 
 /** 等报告到终态，返回状态。 */
