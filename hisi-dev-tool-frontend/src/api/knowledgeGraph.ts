@@ -164,6 +164,12 @@ export interface PageResult<T> {
   pageSize: number
 }
 
+/** 多仓同名方法/入口消歧：nodeId 精确指定方法；projectPath 收窄到目标仓库。 */
+export interface KgScopeOptions {
+  nodeId?: string
+  projectPath?: string
+}
+
 export interface CallChainNode {
   nodeId: string
   callerId: string | null
@@ -477,20 +483,24 @@ export const knowledgeGraphApi = {
   // 调用链 & 入口查询 — V2
   // ============================================================
 
-  /** 根入口与直接调用方；crossService（默认开）时别的微服务隔着机机接口调进来的也算，带 serviceName / crossService */
-  getRootEntries(className: string, methodName: string, projectPaths: string[], crossService?: boolean) {
+  /** 根入口与直接调用方；crossService（默认开）时别的微服务隔着机机接口调进来的也算，带 serviceName / crossService；scope 用于多仓同名方法消歧 */
+  getRootEntries(className: string, methodName: string, projectPaths: string[], crossService?: boolean, scope?: KgScopeOptions) {
     const params: Record<string, string | string[] | boolean> = { className, methodName, projectPaths }
     if (crossService !== undefined) params.crossService = crossService
+    if (scope?.nodeId) params.nodeId = scope.nodeId
+    if (scope?.projectPath) params.projectPath = scope.projectPath
     return request.get<RootEntriesResponse>('/v2/knowledge-graph/root-entries', {
       params
     })
   },
 
-  /** 方法的下游调用链图；crossService（默认开）时沿 CALLS_REMOTE 进到被调服务继续展开 */
-  getCalleesTree(className: string, methodName: string, projectPaths: string[], maxDepth?: number, crossService?: boolean) {
+  /** 方法的下游调用链图；crossService（默认开）时沿 CALLS_REMOTE 进到被调服务继续展开；scope 用于多仓同名方法消歧 */
+  getCalleesTree(className: string, methodName: string, projectPaths: string[], maxDepth?: number, crossService?: boolean, scope?: KgScopeOptions) {
     const params: Record<string, string | string[] | number | boolean> = { className, methodName, projectPaths }
     if (maxDepth !== undefined) params.maxDepth = maxDepth
     if (crossService !== undefined) params.crossService = crossService
+    if (scope?.nodeId) params.nodeId = scope.nodeId
+    if (scope?.projectPath) params.projectPath = scope.projectPath
     return request.get<CallChainGraphData>('/v2/knowledge-graph/callees-tree', {
       params
     })
@@ -539,10 +549,11 @@ export const knowledgeGraphApi = {
   // 调用链查询 — V2
   // ============================================================
 
-  /** 入口的调用链视图；crossService（默认开）时链路里有被调到的别的微服务的方法，节点带 serviceName、边带 remote */
-  getCallChainByKey(entryKey: string, projectPaths: string[], crossService?: boolean) {
+  /** 入口的调用链视图；crossService（默认开）时链路里有被调到的别的微服务的方法，节点带 serviceName、边带 remote；projectPath 用于多仓同名入口消歧 */
+  getCallChainByKey(entryKey: string, projectPaths: string[], crossService?: boolean, projectPath?: string) {
     const params: Record<string, string | string[] | boolean> = { entryKey, projectPaths }
     if (crossService !== undefined) params.crossService = crossService
+    if (projectPath) params.projectPath = projectPath
     return request.get<CallChainView>('/v2/knowledge-graph/call-chain/by-key', {
       params
     })
@@ -554,9 +565,11 @@ export const knowledgeGraphApi = {
     })
   },
 
-  getMethodsByClass(className: string, projectPaths: string[]) {
+  getMethodsByClass(className: string, projectPaths: string[], projectPath?: string) {
+    const params: Record<string, string | string[]> = { className, projectPaths }
+    if (projectPath) params.projectPath = projectPath
     return request.get<MethodNode[]>('/v2/knowledge-graph/method/by-class', {
-      params: { className, projectPaths }
+      params
     })
   },
 
@@ -576,6 +589,7 @@ export const knowledgeGraphApi = {
     includeCycles?: boolean,
     maxDepth?: number,
     crossService?: boolean,
+    projectPath?: string,
   ) {
     const params: Record<string, string | boolean | string[] | number> = { entryKey, projectPaths }
     if (includeCycles !== undefined) {
@@ -586,6 +600,9 @@ export const knowledgeGraphApi = {
     }
     if (crossService !== undefined) {
       params.crossService = crossService
+    }
+    if (projectPath) {
+      params.projectPath = projectPath
     }
     return request.get<CallChainGraphData>('/v2/knowledge-graph/call-chain/graph', {
       params

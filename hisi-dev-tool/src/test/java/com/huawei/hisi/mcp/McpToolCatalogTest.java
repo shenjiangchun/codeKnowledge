@@ -61,13 +61,13 @@ class McpToolCatalogTest {
         out.put("apm_start_session", params("projectPath", p(true, "string"), "targetPort", p(false, "number"), "serviceName", p(false, "string")));
         out.put("apm_stop_session", params("sessionId", p(true, "string")));
         out.put("hybrid_search", params("query", p(true, "string"), "projectPath", p(false, "string"), "projectPaths", p(false, "array"), "limit", p(false, "number"), "graphDepth", p(false, "number"), "language", p(false, "string", "java", "python")));
-        out.put("kg_affecting", params("className", p(true, "string"), "methodName", p(true, "string"), "projectPaths", p(true, "array"), "projectPath", p(false, "string"), "crossService", p(false, "boolean"), "language", p(false, "string", "java", "python", "typescript")));
+        out.put("kg_affecting", params("className", p(false, "string"), "methodName", p(false, "string"), "projectPaths", p(true, "array"), "projectPath", p(false, "string"), "nodeId", p(false, "string"), "crossService", p(false, "boolean"), "language", p(false, "string", "java", "python", "typescript")));
         out.put("kg_api_consumers", params("entryId", p(true, "string")));
         out.put("kg_backend_deps", params("apiClientId", p(true, "string")));
         out.put("kg_blast_radius", params("nodeId", p(true, "string"), "projectPaths", p(true, "array"), "projectPath", p(false, "string"), "language", p(false, "string", "java", "python", "typescript"), "maxDepth", p(false, "number")));
         out.put("kg_bridge_stats", params("projectPaths", p(true, "array"), "projectPath", p(false, "string"), "language", p(false, "string", "java", "python", "typescript")));
         out.put("kg_bridges", params("nodeId", p(true, "string"), "projectPaths", p(true, "array"), "projectPath", p(false, "string"), "language", p(false, "string", "java", "python", "typescript")));
-        out.put("kg_callees_tree", params("className", p(true, "string"), "methodName", p(true, "string"), "maxDepth", p(false, "number"), "projectPaths", p(true, "array"), "projectPath", p(false, "string"), "crossService", p(false, "boolean"), "language", p(false, "string", "java", "python", "typescript")));
+        out.put("kg_callees_tree", params("className", p(false, "string"), "methodName", p(false, "string"), "maxDepth", p(false, "number"), "projectPaths", p(true, "array"), "projectPath", p(false, "string"), "nodeId", p(false, "string"), "crossService", p(false, "boolean"), "language", p(false, "string", "java", "python", "typescript")));
         out.put("kg_dashboard", params("projectPaths", p(true, "array"), "projectPath", p(false, "string"), "language", p(false, "string")));
         out.put("kg_domains", params("projectPaths", p(true, "array"), "projectPath", p(false, "string"), "language", p(false, "string")));
         out.put("kg_downstream", params("nodeId", p(true, "string"), "maxDepth", p(false, "number"), "projectPaths", p(true, "array"), "projectPath", p(false, "string"), "crossService", p(false, "boolean"), "language", p(false, "string", "java", "python", "typescript")));
@@ -82,7 +82,7 @@ class McpToolCatalogTest {
         out.put("kg_method_detail", params("nodeId", p(true, "string"), "projectPaths", p(true, "array"), "projectPath", p(false, "string"), "language", p(false, "string", "java", "python", "typescript")));
         out.put("kg_mq_chain", params("topic", p(true, "string"), "projectPaths", p(true, "array"), "projectPath", p(false, "string"), "language", p(false, "string", "java", "python", "typescript")));
         out.put("kg_mybatis_sql", params("mapperInterface", p(false, "string"), "statementType", p(false, "string", "SELECT", "INSERT", "UPDATE", "DELETE"), "projectPaths", p(true, "array"), "projectPath", p(false, "string"), "language", p(false, "string", "java", "python", "typescript")));
-        out.put("kg_root_entries", params("className", p(true, "string"), "methodName", p(true, "string"), "projectPaths", p(true, "array"), "projectPath", p(false, "string"), "crossService", p(false, "boolean"), "language", p(false, "string", "java", "python", "typescript")));
+        out.put("kg_root_entries", params("className", p(false, "string"), "methodName", p(false, "string"), "projectPaths", p(true, "array"), "projectPath", p(false, "string"), "nodeId", p(false, "string"), "crossService", p(false, "boolean"), "language", p(false, "string", "java", "python", "typescript")));
         out.put("kg_select_scope", params("action", p(true, "string", "list", "set", "get", "clear"), "projectPaths", p(false, "array")));
         out.put("kg_service_topology", params("projectPaths", p(true, "array"), "projectPath", p(false, "string"), "language", p(false, "string")));
         out.put("kg_status", params("projectPaths", p(true, "array"), "projectPath", p(false, "string"), "language", p(false, "string", "java", "python", "typescript")));

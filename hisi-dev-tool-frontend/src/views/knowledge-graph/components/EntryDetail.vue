@@ -308,13 +308,17 @@ const loadChain = async () => {
     const [chainResult, graphResult] = await Promise.all([
       knowledgeGraphApi.getCallChainByKey(
         props.entry.entryKey,
-        props.projectPaths ?? []
+        props.projectPaths ?? [],
+        undefined,
+        props.projectPath
       ),
       knowledgeGraphApi.getCallChainGraph(
         props.entry.entryKey,
         props.projectPaths ?? [],
         true, // includeCycles
-        50 // maxDepth
+        50, // maxDepth
+        undefined,
+        props.projectPath
       )
     ])
 

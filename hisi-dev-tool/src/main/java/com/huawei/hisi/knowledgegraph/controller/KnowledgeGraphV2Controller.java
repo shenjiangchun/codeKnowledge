@@ -57,24 +57,31 @@ public class KnowledgeGraphV2Controller {
         return v1.getGitStatus(null, projectPaths);
     }
 
-    /** 根入口：{@code crossService} 默认开启，别的微服务隔着机机接口调进来的入口也算，带 serviceName / crossService。 */
+    /**
+     * 根入口：{@code crossService} 默认开启，别的微服务隔着机机接口调进来的入口也算，带 serviceName / crossService。
+     * 多仓契约：nodeId 精确指定方法；或 projectPath 收窄仓库；同名方法跨多仓且未消歧返回 400。
+     */
     @GetMapping("/root-entries")
     public ApiResponse<Map<String, Object>> getRootEntries(
-            @RequestParam String className,
-            @RequestParam String methodName,
-            @RequestParam List<String> projectPaths,
+            @RequestParam(required = false) String className,
+            @RequestParam(required = false) String methodName,
+            @RequestParam(required = false) String nodeId,
+            @RequestParam(required = false) String projectPath,
+            @RequestParam(required = false) List<String> projectPaths,
             @RequestParam(defaultValue = "true") boolean crossService) {
-        return v1.getRootEntries(className, methodName, null, projectPaths, crossService);
+        return v1.getRootEntries(className, methodName, projectPath, projectPaths, nodeId, crossService);
     }
 
     @GetMapping("/callees-tree")
     public ApiResponse<CallChainGraphResponse> getCalleesTree(
-            @RequestParam String className,
-            @RequestParam String methodName,
-            @RequestParam List<String> projectPaths,
+            @RequestParam(required = false) String className,
+            @RequestParam(required = false) String methodName,
+            @RequestParam(required = false) String nodeId,
+            @RequestParam(required = false) String projectPath,
+            @RequestParam(required = false) List<String> projectPaths,
             @RequestParam(defaultValue = "10") int maxDepth,
             @RequestParam(defaultValue = "true") boolean crossService) {
-        return v1.getCalleesTree(className, methodName, null, projectPaths, maxDepth, crossService);
+        return v1.getCalleesTree(className, methodName, projectPath, projectPaths, maxDepth, crossService, nodeId);
     }
 
     @GetMapping("/entry-types")
@@ -99,19 +106,21 @@ public class KnowledgeGraphV2Controller {
     @GetMapping("/call-chain/by-key")
     public ApiResponse<Map<String, Object>> getCallChainByKey(
             @RequestParam String entryKey,
-            @RequestParam List<String> projectPaths,
+            @RequestParam(required = false) String projectPath,
+            @RequestParam(required = false) List<String> projectPaths,
             @RequestParam(defaultValue = "true") boolean crossService) {
-        return v1.getCallChainByKey(entryKey, null, projectPaths, crossService);
+        return v1.getCallChainByKey(entryKey, projectPath, projectPaths, crossService);
     }
 
     @GetMapping("/call-chain/graph")
     public ApiResponse<CallChainGraphResponse> getCallChainGraph(
             @RequestParam String entryKey,
-            @RequestParam List<String> projectPaths,
+            @RequestParam(required = false) String projectPath,
+            @RequestParam(required = false) List<String> projectPaths,
             @RequestParam(defaultValue = "true") boolean includeCycles,
             @RequestParam(defaultValue = "50") int maxDepth,
             @RequestParam(defaultValue = "true") boolean crossService) {
-        return v1.getCallChainGraph(entryKey, null, projectPaths, includeCycles, maxDepth, crossService);
+        return v1.getCallChainGraph(entryKey, projectPath, projectPaths, includeCycles, maxDepth, crossService);
     }
 
     /** 向上调用链：从某方法往上追溯到入口；跨服务时别的微服务调进来的调用方也会带出来。 */
@@ -133,14 +142,16 @@ public class KnowledgeGraphV2Controller {
         return v1.getDownstreamCallChain(nodeId, null, projectPaths, maxDepth, crossService);
     }
 
-    /** 哪些入口会调用指定方法；跨服务时别的微服务的入口也算受影响。 */
+    /** 哪些入口会调用指定方法；跨服务时别的微服务的入口也算受影响。支持 nodeId / projectPath 多仓消歧。 */
     @GetMapping("/call-chain/affecting")
     public ApiResponse<List<Map<String, Object>>> getCallChainsAffecting(
-            @RequestParam String className,
-            @RequestParam String methodName,
-            @RequestParam List<String> projectPaths,
+            @RequestParam(required = false) String className,
+            @RequestParam(required = false) String methodName,
+            @RequestParam(required = false) String nodeId,
+            @RequestParam(required = false) String projectPath,
+            @RequestParam(required = false) List<String> projectPaths,
             @RequestParam(defaultValue = "true") boolean crossService) {
-        return v1.getCallChainsAffecting(className, methodName, null, projectPaths, crossService);
+        return v1.getCallChainsAffecting(className, methodName, projectPath, projectPaths, crossService, nodeId);
     }
 
     /**
@@ -179,8 +190,9 @@ public class KnowledgeGraphV2Controller {
     @GetMapping("/method/by-class")
     public ApiResponse<List<Map<String, Object>>> getMethodsByClass(
             @RequestParam String className,
-            @RequestParam List<String> projectPaths) {
-        return v1.getMethodsByClass(className, null, projectPaths);
+            @RequestParam(required = false) String projectPath,
+            @RequestParam(required = false) List<String> projectPaths) {
+        return v1.getMethodsByClass(className, projectPath, projectPaths);
     }
 
     @GetMapping("/bridge-stats")

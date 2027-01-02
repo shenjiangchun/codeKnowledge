@@ -781,6 +781,13 @@ const buildMethodSignature = (node: ChainNode): string => {
   return className ? `${className}.${methodName}` : methodName
 }
 
+// 后端方法节点 id 以 "仓标识:" 开头；仅把真实节点 id 当作多仓消歧的 nodeId 传给后端
+const scopeIdOf = (node: ChainNode): string | undefined => {
+  const raw = node.nodeId || node.id
+  if (!raw || raw.startsWith('node_')) return undefined
+  return raw
+}
+
 // 向上查询
 const queryUpstream = async () => {
   hideContextMenu()
@@ -788,7 +795,7 @@ const queryUpstream = async () => {
   if (!node) return
 
   const method = buildMethodSignature(node)
-  await doRecursiveQuery('upstream', method)
+  await doRecursiveQuery('upstream', method, scopeIdOf(node))
 }
 
 // 向下查询
@@ -798,7 +805,7 @@ const queryDownstream = async () => {
   if (!node) return
 
   const method = buildMethodSignature(node)
-  await doRecursiveQuery('downstream', method)
+  await doRecursiveQuery('downstream', method, scopeIdOf(node))
 }
 
 // 跳转到方法引用分析页面 - 向上
@@ -828,12 +835,12 @@ const viewDetails = () => {
 // 列表视图中的快速查询
 const queryUpstreamForNode = (node: ChainNode) => {
   const method = buildMethodSignature(node)
-  doRecursiveQuery('upstream', method)
+  doRecursiveQuery('upstream', method, scopeIdOf(node))
 }
 
 const queryDownstreamForNode = (node: ChainNode) => {
   const method = buildMethodSignature(node)
-  doRecursiveQuery('downstream', method)
+  doRecursiveQuery('downstream', method, scopeIdOf(node))
 }
 
 // 从详情弹窗向上查询
@@ -841,7 +848,7 @@ const queryUpstreamFromDialog = async () => {
   if (!selectedNode.value) return
   const method = buildMethodSignature(selectedNode.value)
   showDetail.value = false
-  await doRecursiveQuery('upstream', method)
+  await doRecursiveQuery('upstream', method, scopeIdOf(selectedNode.value))
 }
 
 // 从详情弹窗向下查询
@@ -849,11 +856,11 @@ const queryDownstreamFromDialog = async () => {
   if (!selectedNode.value) return
   const method = buildMethodSignature(selectedNode.value)
   showDetail.value = false
-  await doRecursiveQuery('downstream', method)
+  await doRecursiveQuery('downstream', method, scopeIdOf(selectedNode.value))
 }
 
 // 执行递归查询
-const doRecursiveQuery = async (type: 'upstream' | 'downstream', method: string) => {
+const doRecursiveQuery = async (type: 'upstream' | 'downstream', method: string, nodeId?: string) => {
   loadingRecursive.value = true
   showRecursiveResult.value = true
   isUpstreamQuery.value = type === 'upstream'
@@ -876,9 +883,10 @@ const doRecursiveQuery = async (type: 'upstream' | 'downstream', method: string)
     }
 
     // 使用知识图谱 API（已通过 request 工具自动解包 ApiResponse）
+    const scope = nodeId ? { nodeId } : undefined
     if (type === 'upstream') {
       // 单次调用：root-entries 返回根入口 + 直接调用方
-      const resp = await knowledgeGraphApi.getRootEntries(className, methodName, paths) as unknown as { rootEntries: RootEntryInfo[]; directCallers: CallerInfo[] }
+      const resp = await knowledgeGraphApi.getRootEntries(className, methodName, paths, undefined, scope) as unknown as { rootEntries: RootEntryInfo[]; directCallers: CallerInfo[] }
       const roots = resp?.rootEntries ?? []
       const callers = resp?.directCallers ?? []
 
@@ -904,7 +912,7 @@ const doRecursiveQuery = async (type: 'upstream' | 'downstream', method: string)
       }
     } else {
       // 向下：调用 callees-tree 拿完整树（带 depth）
-      const graph = await knowledgeGraphApi.getCalleesTree(className, methodName, paths, 10) as unknown as CallChainGraphData
+      const graph = await knowledgeGraphApi.getCalleesTree(className, methodName, paths, 10, undefined, scope) as unknown as CallChainGraphData
       if (!graph || !Array.isArray(graph.nodes)) {
         recursiveData.value = []
         ElMessage.info('未找到相关数据')

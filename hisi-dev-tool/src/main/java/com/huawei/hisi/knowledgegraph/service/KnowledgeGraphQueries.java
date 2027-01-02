@@ -41,9 +41,13 @@ public interface KnowledgeGraphQueries {
 
     ApiResponse<List<Map<String, Object>>> getCallChainsAffecting( String className, String methodName, String projectPath, List<String> projectPaths, boolean crossService);
     ApiResponse<List<Map<String, Object>>> getCallChainsAffecting( String className, String methodName, String projectPath, List<String> projectPaths);
+    /** 多仓消歧：nodeId 精确指定方法（className/methodName 可空）；或 projectPath 收窄仓库，否则同名跨仓返回 400。 */
+    ApiResponse<List<Map<String, Object>>> getCallChainsAffecting( String className, String methodName, String projectPath, List<String> projectPaths, boolean crossService, String nodeId);
 
     ApiResponse<CallChainGraphResponse> getCalleesTree( String className, String methodName, String projectPath, List<String> projectPaths, int maxDepth, boolean crossService);
     ApiResponse<CallChainGraphResponse> getCalleesTree( String className, String methodName, String projectPath, List<String> projectPaths, int maxDepth);
+    /** 多仓消歧：nodeId 精确指定方法（className/methodName 可空）；或 projectPath 收窄仓库，否则同名跨仓返回 400。 */
+    ApiResponse<CallChainGraphResponse> getCalleesTree( String className, String methodName, String projectPath, List<String> projectPaths, int maxDepth, boolean crossService, String nodeId);
 
     ApiResponse<Map<String, Object>> getClassEgoNet( String projectPath, List<String> projectPaths, List<String> packages);
 
@@ -83,6 +87,8 @@ public interface KnowledgeGraphQueries {
 
     ApiResponse<Map<String, Object>> getRootEntries( String className, String methodName, String projectPath, List<String> projectPaths, boolean crossService);
     ApiResponse<Map<String, Object>> getRootEntries( String className, String methodName, String projectPath, List<String> projectPaths);
+    /** 多仓消歧：nodeId 精确指定方法（className/methodName 可空）；或 projectPath 收窄仓库，否则同名跨仓返回 400。 */
+    ApiResponse<Map<String, Object>> getRootEntries( String className, String methodName, String projectPath, List<String> projectPaths, String nodeId, boolean crossService);
 
     ApiResponse<Map<String, Object>> getServiceTopology( String projectPath, List<String> projectPaths, String language);
 

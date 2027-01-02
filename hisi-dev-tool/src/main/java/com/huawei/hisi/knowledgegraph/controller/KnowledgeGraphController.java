@@ -682,30 +682,137 @@ public class KnowledgeGraphController implements KnowledgeGraphQueries {
         return counts;
     }
 
+    /** 多仓查询作用域：显式 projectPath 收窄到该作用域（优先于 projectPaths），用于同名类/入口歧义消解。 */
+    private static List<String> scopePaths(String projectPath, List<String> projectPaths) {
+        if (projectPath != null && !projectPath.isBlank()) {
+            return ProjectPathResolver.resolve(projectPath, null);
+        }
+        return ProjectPathResolver.resolve(null, projectPaths);
+    }
+
+    /** 候选方法是否跨多个仓库（同一仓库内的重载不算歧义）。 */
+    private static boolean ambiguousAcrossRepos(List<MethodNode> matches) {
+        return matches.stream()
+                .map(MethodNode::getProjectPath)
+                .filter(java.util.Objects::nonNull)
+                .distinct()
+                .limit(2)
+                .count() > 1;
+    }
+
+    private static String ambiguousMethodMessage(String className, String methodName, List<MethodNode> matches) {
+        Map<String, String> candidates = new LinkedHashMap<>();
+        for (MethodNode m : matches) {
+            if (m.getProjectPath() != null) {
+                candidates.putIfAbsent(m.getProjectPath(), m.getNodeId());
+            }
+        }
+        return "多仓中存在同名方法 " + className + "#" + methodName
+                + "，请用 projectPath 或 nodeId 指定目标仓库（命中：" + candidates + "）";
+    }
+
+    private static String ambiguousEntryMessage(String entryKey, List<EntryPointNode> matches) {
+        Map<String, String> candidates = new LinkedHashMap<>();
+        for (EntryPointNode e : matches) {
+            if (e.getProjectPath() != null) {
+                candidates.putIfAbsent(e.getProjectPath(), e.getEntryId());
+            }
+        }
+        return "多仓中存在同入口标识 " + entryKey + "，请用 projectPath 指定目标仓库（命中：" + candidates + "）";
+    }
+
     /**
-     * 查询方法的调用者
+     * 解析目标方法：支持 nodeId（优先，精确命中且校验作用域/类名一致）或 className+methodName；
+     * className+methodName 在多个仓库命中同名方法时返回 400 歧义错误，不再静默取第一个仓库的结果。
+     * 返回结果放在数组 [0]（方法命中）、[1]（解析后的作用域），错误响应放在 [2]。
      */
+    private Object[] resolveScopedMethod(String className, String methodName, String projectPath,
+                                         List<String> projectPaths, String nodeId, String logTag) {
+        List<String> requestedPaths = scopePaths(projectPath, projectPaths);
+        List<MethodNode> hits;
+        if (nodeId != null && !nodeId.isBlank()) {
+            MethodNode node = neo4jMethodNodeRepository.findByNodeId(nodeId).orElse(null);
+            if (node == null) {
+                return new Object[]{null, null, ApiResponse.error(404, "未找到方法: " + nodeId)};
+            }
+            List<String> paths = requestedPaths;
+            if (!paths.isEmpty() && node.getProjectPath() != null && !paths.contains(node.getProjectPath())) {
+                return new Object[]{null, null, ApiResponse.error(400, "方法节点不在查询作用域内: " + nodeId)};
+            }
+            if (className != null && !className.isBlank() && !className.equals(node.getClassName())) {
+                return new Object[]{null, null, ApiResponse.error(400, "className 与 nodeId 指向的方法不一致")};
+            }
+            if (methodName != null && !methodName.isBlank() && !methodName.equals(node.getMethodName())) {
+                return new Object[]{null, null, ApiResponse.error(400, "methodName 与 nodeId 指向的方法不一致")};
+            }
+            if (paths.isEmpty() && node.getProjectPath() != null) {
+                paths = List.of(node.getProjectPath());
+            }
+            if (paths.isEmpty()) {
+                return new Object[]{null, null, ApiResponse.error(400, "projectPath or projectPaths required")};
+            }
+            return new Object[]{List.of(node), paths, null};
+        }
+        if (className == null || className.isBlank() || methodName == null || methodName.isBlank()) {
+            return new Object[]{null, null, ApiResponse.error(400, "className+methodName 或 nodeId 必填")};
+        }
+        List<String> paths = requestedPaths;
+        if (paths.isEmpty()) {
+            return new Object[]{null, null, ApiResponse.error(400, "projectPath or projectPaths required")};
+        }
+        List<MethodNode> nodes = neo4jMethodNodeRepository.findByProjectPathsAndClassName(paths, className);
+        hits = nodes.stream().filter(n -> methodName.equals(n.getMethodName())).toList();
+        if (hits.isEmpty()) {
+            List<MethodNode> combined = neo4jMethodNodeRepository.findByProjectPathsAndClassNameAndMethodName(paths, className, methodName);
+            hits = combined.stream().filter(n -> methodName.equals(n.getMethodName())).toList();
+            if (hits.isEmpty()) {
+                hits = combined;
+            }
+        }
+        if (hits.isEmpty()) {
+            List<MethodNode> fuzzy = neo4jMethodNodeRepository.findByProjectPathsAndClassNameContaining(paths, className);
+            hits = fuzzy.stream().filter(n -> methodName.equals(n.getMethodName())).toList();
+        }
+        if (hits.isEmpty()) {
+            return new Object[]{List.of(), paths, null};
+        }
+        if (ambiguousAcrossRepos(hits)) {
+            log.info("[{}] 多仓同名方法歧义: {}#{} 命中 {}", logTag, className, methodName,
+                    hits.stream().map(MethodNode::getNodeId).toList());
+            return new Object[]{null, null, ApiResponse.error(400, ambiguousMethodMessage(className, methodName, hits))};
+        }
+        return new Object[]{hits, paths, null};
+    }
+
     /**
      * 查询方法的所有上游信息（合并接口）
      * 返回: { rootEntries: [...], directCallers: [...] }
      * - rootEntries: 沿调用链向上回溯到的根入口点（HTTP/MQ/EVENT/SCHEDULED/LIFECYCLE/FEIGN 等）
      * - directCallers: 直接调用当前方法的一层调用方（含 callType/callLine）
      * GET /api/knowledge-graph/root-entries
+     * 多仓契约：nodeId 精确指定方法；或 className+methodName + projectPath 收窄仓库；多个仓库同名且未消歧时返回 400。
      */
     @GetMapping("/root-entries")
     public ApiResponse<Map<String, Object>> getRootEntries(
-            @RequestParam String className,
-            @RequestParam String methodName,
+            @RequestParam(required = false) String className,
+            @RequestParam(required = false) String methodName,
             @RequestParam(required = false) String projectPath,
             @RequestParam(required = false) List<String> projectPaths,
+            @RequestParam(required = false) String nodeId,
             @RequestParam(defaultValue = "true") boolean crossService) {
-        return rootEntries(className, methodName, projectPath, projectPaths, crossService);
+        return rootEntries(className, methodName, projectPath, projectPaths, crossService, nodeId);
     }
 
     /** 项目内根入口（不跨服务）：内部调用方保持原语义。 */
     public ApiResponse<Map<String, Object>> getRootEntries(String className, String methodName, String projectPath,
                                                             List<String> projectPaths) {
-        return rootEntries(className, methodName, projectPath, projectPaths, false);
+        return rootEntries(className, methodName, projectPath, projectPaths, false, null);
+    }
+
+    /** 兼容旧签名（无 nodeId）。 */
+    public ApiResponse<Map<String, Object>> getRootEntries(String className, String methodName, String projectPath,
+                                                            List<String> projectPaths, boolean crossService) {
+        return rootEntries(className, methodName, projectPath, projectPaths, crossService, null);
     }
 
     /**
@@ -713,49 +820,28 @@ public class KnowledgeGraphController implements KnowledgeGraphQueries {
      *                     调进来的入口和直接调用方也带出来，各自标出所属服务
      */
     private ApiResponse<Map<String, Object>> rootEntries(String className, String methodName, String projectPath,
-                                                         List<String> projectPaths, boolean crossService) {
-
-        List<String> paths = ProjectPathResolver.resolve(projectPath, projectPaths);
-        if (paths.isEmpty()) {
-            return ApiResponse.error(400, "projectPath or projectPaths required");
-        }
-
-        log.info("[KG RootEntries] Searching for method: className={}, methodName={}, projectPaths={}, crossService={}",
-                className, methodName, paths, crossService);
-
+                                                         List<String> projectPaths, boolean crossService,
+                                                         String nodeId) {
         List<Map<String, Object>> rootEntries = new ArrayList<>();
         List<Map<String, Object>> directCallers = new ArrayList<>();
 
-        // 先尝试精确匹配
-        List<MethodNode> nodes = neo4jMethodNodeRepository.findByProjectPathsAndClassName(paths, className);
-        log.info("[KG RootEntries] Found {} nodes with exact className match", nodes.size());
-
-        // 查找节点的通用方法
-        MethodNode targetNode = nodes.stream()
-            .filter(n -> n.getMethodName().equals(methodName))
-            .findFirst()
-            .orElse(null);
-
-        // 如果没找到，尝试通过 className + methodName 组合查找
-        if (targetNode == null) {
-            log.info("[KG RootEntries] Exact match failed, trying className+methodName search");
-            List<MethodNode> combinedNodes = neo4jMethodNodeRepository.findByProjectPathsAndClassNameAndMethodName(paths, className, methodName);
-            if (!combinedNodes.isEmpty()) {
-                targetNode = combinedNodes.get(0);
-                log.info("[KG RootEntries] Found by className+methodName: {}", targetNode.getNodeId());
-            }
+        Object[] resolved = resolveScopedMethod(className, methodName, projectPath, projectPaths, nodeId, "KG RootEntries");
+        @SuppressWarnings("unchecked")
+        ApiResponse<Map<String, Object>> error = (ApiResponse<Map<String, Object>>) resolved[2];
+        if (error != null) {
+            return error;
         }
-
-        // 如果还是没找到，尝试类名模糊匹配
-        if (targetNode == null) {
-            log.info("[KG RootEntries] Still not found, trying fuzzy className search");
-            List<MethodNode> fuzzyNodes = neo4jMethodNodeRepository.findByProjectPathsAndClassNameContaining(paths, className);
-            log.info("[KG RootEntries] Found {} nodes with fuzzy className match", fuzzyNodes.size());
-            targetNode = fuzzyNodes.stream()
-                .filter(n -> n.getMethodName().equals(methodName))
-                .findFirst()
-                .orElse(null);
+        @SuppressWarnings("unchecked")
+        List<MethodNode> hits = (List<MethodNode>) resolved[0];
+        @SuppressWarnings("unchecked")
+        List<String> paths = (List<String>) resolved[1];
+        MethodNode targetNode = hits.isEmpty() ? null : hits.get(0);
+        if (targetNode != null) {
+            className = targetNode.getClassName();
+            methodName = targetNode.getMethodName();
         }
+        log.info("[KG RootEntries] Searching for method: className={}, methodName={}, projectPaths={}, crossService={}",
+                className, methodName, paths, crossService);
 
         if (targetNode == null) {
             log.warn("[KG RootEntries] Method not found: {}#{}", className, methodName);
@@ -870,66 +956,55 @@ public class KnowledgeGraphController implements KnowledgeGraphQueries {
      */
     @GetMapping("/callees-tree")
     public ApiResponse<CallChainGraphResponse> getCalleesTree(
-            @RequestParam String className,
-            @RequestParam String methodName,
+            @RequestParam(required = false) String className,
+            @RequestParam(required = false) String methodName,
             @RequestParam(required = false) String projectPath,
             @RequestParam(required = false) List<String> projectPaths,
+            @RequestParam(required = false) String nodeId,
             @RequestParam(defaultValue = "10") int maxDepth,
             @RequestParam(defaultValue = "true") boolean crossService) {
-        return calleesTree(className, methodName, projectPath, projectPaths, maxDepth, crossService);
+        return calleesTree(className, methodName, projectPath, projectPaths, maxDepth, crossService, nodeId);
     }
 
     /** 项目内调用链（不跟跨服务弱依赖边）：内部调用方（架构图、智能体工具）保持原语义。 */
     public ApiResponse<CallChainGraphResponse> getCalleesTree(String className, String methodName, String projectPath,
                                                                List<String> projectPaths, int maxDepth) {
-        return calleesTree(className, methodName, projectPath, projectPaths, maxDepth, false);
+        return calleesTree(className, methodName, projectPath, projectPaths, maxDepth, false, null);
+    }
+
+    /** 兼容旧签名（无 nodeId）。 */
+    public ApiResponse<CallChainGraphResponse> getCalleesTree(String className, String methodName, String projectPath,
+                                                               List<String> projectPaths, int maxDepth, boolean crossService) {
+        return calleesTree(className, methodName, projectPath, projectPaths, maxDepth, crossService, null);
+    }
+
+    /** 带 nodeId 的新签名（多仓消歧）。 */
+    public ApiResponse<CallChainGraphResponse> getCalleesTree(String className, String methodName, String projectPath,
+                                                               List<String> projectPaths, int maxDepth, boolean crossService,
+                                                               String nodeId) {
+        return calleesTree(className, methodName, projectPath, projectPaths, maxDepth, crossService, nodeId);
     }
 
     private ApiResponse<CallChainGraphResponse> calleesTree(String className, String methodName, String projectPath,
-                                                             List<String> projectPaths, int maxDepth, boolean crossService) {
-
-        // 标准化单个 projectPath
-        if (projectPath != null) {
-            projectPath = normalizePath(projectPath);
+                                                             List<String> projectPaths, int maxDepth, boolean crossService,
+                                                             String nodeId) {
+        Object[] resolved = resolveScopedMethod(className, methodName, projectPath, projectPaths, nodeId, "KG CalleesTree");
+        @SuppressWarnings("unchecked")
+        ApiResponse<CallChainGraphResponse> error = (ApiResponse<CallChainGraphResponse>) resolved[2];
+        if (error != null) {
+            return error;
         }
-
-        List<String> paths = ProjectPathResolver.resolve(projectPath, projectPaths);
-        if (paths.isEmpty()) {
-            return ApiResponse.error(400, "projectPath or projectPaths required");
+        @SuppressWarnings("unchecked")
+        List<MethodNode> exactHits = (List<MethodNode>) resolved[0];
+        @SuppressWarnings("unchecked")
+        List<String> paths = (List<String>) resolved[1];
+        MethodNode startNode = exactHits.isEmpty() ? null : exactHits.get(0);
+        if (startNode != null) {
+            className = startNode.getClassName();
+            methodName = startNode.getMethodName();
         }
-
         log.info("[KG CalleesTree] Searching for method: className={}, methodName={}, projectPaths={}",
-            className, methodName, paths);
-
-        // 先尝试精确匹配
-        List<MethodNode> nodes = neo4jMethodNodeRepository.findByProjectPathsAndClassName(paths, className);
-        log.info("[KG CalleesTree] Found {} nodes with exact className match", nodes.size());
-
-        MethodNode startNode = nodes.stream()
-            .filter(n -> n.getMethodName().equals(methodName))
-            .findFirst()
-            .orElse(null);
-
-        // 如果没找到，尝试通过 className + methodName 组合查找（支持模糊类名）
-        if (startNode == null) {
-            log.info("[KG CalleesTree] Exact match failed, trying className+methodName search");
-            List<MethodNode> combinedNodes = neo4jMethodNodeRepository.findByProjectPathsAndClassNameAndMethodName(paths, className, methodName);
-            if (!combinedNodes.isEmpty()) {
-                startNode = combinedNodes.get(0);
-                log.info("[KG CalleesTree] Found by className+methodName: {}", startNode.getNodeId());
-            }
-        }
-
-        // 如果还是没找到，尝试类名模糊匹配
-        if (startNode == null) {
-            log.info("[KG CalleesTree] Still not found, trying fuzzy className search");
-            List<MethodNode> fuzzyNodes = neo4jMethodNodeRepository.findByProjectPathsAndClassNameContaining(paths, className);
-            log.info("[KG CalleesTree] Found {} nodes with fuzzy className match", fuzzyNodes.size());
-            startNode = fuzzyNodes.stream()
-                .filter(n -> n.getMethodName().equals(methodName))
-                .findFirst()
-                .orElse(null);
-        }
+                className, methodName, paths);
 
         // 如果还是没找到，尝试通过 EntryPoint 查找
         if (startNode == null) {
@@ -954,9 +1029,10 @@ public class KnowledgeGraphController implements KnowledgeGraphQueries {
         // 如果还是没找到，尝试通过方法名模糊搜索（不限制类名）
         if (startNode == null) {
             log.info("[KG CalleesTree] Still not found, trying fuzzy methodName search");
+            final String lookupMethodName = methodName;
             List<MethodNode> methodNodes = neo4jMethodNodeRepository.findByProjectPaths(paths);
             startNode = methodNodes.stream()
-                .filter(n -> n.getMethodName().equals(methodName))
+                .filter(n -> n.getMethodName().equals(lookupMethodName))
                 .findFirst()
                 .orElse(null);
             if (startNode != null) {
@@ -1132,9 +1208,13 @@ public class KnowledgeGraphController implements KnowledgeGraphQueries {
     public ApiResponse<Map<String, Object>> getCallChainByKey(String entryKey, String projectPath, List<String> projectPaths,
                                                                boolean crossService) {
 
-        List<String> paths = ProjectPathResolver.resolve(projectPath, projectPaths);
+        List<String> paths = scopePaths(projectPath, projectPaths);
         if (paths.isEmpty()) {
             return ApiResponse.error(400, "projectPath or projectPaths required");
+        }
+        List<EntryPointNode> entryHits = neo4jEntryPointNodeRepository.findByProjectPathsAndEntryKey(paths, entryKey);
+        if (entryHits.stream().map(EntryPointNode::getProjectPath).filter(java.util.Objects::nonNull).distinct().limit(2).count() > 1) {
+            return ApiResponse.error(400, ambiguousEntryMessage(entryKey, entryHits));
         }
 
         int maxDepth = 50;
@@ -1193,24 +1273,37 @@ public class KnowledgeGraphController implements KnowledgeGraphQueries {
             String projectPath,
             List<String> projectPaths,
             boolean crossService) {
+        return getCallChainsAffecting(className, methodName, projectPath, projectPaths, crossService, null);
+    }
 
-        List<String> paths = ProjectPathResolver.resolve(projectPath, projectPaths);
-        if (paths.isEmpty()) {
-            return ApiResponse.error(400, "projectPath or projectPaths required");
-        }
+    /** 带 nodeId 的新签名（多仓消歧）：nodeId 精确指定方法；或 projectPath 收窄仓库；同名方法跨多仓且未消歧返回 400。 */
+    public ApiResponse<List<Map<String, Object>>> getCallChainsAffecting(
+            String className,
+            String methodName,
+            String projectPath,
+            List<String> projectPaths,
+            boolean crossService,
+            String nodeId) {
 
         List<Map<String, Object>> results = new ArrayList<>();
+        Object[] resolved = resolveScopedMethod(className, methodName, projectPath, projectPaths, nodeId, "KG Affecting");
+        @SuppressWarnings("unchecked")
+        ApiResponse<List<Map<String, Object>>> error = (ApiResponse<List<Map<String, Object>>>) resolved[2];
+        if (error != null) {
+            return error;
+        }
+        @SuppressWarnings("unchecked")
+        List<MethodNode> nodes = (List<MethodNode>) resolved[0];
+        @SuppressWarnings("unchecked")
+        List<String> paths = (List<String>) resolved[1];
 
         log.info("[KG Affecting] Query: className={}, methodName={}, projectPaths={}, crossService={}",
                 className, methodName, paths, crossService);
 
-        List<MethodNode> nodes = neo4jMethodNodeRepository.findByProjectPathsAndClassName(paths, className);
         XsContext xs = xsContext(crossService);
         int maxDepth = 50;
 
         for (MethodNode node : nodes) {
-            if (!node.getMethodName().equals(methodName)) continue;
-
             if (crossService) {
                 // 跨服务：别的微服务隔着 Feign / Dubbo / HTTP / MQ 调进来的入口也算受影响，不限定在 projectPaths 里。
                 // 每个入口按它自己所属的项目展开（入口可能在别的项目里）
@@ -1421,7 +1514,7 @@ public class KnowledgeGraphController implements KnowledgeGraphQueries {
             @RequestParam(defaultValue = "50") int maxDepth,
             @RequestParam(defaultValue = "true") boolean crossService) {
         long startTime = System.currentTimeMillis();
-        List<String> paths = ProjectPathResolver.resolve(projectPath, projectPaths);
+        List<String> paths = scopePaths(projectPath, projectPaths);
         if (paths.isEmpty()) {
             return ApiResponse.error(400, "projectPath or projectPaths required");
         }
@@ -1434,6 +1527,9 @@ public class KnowledgeGraphController implements KnowledgeGraphQueries {
         if (entryPoints.isEmpty()) {
             log.warn("[KG Graph] EntryPoint not found: entryKey={}, projectPaths={}", entryKey, paths);
             return ApiResponse.error(404, "未找到入口: " + entryKey);
+        }
+        if (entryPoints.stream().map(EntryPointNode::getProjectPath).filter(java.util.Objects::nonNull).distinct().limit(2).count() > 1) {
+            return ApiResponse.error(400, ambiguousEntryMessage(entryKey, entryPoints));
         }
 
         EntryPointNode entryPoint = entryPoints.get(0);
@@ -2145,7 +2241,7 @@ public class KnowledgeGraphController implements KnowledgeGraphQueries {
             @RequestParam(required = false) String projectPath,
             @RequestParam(required = false) List<String> projectPaths) {
 
-        List<String> paths = ProjectPathResolver.resolve(projectPath, projectPaths);
+        List<String> paths = scopePaths(projectPath, projectPaths);
         if (paths.isEmpty()) {
             return ApiResponse.error(400, "projectPath or projectPaths required");
         }

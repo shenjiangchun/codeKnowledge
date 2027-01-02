@@ -152,55 +152,60 @@ public class KgQueryMcpTools {
             return McpToolSupport.error("kg_method_by_class", "缺少必填参数 className");
         }
         List<String> paths = effectivePaths(scope);
-        return call("kg_method_by_class", () -> knowledgeGraphController.getMethodsByClass(className, null, paths));
+        return call("kg_method_by_class",
+                () -> knowledgeGraphController.getMethodsByClass(className, scope.projectPath(), paths));
     }
 
     // ==================== 根入口点与下游调用树 ====================
 
     @McpTool(name = "kg_root_entries",
-            description = "查询指定方法的上游信息（合并接口），返回 rootEntries（根入口点：Controller/MQ/Feign/定时任务等）和 directCallers（直接调用方，含 callType/callLine）。默认沿跨服务弱依赖边反查：别的微服务隔着 Feign/Dubbo/HTTP/MQ 调进来的入口和调用方也会返回，带 serviceName / crossService / confidence，services 是涉及的微服务。crossService 传 false 只看项目内。")
+            description = "查询指定方法的上游信息（合并接口），返回 rootEntries（根入口点：Controller/MQ/Feign/定时任务等）和 directCallers（直接调用方，含 callType/callLine）。默认沿跨服务弱依赖边反查：别的微服务隔着 Feign/Dubbo/HTTP/MQ 调进来的入口和调用方也会返回，带 serviceName / crossService / confidence，services 是涉及的微服务。crossService 传 false 只看项目内。多仓同名类请用 nodeId（或其他工具返回的节点 ID）或 projectPath 指定目标仓库，否则返回歧义错误。")
     public Object kgRootEntries(
             McpSyncRequestContext ctx,
-            @McpToolParam(description = "类名（全限定名）", required = true) String className,
-            @McpToolParam(description = "方法名", required = true) String methodName,
+            @McpToolParam(description = "类名（全限定名）；传 nodeId 时可省略", required = false) String className,
+            @McpToolParam(description = "方法名；传 nodeId 时可省略", required = false) String methodName,
             @McpToolParam(description = "项目路径列表（必填），支持多项目同时查询", required = true) List<String> projectPaths,
-            @McpToolParam(description = "单项目路径（兼容旧调用，优先使用 projectPaths）", required = false) String projectPath,
+            @McpToolParam(description = "单项目路径（多仓同名方法时用它收窄目标仓库；兼容旧调用）", required = false) String projectPath,
+            @McpToolParam(description = "方法节点 ID（多仓同名方法歧义时精确指定方法，来自其他 kg_* 工具结果）", required = false) String nodeId,
             @McpToolParam(description = "是否沿跨服务弱依赖边反查（默认 true）：别的微服务调进来的入口与调用方也返回；false 只看项目内", required = false) Boolean crossService,
             @McpToolParam(description = "编程语言过滤（不传则查询全部语言）", required = false) Language language) {
         McpToolSupport.BothScope scope = support.resolveBoth(ctx, projectPaths, projectPath, true);
         if (!scope.isSet()) {
             return McpToolSupport.scopeNotSet("kg_root_entries");
         }
-        if (className == null || methodName == null) {
-            return McpToolSupport.error("kg_root_entries", "缺少必填参数 className / methodName");
+        boolean hasNode = nodeId != null && !nodeId.isBlank();
+        if (!hasNode && (className == null || methodName == null)) {
+            return McpToolSupport.error("kg_root_entries", "缺少必填参数 className / methodName（或传 nodeId）");
         }
         List<String> paths = effectivePaths(scope);
         return call("kg_root_entries",
-                () -> knowledgeGraphController.getRootEntries(className, methodName, null, paths, crossService(crossService)));
+                () -> knowledgeGraphController.getRootEntries(className, methodName, scope.projectPath(), paths, nodeId, crossService(crossService)));
     }
 
     @McpTool(name = "kg_callees_tree",
-            description = "获取方法的完整下游调用树（含深度、循环检测），返回带层级的节点和边。比 kg_downstream 更结构化，适合生成调用链路图。需要 className + methodName。默认带出跨服务调用：被调到的别的微服务的方法也在树里（节点带 serviceName / projectPath，边带 remote=true、confidence、targetService、protocol），进到被调服务后继续往下展开；crossService 传 false 只看项目内。")
+            description = "获取方法的完整下游调用树（含深度、循环检测），返回带层级的节点和边。比 kg_downstream 更结构化，适合生成调用链路图。需要 className + methodName 或 nodeId。默认带出跨服务调用：被调到的别的微服务的方法也在树里（节点带 serviceName / projectPath，边带 remote=true、confidence、targetService、protocol），进到被调服务后继续往下展开；crossService 传 false 只看项目内。多仓同名类请用 nodeId 或 projectPath 指定目标仓库，否则返回歧义错误。")
     public Object kgCalleesTree(
             McpSyncRequestContext ctx,
-            @McpToolParam(description = "类名（全限定名）", required = true) String className,
-            @McpToolParam(description = "方法名", required = true) String methodName,
+            @McpToolParam(description = "类名（全限定名）；传 nodeId 时可省略", required = false) String className,
+            @McpToolParam(description = "方法名；传 nodeId 时可省略", required = false) String methodName,
             @McpToolParam(description = "最大追踪深度，默认10", required = false) Integer maxDepth,
             @McpToolParam(description = "项目路径列表（必填），支持多项目同时查询", required = true) List<String> projectPaths,
-            @McpToolParam(description = "单项目路径（兼容旧调用，优先使用 projectPaths）", required = false) String projectPath,
+            @McpToolParam(description = "单项目路径（多仓同名方法时用它收窄目标仓库；兼容旧调用）", required = false) String projectPath,
+            @McpToolParam(description = "方法节点 ID（多仓同名方法歧义时精确指定方法，来自其他 kg_* 工具结果）", required = false) String nodeId,
             @McpToolParam(description = "是否沿跨服务弱依赖边继续展开（默认 true）；false 只看项目内", required = false) Boolean crossService,
             @McpToolParam(description = "编程语言过滤（不传则查询全部语言）", required = false) Language language) {
         McpToolSupport.BothScope scope = support.resolveBoth(ctx, projectPaths, projectPath, true);
         if (!scope.isSet()) {
             return McpToolSupport.scopeNotSet("kg_callees_tree");
         }
-        if (className == null || methodName == null) {
-            return McpToolSupport.error("kg_callees_tree", "缺少必填参数 className / methodName");
+        boolean hasNode = nodeId != null && !nodeId.isBlank();
+        if (!hasNode && (className == null || methodName == null)) {
+            return McpToolSupport.error("kg_callees_tree", "缺少必填参数 className / methodName（或传 nodeId）");
         }
         int depth = maxDepth == null ? DEFAULT_MAX_DEPTH : maxDepth;
         List<String> paths = effectivePaths(scope);
         return call("kg_callees_tree",
-                () -> knowledgeGraphController.getCalleesTree(className, methodName, null, paths, depth, crossService(crossService)));
+                () -> knowledgeGraphController.getCalleesTree(className, methodName, scope.projectPath(), paths, depth, crossService(crossService), nodeId));
     }
 
     // ==================== 入口点 ====================
@@ -308,25 +313,27 @@ public class KgQueryMcpTools {
     }
 
     @McpTool(name = "kg_affecting",
-            description = "获取影响指定方法的上游调用链，找出哪些代码会影响到当前节点。反向追踪调用方，适合问\"改了这方法会影响谁\"。需要 className + methodName。默认跨服务：别的微服务里隔着机机接口调进来的入口也算受影响（每个结果带 projectPath / services，节点带 serviceName）；crossService 传 false 只看项目内。")
+            description = "获取影响指定方法的上游调用链，找出哪些代码会影响到当前节点。反向追踪调用方，适合问\"改了这方法会影响谁\"。需要 className + methodName 或 nodeId。默认跨服务：别的微服务里隔着机机接口调进来的入口也算受影响（每个结果带 projectPath / services，节点带 serviceName）；crossService 传 false 只看项目内。多仓同名类请用 nodeId 或 projectPath 指定目标仓库，否则返回歧义错误。")
     public Object kgAffecting(
             McpSyncRequestContext ctx,
-            @McpToolParam(description = "类名（全限定名）", required = true) String className,
-            @McpToolParam(description = "方法名", required = true) String methodName,
+            @McpToolParam(description = "类名（全限定名）；传 nodeId 时可省略", required = false) String className,
+            @McpToolParam(description = "方法名；传 nodeId 时可省略", required = false) String methodName,
             @McpToolParam(description = "项目路径列表（必填），支持多项目同时查询", required = true) List<String> projectPaths,
-            @McpToolParam(description = "单项目路径（兼容旧调用，优先使用 projectPaths）", required = false) String projectPath,
+            @McpToolParam(description = "单项目路径（多仓同名方法时用它收窄目标仓库；兼容旧调用）", required = false) String projectPath,
+            @McpToolParam(description = "方法节点 ID（多仓同名方法歧义时精确指定方法，来自其他 kg_* 工具结果）", required = false) String nodeId,
             @McpToolParam(description = "是否沿跨服务弱依赖边反查（默认 true）；false 只看项目内", required = false) Boolean crossService,
             @McpToolParam(description = "编程语言过滤（不传则查询全部语言）", required = false) Language language) {
         McpToolSupport.BothScope scope = support.resolveBoth(ctx, projectPaths, projectPath, true);
         if (!scope.isSet()) {
             return McpToolSupport.scopeNotSet("kg_affecting");
         }
-        if (className == null || methodName == null) {
-            return McpToolSupport.error("kg_affecting", "缺少必填参数 className / methodName");
+        boolean hasNode = nodeId != null && !nodeId.isBlank();
+        if (!hasNode && (className == null || methodName == null)) {
+            return McpToolSupport.error("kg_affecting", "缺少必填参数 className / methodName（或传 nodeId）");
         }
         List<String> paths = effectivePaths(scope);
         return call("kg_affecting",
-                () -> knowledgeGraphController.getCallChainsAffecting(className, methodName, null, paths, crossService(crossService)));
+                () -> knowledgeGraphController.getCallChainsAffecting(className, methodName, scope.projectPath(), paths, crossService(crossService), nodeId));
     }
 
     // ==================== 混合检索 ====================

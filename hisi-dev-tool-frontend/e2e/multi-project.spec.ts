@@ -197,21 +197,49 @@ test.describe('v8 多仓入参（所有过去单仓 → 多仓适配的功能）
       expect(Array.isArray(byClass.body.data)).toBeTruthy()
     }
     if (entryKey) {
-      const byKey = await api(request, token, 'GET', `/api/v2/knowledge-graph/call-chain/by-key?${qs({ entryKey, projectPaths: [repoA, repoB] })}`)
+      const entryProject = String(entry.projectPath || repoB)
+      const byKey = await api(request, token, 'GET', `/api/v2/knowledge-graph/call-chain/by-key?${qs({ entryKey, projectPath: entryProject, projectPaths: [repoA, repoB] })}`)
       expect(byKey.body.code).toBe(200)
       expect((byKey.body.data.nodes || []).length).toBeGreaterThan(0)
-      const graph = await api(request, token, 'GET', `/api/v2/knowledge-graph/call-chain/graph?${qs({ entryKey, projectPaths: [repoA, repoB] })}`)
+      const graph = await api(request, token, 'GET', `/api/v2/knowledge-graph/call-chain/graph?${qs({ entryKey, projectPath: entryProject, projectPaths: [repoA, repoB] })}`)
       expect(graph.body.code).toBe(200)
       expect((graph.body.data.nodes || []).length).toBeGreaterThan(0)
     }
     if (className && methodName) {
-      const rootEntries = await api(request, token, 'GET', `/api/v2/knowledge-graph/root-entries?${qs({ className, methodName, projectPaths: [repoA, repoB], crossService: 'false' })}`)
+      const entryProject = String(entry.projectPath || repoB)
+      const otherRepo = entryProject === repoA ? repoB : repoA
+      // 多仓同名方法契约：未消歧命中跨仓同名方法 -> 400；projectPath 收窄 / nodeId 精确选择 -> 200
+      const otherClass = (await api(request, token, 'GET', `/api/v2/knowledge-graph/method/by-class?${qs({ className, projectPaths: [otherRepo] })}`)).body.data as any[]
+      const sameMethodInOtherRepo = Array.isArray(otherClass) && otherClass.some((m: any) => m.methodName === methodName)
+      if (sameMethodInOtherRepo) {
+        for (const [label, url] of [
+          ['callees-tree', `/api/v2/knowledge-graph/callees-tree?${qs({ className, methodName, projectPaths: [repoA, repoB], crossService: 'false' })}`],
+          ['root-entries', `/api/v2/knowledge-graph/root-entries?${qs({ className, methodName, projectPaths: [repoA, repoB], crossService: 'false' })}`],
+          ['affecting', `/api/v2/knowledge-graph/call-chain/affecting?${qs({ className, methodName, projectPaths: [repoA, repoB] })}`],
+        ]) {
+          const amb = await api(request, token, 'GET', url)
+          expect(amb.body.code, `${label} 未消歧应返回业务 400`).toBe(400)
+          expect(String(amb.body.message)).toContain('多仓中存在同名方法')
+          expect(String(amb.body.message)).toContain(entryProject)
+          expect(String(amb.body.message)).toContain(otherRepo)
+        }
+      }
+      const rootEntries = await api(request, token, 'GET', `/api/v2/knowledge-graph/root-entries?${qs({ className, methodName, projectPath: entryProject, projectPaths: [repoA, repoB], crossService: 'false' })}`)
       expect(rootEntries.body.code).toBe(200)
-      const affecting = await api(request, token, 'GET', `/api/v2/knowledge-graph/call-chain/affecting?${qs({ className, methodName, projectPaths: [repoA, repoB] })}`)
+      const affecting = await api(request, token, 'GET', `/api/v2/knowledge-graph/call-chain/affecting?${qs({ className, methodName, projectPath: entryProject, projectPaths: [repoA, repoB] })}`)
       expect(affecting.body.code).toBe(200)
       expect(Array.isArray(affecting.body.data)).toBeTruthy()
-      const callees = await api(request, token, 'GET', `/api/v2/knowledge-graph/callees-tree?${qs({ className, methodName, projectPaths: [repoA, repoB], maxDepth: '3' })}`)
+      const callees = await api(request, token, 'GET', `/api/v2/knowledge-graph/callees-tree?${qs({ className, methodName, projectPath: entryProject, projectPaths: [repoA, repoB], maxDepth: '3' })}`)
       expect(callees.body.code).toBe(200)
+      if (nodeId) {
+        const byNodeCallees = await api(request, token, 'GET', `/api/v2/knowledge-graph/callees-tree?${qs({ nodeId, projectPaths: [repoA, repoB], maxDepth: '3' })}`)
+        expect(byNodeCallees.body.code).toBe(200)
+        expect(byNodeCallees.body.data.entryId).toBe(nodeId)
+        const byNodeRoot = await api(request, token, 'GET', `/api/v2/knowledge-graph/root-entries?${qs({ nodeId, projectPaths: [repoA, repoB], crossService: 'false' })}`)
+        expect(byNodeRoot.body.code).toBe(200)
+        const byNodeAffecting = await api(request, token, 'GET', `/api/v2/knowledge-graph/call-chain/affecting?${qs({ nodeId, projectPaths: [repoA, repoB] })}`)
+        expect(byNodeAffecting.body.code).toBe(200)
+      }
     }
 
     // 其余多仓查询端点：全部应 200 且结构正确

@@ -226,10 +226,12 @@ async function loadUpstream() {
     upstreamData.value = await knowledgeGraphApi.getRootEntries(
       methodDetail.value.className,
       methodDetail.value.methodName,
-      props.projectPaths
+      props.projectPaths,
+      undefined,
+      { nodeId: methodDetail.value.nodeId, projectPath: methodDetail.value.projectPath }
     )
-  } catch {
-    ElMessage.error('查询上游调用链失败')
+  } catch (error: unknown) {
+    ElMessage.error(error instanceof Error && error.message ? error.message : '查询上游调用链失败')
   } finally {
     upstreamLoading.value = false
   }
@@ -244,10 +246,12 @@ async function loadDownstream() {
       methodDetail.value.className,
       methodDetail.value.methodName,
       props.projectPaths,
-      5
+      5,
+      undefined,
+      { nodeId: methodDetail.value.nodeId, projectPath: methodDetail.value.projectPath }
     )
-  } catch {
-    ElMessage.error('查询下游调用链失败')
+  } catch (error: unknown) {
+    ElMessage.error(error instanceof Error && error.message ? error.message : '查询下游调用链失败')
   } finally {
     downstreamLoading.value = false
   }

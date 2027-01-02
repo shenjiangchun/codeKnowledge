@@ -280,6 +280,7 @@ const loadDependencyGraph = async () => {
 
   try {
     const projectPaths = effectiveProjectPaths.value
+    const queryErrors: string[] = []
 
     if (analysisDirection.value === 'upstream') {
       // 向上：并行查询所有方法的根入口点（跨服务时别的微服务的入口也算）
@@ -287,7 +288,10 @@ const loadDependencyGraph = async () => {
         const { className, methodName } = splitFqn(method)
         return knowledgeGraphApi.getRootEntries(className, methodName, projectPaths, crossService.value)
           .then(resp => resp?.rootEntries || [])
-          .catch(() => [] as RootEntry[])
+          .catch((e: unknown) => {
+            if (e instanceof Error && e.message) queryErrors.push(e.message)
+            return [] as RootEntry[]
+          })
       })
       const results = await Promise.all(queries)
       const allEntries: RootEntry[] = []
@@ -317,6 +321,8 @@ const loadDependencyGraph = async () => {
       if (allEntries.length > 0) {
         const cross = allEntries.filter(e => e.crossService).length
         ElMessage.success(cross > 0 ? `找到 ${allEntries.length} 个根入口，其中 ${cross} 个来自别的微服务` : `找到 ${allEntries.length} 个根入口`)
+      } else if (queryErrors.length > 0) {
+        ElMessage.error(queryErrors[0])
       } else {
         ElMessage.info('未找到根入口')
       }
@@ -326,7 +332,10 @@ const loadDependencyGraph = async () => {
         const { className, methodName } = splitFqn(method)
         return knowledgeGraphApi.getCalleesTree(className, methodName, projectPaths, maxDepth.value, crossService.value)
           .then(graph => ({ entryFqn: method, data: graph as unknown as CallChainGraphData }))
-          .catch(() => null)
+          .catch((e: unknown) => {
+            if (e instanceof Error && e.message) queryErrors.push(e.message)
+            return null
+          })
       })
       const results = await Promise.all(queries)
 
@@ -354,7 +363,11 @@ const loadDependencyGraph = async () => {
         mergedGraph.value = null
       }
 
-      ElMessage.success('依赖图生成成功')
+      if (queryErrors.length > 0) {
+        ElMessage.error(queryErrors[0])
+      } else {
+        ElMessage.success('依赖图生成成功')
+      }
     }
   } catch (error) {
     console.error('[MethodRef] query failed:', error)
